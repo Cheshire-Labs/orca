@@ -4,7 +4,7 @@ import logging
 from typing import Any, Awaitable, Callable, ClassVar, Dict, Protocol, Sequence, Tuple, cast
 import uuid
 
-from cheshire_drivers.labware_interfaces import IPlate, ITipRack, ITrough
+from cheshire_drivers.labware_interfaces import IPlate, ITipRack, ITrough, ITube
 from cheshire_drivers.move_parameters import MoveParameterField, MoveParameterPatch
 from cheshire_drivers.liquid_handler_models import TROUGH_WELL_ID, LabwareWellState
 from orca.state.projections import (
@@ -154,6 +154,17 @@ class LabwareTemplate(ABC):
         """The catalog row every PLR-backed template builds its labware from."""
         catalog = self._require_catalog()
         return await catalog.get(self._labware_type)
+
+    async def described_definition(self) -> LabwareDefinition | None:
+        """This labware's catalog entry when it has no PyLabRobot definition, so a deck is sent its geometry."""
+        labware_type = getattr(self, "_labware_type", None)
+        if self._catalog is None or not isinstance(labware_type, str):
+            return None
+        try:
+            definition = await self._catalog.get(labware_type)
+        except (LabwareNotFound, KeyError):
+            return None
+        return definition if definition.plr_class_name is None else None
 
     def _require_catalog(self) -> ILabwareCatalog:
         if self._catalog is None:
@@ -360,6 +371,11 @@ class LabwareInstance:
         return self._metadata
 
     @property
+    def grip_width(self) -> float | None:
+        """How wide a gripper closes on this labware, when its shape says so. None leaves it to the grip profile."""
+        return None
+
+    @property
     def size_z(self) -> float | None:
         """How tall this labware is, off the labware itself. None when unknown.
 
@@ -464,7 +480,7 @@ class LabwareInstance:
     def well_capacity(self, well_id: str) -> float | None:
         """Max volume the named well can hold, or None when unknown/unbounded.
 
-        Overridden by volume-bearing instances (plate, trough). Used by the
+        Overridden by volume-bearing instances (plate, tube, trough). Used by the
         operator set-volume operation to reject overfill; None means no
         capacity bound is known so the operation does not clamp."""
         return None
@@ -523,7 +539,7 @@ class LabwareInstance:
         """This labware's folded contents in the shape its driver takes.
 
         The fold is the same for every labware; which half of it means anything
-        is not. A rack takes tips, a plate and a trough take volumes, and a
+        is not. A rack takes tips, a plate, a tube and a trough take volumes, and a
         labware that holds neither takes nothing.
         """
         del tips, volumes
@@ -578,6 +594,11 @@ class LabwareInstance:
     def _declared_replenished(self) -> bool:
         return self._template is not None and self._template.declared_replenished
 
+    def _volumes_wire_state(self, volumes: dict[str, float] | None) -> LabwareWellState | None:
+        if volumes is None:
+            return None
+        return LabwareWellState(volumes=volumes, replenished=self._declared_replenished())
+
     async def can_continue(self, demand: DeclaredTracking | None = None) -> bool:
         """Async accessor: True if the labware can keep participating, False to stop.
 
@@ -631,11 +652,7 @@ class PlateInstance(LabwareInstance):
         self, tips: dict[str, bool] | None, volumes: dict[str, float] | None,
     ) -> LabwareWellState | None:
         del tips
-        if volumes is None:
-            return None
-        return LabwareWellState(
-            volumes=volumes, replenished=self._declared_replenished(),
-        )
+        return self._volumes_wire_state(volumes)
 
     def well_capacity(self, well_id: str) -> float | None:
         if not self.has_well(well_id):
@@ -660,24 +677,47 @@ class PlateInstance(LabwareInstance):
         return self._plate.has_lid
 
 
-class TubeRackInstance(LabwareInstance):
-    """A class that represents a tube rack instance"""
+class TubeInstance(LabwareInstance):
+    """One tube or vial."""
 
     def __init__(
         self,
-        labware: Any,
+        labware: ITube,
         *,
         template_name: str,
         labware_type: str,
         instance_id: str | None = None,
     ) -> None:
-        name = labware.name if hasattr(labware, "name") else str(labware)
         super().__init__(
-            template_name, labware_type, instance_id=instance_id, name=name,
-            has_plr_backing=True,
-            size_z=labware.size_z if hasattr(labware, "size_z") else None,
+            template_name, labware_type,
+            instance_id=instance_id, name=labware.name, has_plr_backing=True,
+            size_z=labware.size_z,
         )
-        self._tube_rack = labware
+        self._tube = labware
+
+    @property
+    def tube(self) -> ITube:
+        """Returns the underlying tube object."""
+        return self._tube
+
+    @property
+    def grip_width(self) -> float | None:
+        """A tube is gripped across its diameter."""
+        return self._tube.size_x
+
+    def contents_wire_state(
+        self, tips: dict[str, bool] | None, volumes: dict[str, float] | None,
+    ) -> LabwareWellState | None:
+        del tips
+        return self._volumes_wire_state(volumes)
+
+    def well_capacity(self, well_id: str) -> float | None:
+        if not self.has_well(well_id):
+            return None
+        return self._tube.max_volume
+
+    def has_well(self, well_id: str) -> bool:
+        return well_id == TROUGH_WELL_ID
 
 
 class TipRackInstance(LabwareInstance):
@@ -824,11 +864,7 @@ class TroughInstance(LabwareInstance):
         self, tips: dict[str, bool] | None, volumes: dict[str, float] | None,
     ) -> LabwareWellState | None:
         del tips
-        if volumes is None:
-            return None
-        return LabwareWellState(
-            volumes=volumes, replenished=self._declared_replenished(),
-        )
+        return self._volumes_wire_state(volumes)
 
     def well_capacity(self, well_id: str) -> float | None:
         # Single pool: every well id maps to the one reservoir capacity.
@@ -959,8 +995,8 @@ class PlateTemplate(LabwareTemplate):
         return self._initial_state is not None and self._initial_state.replenished
 
 
-class TubeRackTemplate(LabwareTemplate):
-    """A class that represents a tube rack template"""
+class TubeTemplate(LabwareTemplate):
+    """One tube or vial: a single container with no wells."""
 
     _expected_category: ClassVar[str | None] = "tube"
 
@@ -968,16 +1004,29 @@ class TubeRackTemplate(LabwareTemplate):
         self,
         name: str,
         labware_type: str,
+        group_sharing: GroupSharing = GroupSharing.PER_GROUP,
+        submission_batching: SubmissionBatching = SubmissionBatching.ISOLATED,
         can_continue_fn: CanContinueFn | None = None,
+        initial_state: LabwareInitialState | None = None,
     ) -> None:
-        super().__init__(name, can_continue_fn=can_continue_fn)
+        super().__init__(
+            name,
+            group_sharing=group_sharing,
+            submission_batching=submission_batching,
+            can_continue_fn=can_continue_fn,
+        )
+        if initial_state is not None and initial_state.wells is not None:
+            raise ValueError(
+                f"TubeTemplate {name!r}: a tube has no wells, so its starting volume is "
+                "uniform_volume or max_fill, not wells"
+            )
         self._labware_type = labware_type
+        self._initial_state = initial_state
 
-    async def _build_instance(self, instance_id: str, instance_name: str) -> TubeRackInstance:
-        factory = resolve_plr_factory(await self._plr_definition())
-        tube_rack = factory(instance_name)
-        instance = TubeRackInstance(
-            tube_rack,
+    async def _build_instance(self, instance_id: str, instance_name: str) -> TubeInstance:
+        factory: Callable[..., ITube] = resolve_plr_factory(await self._plr_definition())
+        instance = TubeInstance(
+            factory(instance_name),
             template_name=self.name,
             labware_type=self.labware_type,
             instance_id=instance_id,
@@ -985,16 +1034,33 @@ class TubeRackTemplate(LabwareTemplate):
         instance._template = self
         return instance
 
-    async def create_instance(self) -> TubeRackInstance:
+    async def create_instance(self) -> TubeInstance:
         instance_id, instance_name = mint_instance_identity(self.name)
         return await self._build_instance(instance_id, instance_name)
 
-    async def restore_instance(self, persisted: LabwareInstance) -> TubeRackInstance:
+    async def restore_instance(self, persisted: LabwareInstance) -> TubeInstance:
         rebuilt = await self._build_instance(persisted.id, persisted.name)
         _carry_persisted_identity(persisted, rebuilt)
         return rebuilt
 
-    # A tube rack tracks no contents; the base declaration (none) stands.
+    def declared_contents(self, instance: LabwareInstance) -> InitialStateDetails | None:
+        if self._identity_only(instance, "its opening ledger entry"):
+            return None
+        assert isinstance(instance, TubeInstance), "TubeTemplate declares TubeInstance only"
+        spec = self._initial_state
+        if spec is None:
+            return None
+        if spec.max_fill:
+            volume = instance.tube.max_volume
+        elif spec.uniform_volume is not None:
+            volume = spec.uniform_volume
+        else:
+            return None
+        return InitialStateDetails(labware=instance.name, well_volumes={TROUGH_WELL_ID: volume})
+
+    @property
+    def declared_replenished(self) -> bool:
+        return self._initial_state is not None and self._initial_state.replenished
 
 
 class TipRackTemplate(LabwareTemplate):

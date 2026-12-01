@@ -1,0 +1,41 @@
+{
+  "input_pad": {
+    "access": "default_vertical",
+    "by_labware": {},
+    "cartesian": {
+      "pitch": 90.0,
+      "roll": 0.0,
+      "x": 100.0,
+      "y": 0.0,
+      "yaw": 180.0,
+      "z": 50.0
+    },
+    "orientation": "right"
+  },
+  "heater": {
+    "access": "default_vertical",
+    "by_labware": {},
+    "cartesian": {
+      "pitch": 90.0,
+      "roll": 0.0,
+      "x": 200.0,
+      "y": 0.0,
+      "yaw": 180.0,
+      "z": 50.0
+    },
+    "orientation": "right"
+  },
+  "output_pad": {
+    "access": "default_vertical",
+    "by_labware": {},
+    "cartesian": {
+      "pitch": 90.0,
+      "roll": 0.0,
+      "x": 300.0,
+      "y": 0.0,
+      "yaw": 180.0,
+      "z": 50.0
+    },
+    "orientation": "right"
+  }
+}

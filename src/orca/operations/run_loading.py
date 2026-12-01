@@ -149,11 +149,11 @@ class LoadRunLabwareOperation:
             raise OperationError.validation_error(
                 f"the labware catalog does not hold {labware_type}, so it takes no volume", labware_type=labware_type,
             ) from exc
-        if entry.category == "trough":
+        if entry.category in ("trough", "tube"):
             return [TROUGH_WELL_ID]
         if entry.category != "plate":
             raise OperationError.validation_error(
-                f"{labware_type} is a {entry.category}; only a plate or a trough takes a volume",
+                f"{labware_type} is a {entry.category}; only a plate, a trough or a tube takes a volume",
                 labware_type=labware_type,
             )
         wells = [well.identifier for well in PlateSeedEntry.model_validate(entry.geometry).wells]

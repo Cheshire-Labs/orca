@@ -7,6 +7,7 @@ commands to an orca-client inside Orca. `RemoteDeviceFactory` builds them, one p
 """
 
 import logging
+from collections.abc import Mapping
 from typing import Awaitable, Callable, ClassVar, Dict
 
 from pydantic import JsonValue
@@ -100,6 +101,7 @@ from orca.modes.run_modes import WorkflowRunMode, current_execution_id
 
 from orca.gateway.controller.controller import IDeviceController
 from orca.gateway.gateway_backed_driver import GatewayBackedDriver
+from orca.driver_management.any_command_driver import IAnyCommandDriver
 
 logger = logging.getLogger(__name__)
 
@@ -203,6 +205,13 @@ class _RemoteDriverBase(GatewayBackedDriver):
 
     async def close(self) -> None:
         await self._send("close")
+
+
+class RemoteAnyCommandDriver(_RemoteDriverBase, IAnyCommandDriver):
+    """Forwards any command by name, for a device whose kind Orca does not ship."""
+
+    async def send(self, command: str, params: Mapping[str, JsonValue]) -> JsonValue:
+        return await self._send(command, dict(params))
 
 
 class RemoteShakerDriver(_RemoteDriverBase, IShakerDriver):

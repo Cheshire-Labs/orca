@@ -16,7 +16,7 @@ class IDeviceDriverProvider(Protocol):
     def build_driver(
         self, device_type: str, name: str, *, deck_modeling: bool = False,
     ) -> DeviceDriver:
-        """The one driver for device `name` of kind `device_type`; ValueError for a kind it cannot build.
+        """The one driver for device `name` of kind `device_type`.
 
         `deck_modeling` is True for a liquid handler that keeps a model of its deck.
         """

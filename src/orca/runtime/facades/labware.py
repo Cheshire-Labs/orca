@@ -24,6 +24,7 @@ from orca.state.confirm_refusals import (
 from orca.resource_models.move_parameters import reject_contradiction
 
 from orca.resource_models.adhoc_labware import LabwareHasNoModel
+from orca.resource_models.tube_on_a_deck import refuse_a_tube_at_a_deck_site
 from orca.resource_models.labware_placement import Arrival, PositionNotSavedError, Relocation, TurnPerLabware
 from orca.resource_models.labware import (
     LabwareInstance,
@@ -327,6 +328,7 @@ class LabwareFacade(ILabwareFacade):
         self._refuse_impossible_placement(instance, target, carrier)
         if not any(held is instance for held in self._system.labwares):
             instance = await adopt_stored_labware(self._system, instance)
+            refuse_a_tube_at_a_deck_site(instance, target)
         return instance, target, carrier
 
     def _refuse_while_a_thread_is_using_it(
@@ -357,6 +359,7 @@ class LabwareFacade(ILabwareFacade):
         placer's own ``SlotOccupiedError`` stays as the backstop for a slot that
         fills in between.
         """
+        refuse_a_tube_at_a_deck_site(instance, target)
         occupant = target.labware
         if occupant is not None and occupant is not instance:
             raise SlotOccupiedError(

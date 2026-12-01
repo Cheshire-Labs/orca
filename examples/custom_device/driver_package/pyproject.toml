@@ -1,0 +1,19 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "my-lab-drivers"
+version = "0.1.0"
+description = "Drivers for the instruments in the custom_device example."
+requires-python = ">=3.10"
+dependencies = ["cheshire-drivers"]
+
+# Orca finds a driver by the name it is registered under here. devices/<name>.json uses these names.
+[project.entry-points."cheshire_drivers.custom_drivers"]
+my_lab_heater = "my_lab_drivers.heater:HeaterDriver"
+my_lab_heater_sim = "my_lab_drivers.heater:SimHeaterDriver"
+my_lab_arm = "my_lab_drivers.arm:ArmDriver"
+
+[tool.setuptools]
+packages = ["my_lab_drivers"]

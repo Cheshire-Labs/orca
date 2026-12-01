@@ -17,8 +17,8 @@ SYSTEM_NAME = "Multi-Lineage"
 def build_topology() -> Topology:
     """Build a fresh multi-lineage topology.
 
-    Devices use the no-driver SDK constructor: a bound factory supplies the
-    (live, sim) pair, and the sim default applies when none is bound.
+    A device is built with its name only. The daemon gives each one a driver that forwards every
+    command to the device's orca-client.
     """
     # The mix converges two labware (sample + reservoir), so its device needs one
     # position per input; a protocol-driven liquid handler declares them via site_names.

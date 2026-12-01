@@ -5,6 +5,7 @@ from orca.resource_models.transporter import Transporter
 from orca.devices.sealer import Sealer
 from orca.devices.shaker import Shaker
 from orca.devices.centrifuge import Centrifuge
+from orca.devices.custom_device import CustomDevice
 from orca.devices.thermocycler import Thermocycler
 from orca.devices.device_interfaces import ILiquidHandler
 from orca.devices.devices import (
@@ -24,6 +25,7 @@ from orca.resource_models.translator import Translator
 
 __all__ = [
     "Device",
+    "CustomDevice",
     "ResourcePool",
     "Transporter",
     "Venus",

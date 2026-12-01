@@ -9,7 +9,7 @@ from orca.operations.error_codes import ErrorCode
 from orca.operations.protocol import OperationError
 from orca.resource_models.labware_placement import PositionNotSavedError
 from orca.resource_models.device_error import (
-    DeviceUnderExternalControlError, TeachpointNotFoundError, TipsNotPresentError,
+    DeviceUnderExternalControlError, GripOutOfRangeError, TeachpointNotFoundError, TipsNotPresentError,
 )
 
 
@@ -37,6 +37,12 @@ def pipeline_error(exc: Exception) -> OperationError | None:
     """A refusal or a failed channel the command pipeline raises for any sender."""
     if isinstance(exc, TeachpointNotFoundError):
         return teachpoint_not_found(exc)
+    if isinstance(exc, GripOutOfRangeError):
+        return OperationError.of(
+            ErrorCode.VALIDATION_ERROR, str(exc),
+            device_id=exc.arm_name, labware_type=exc.labware_type, width_mm=exc.width_mm,
+            min_mm=exc.min_mm, max_mm=exc.max_mm,
+        )
     if isinstance(exc, TipsNotPresentError):
         return OperationError.of(
             ErrorCode.TIPS_NOT_PRESENT, str(exc),

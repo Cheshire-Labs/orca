@@ -16,6 +16,7 @@ from typing import Callable, Optional, Protocol
 from orca.gateway.controller.controller import IDeviceController
 from orca.gateway.remote_drivers import (
     ModeResolver,
+    RemoteAnyCommandDriver,
     RemoteCentrifugeDriver,
     RemoteDelidderDriver,
     RemoteLiquidHandlerDriver,
@@ -66,7 +67,7 @@ class RemoteDeviceFactory:
         self,
         controller: IDeviceController,
         mode_resolver: ModeResolver,
-        profile_source: Optional[Callable[[str, str, bool], frozenset[str]]] = None,
+        profile_source: Optional[Callable[[str, str, bool], frozenset[str] | None]] = None,
     ) -> None:
         self._controller = controller
         self._profile_source = profile_source
@@ -80,10 +81,12 @@ class RemoteDeviceFactory:
     def build_driver(self, device_type: str, name: str, *, deck_modeling: bool = False) -> DeviceDriver:
         """The device's forwarding driver, stamped as reaching its instrument through orca-client."""
         declared = self._declared_interfaces(device_type, name, deck_modeling)
-        cls = _liquid_handler_class(declared) if device_type == "liquid_handler" else _REMOTE_DRIVER_BY_KIND.get(device_type)
-        if cls is None:
-            supported = sorted([*_REMOTE_DRIVER_BY_KIND, "liquid_handler"])
-            raise ValueError(f"Unknown device type {device_type!r}. Supported: {', '.join(supported)}")
+        cls: _ForwardingDriverClass
+        if device_type == "liquid_handler":
+            cls = _liquid_handler_class(declared)
+        else:
+            # A kind Orca does not ship has no typed forwarder; its setup file names the user's driver.
+            cls = _REMOTE_DRIVER_BY_KIND.get(device_type, RemoteAnyCommandDriver)
         driver = cls(
             name=name,
             controller=self._controller,

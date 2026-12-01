@@ -20,7 +20,7 @@ from orca.resource_models.labware import (
     PlateTemplate,
     TipRackTemplate,
     TroughTemplate,
-    TubeRackTemplate,
+    TubeTemplate,
 )
 from orca.resource_models.labware_factory_resolver import resolve_plr_factory
 from orca.resource_models.labware_catalog_protocol import ILabwareCatalog, LabwareDefinition
@@ -58,7 +58,7 @@ _BUILDERS: dict[str, Callable[[str, str], LabwareTemplate]] = {
         name, labware_type, with_tips=True,
     ),
     "trough": lambda name, labware_type: TroughTemplate(name, labware_type),
-    "tube": lambda name, labware_type: TubeRackTemplate(name, labware_type),
+    "tube": lambda name, labware_type: TubeTemplate(name, labware_type),
 }
 
 

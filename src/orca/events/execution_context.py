@@ -187,7 +187,7 @@ class LabwareRecordContext(BaseModel):
 
 
 class DeviceConnectionContext(BaseModel):
-    """Context for DEVICE.<name>.CONNECTED / .DISCONNECTED."""
+    """Context for DEVICE.<name>.CONNECTED, .DISCONNECTED and .ON_A_STAND_IN."""
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     device_name: str

@@ -6,12 +6,17 @@ from cheshire_drivers.device_setup import DeviceSetup
 from cheshire_drivers.driver_lookup import (
     SIM_DRIVER_CLASS_BY_KIND,
     check_device_setup,
+    check_run_simulator_interfaces,
     driver_interfaces,
+    names_a_custom_driver,
     sim_driver_interfaces,
 )
+from cheshire_drivers.custom_drivers import CustomDriverNotInstalledError
+from cheshire_drivers.sims import BaseSimDriver
 from cheshire_drivers.gateway_protocol import AssignedDevice
 from pydantic import ValidationError
 
+from orca.gateway.gateway_backed_driver import GatewayBackedDriver
 from orca.resource_models.devices import Device
 from orca.resource_models.site_rack import SiteRack
 from orca.resource_models.transporter import Transporter
@@ -31,6 +36,25 @@ def _with_client(name: str, setup: DeviceSetup, default_client: str) -> DeviceSe
         raise ValueError(f"devices/{name}.json names no client, so it goes to {default_client!r}, which cannot run it: {refused}") from refused
 
 
+def _runs_on_a_client(kind: str, setup: DeviceSetup) -> bool:
+    """True for a kind Orca ships a simulator for, and for any kind whose setup names a user's own driver."""
+    return kind in SIM_DRIVER_CLASS_BY_KIND or names_a_custom_driver(setup)
+
+
+def _refuse_a_driver_built_in_the_topology(device: Device | Transporter) -> None:
+    """A driver object handed to a device in topology.py runs in every run mode, so a check run would reach the instrument.
+
+    A cheshire-drivers simulator moves nothing in any mode, so it is let through. The test suite's mock device is one.
+    """
+    if isinstance(device.driver, GatewayBackedDriver | BaseSimDriver):
+        return
+    raise ValueError(
+        f"Device {device.name!r} was handed a {type(device.driver).__name__} object in topology.py. That driver would run in "
+        f"every run mode, a check run included. Register the driver class from your own package and name it in "
+        f"devices/{device.name}.json with \"type\": \"custom\", and build the device without a driver argument."
+    )
+
+
 def assign_devices(
     resources: Iterable[Device | Transporter | SiteRack], store: IDeviceSetupStore,
 ) -> list[AssignedDevice]:
@@ -47,9 +71,11 @@ def assign_devices(
 
     assigned: list[AssignedDevice] = []
     for device in devices:
-        if device.KIND not in SIM_DRIVER_CLASS_BY_KIND:
+        _refuse_a_driver_built_in_the_topology(device)
+        setup = store.read(device.name)
+        if not _runs_on_a_client(device.KIND, setup):
             continue
-        setup = _with_client(device.name, store.read(device.name), store.default_client)
+        setup = _with_client(device.name, setup, store.default_client)
         check_device_setup(device.name, device.KIND, setup)
         deck_modeling = isinstance(device, Device) and device.deck_modeling
         assigned.append(AssignedDevice(name=device.name, kind=device.KIND, deck_modeling=deck_modeling, setup=setup))
@@ -65,7 +91,7 @@ def check_setup_fits(
         raise ValueError(f"devices/{name}.json names no device in the topology.")
     if isinstance(resource, SiteRack):
         _refuse_rack_setup(resource)
-    elif resource.KIND in SIM_DRIVER_CLASS_BY_KIND:
+    elif _runs_on_a_client(resource.KIND, setup) or isinstance(resource.driver, GatewayBackedDriver):
         check_device_setup(name, resource.KIND, _with_client(name, setup, default_client))
 
 
@@ -75,18 +101,22 @@ def _checked_setup(store: IDeviceSetupStore, kind: str, name: str) -> DeviceSetu
     return setup
 
 
-def interfaces_from_setups(store: IDeviceSetupStore) -> Callable[[str, str, bool], frozenset[str]]:
+def interfaces_from_setups(store: IDeviceSetupStore) -> Callable[[str, str, bool], frozenset[str] | None]:
     """What a device's driver will implement, read from its setup before any orca-client has connected.
 
     An always_sim device only ever runs on its simulator, so it gets the simulator's interfaces.
     Any other device with a real driver gets the real driver's, whatever its sim or live setting.
+    None for a custom driver whose package is not installed here: its orca-client says what it implements.
     """
 
-    def interfaces(kind: str, name: str, deck_modeling: bool) -> frozenset[str]:
+    def interfaces(kind: str, name: str, deck_modeling: bool) -> frozenset[str] | None:
         setup = _checked_setup(store, kind, name)
-        if setup.always_sim:
-            return sim_driver_interfaces(kind, setup, deck_modeling)
-        return driver_interfaces(kind, setup, deck_modeling)
+        try:
+            if setup.always_sim:
+                return sim_driver_interfaces(kind, setup, deck_modeling)
+            return driver_interfaces(kind, setup, deck_modeling)
+        except CustomDriverNotInstalledError:
+            return None
 
     return interfaces
 
@@ -95,6 +125,6 @@ def simulator_interfaces_from_setups(store: IDeviceSetupStore) -> Callable[[str,
     """What a device's simulator will implement, for a check run, which runs every device on its simulator."""
 
     def interfaces(kind: str, name: str, deck_modeling: bool) -> frozenset[str]:
-        return sim_driver_interfaces(kind, _checked_setup(store, kind, name), deck_modeling)
+        return check_run_simulator_interfaces(kind, _checked_setup(store, kind, name), deck_modeling)
 
     return interfaces

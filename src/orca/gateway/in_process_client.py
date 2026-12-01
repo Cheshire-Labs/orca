@@ -4,7 +4,8 @@ It builds each device's simulator and runs each command with the same cheshire-d
 code orca-client uses, behind the same `DeviceController`, so a check run behaves as a
 sim run does with no network and no pacing. A simulator this server cannot
 build (a vendor simulator) is recorded as that device's build error, and the run is
-refused for it as a sim run would be.
+refused for it as a sim run would be. A custom simulator whose package is not installed
+here is replaced by a stand-in that accepts every command and answers nothing.
 """
 
 import asyncio
@@ -14,7 +15,8 @@ from types import MappingProxyType
 from typing import Callable, List
 
 from cheshire_drivers.command_executor import CommandExecutor, DeviceDrivers, DeviceRegistry, answer_command
-from cheshire_drivers.driver_lookup import Driver, DriverRequest, build_sim_driver
+from cheshire_drivers.driver_lookup import Driver, DriverRequest, build_check_run_simulator
+from cheshire_drivers.stand_in_driver import StandInDriver
 from cheshire_drivers.gateway_protocol import (
     AssignedDevice,
     CancelMessage,
@@ -43,7 +45,7 @@ class InProcessClient:
     """Runs every device's simulator in this process, as one orca-client would over the websocket."""
 
     def __init__(
-        self, tracker: IDeviceConnectionTracker, simulators: Callable[[DriverRequest], Driver] = build_sim_driver,
+        self, tracker: IDeviceConnectionTracker, simulators: Callable[[DriverRequest], Driver] = build_check_run_simulator,
         runs_on: Mapping[EffectiveMode, DriverMode] = CHECK_RUN_ON_THE_SIMULATOR,
     ) -> None:
         self._tracker = tracker
@@ -98,6 +100,13 @@ class InProcessClient:
             task.cancel()
         await asyncio.gather(*pending, return_exceptions=True)
         await self._devices.apply([], self._simulator_only)
+
+    def stand_ins(self) -> list[str]:
+        """The devices running on a stand-in, because their own simulator is not installed on this server."""
+        return sorted(
+            name for name in self._devices.get_all_device_ids()
+            if isinstance(self._devices.get_sim_driver(name), StandInDriver)
+        )
 
     def simulator(self, device_name: str) -> Driver | None:
         """The simulator this client runs the device on, or None when it holds none."""

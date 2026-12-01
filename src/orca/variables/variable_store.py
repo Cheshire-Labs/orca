@@ -567,7 +567,7 @@ class VariableService(IVariableResolver):
                 raise KeyError(f"Execution '{execution_id}' not found in variable store")
             defn = self._find_definition(name, execution_id)
             if defn is not None:
-                defn.validate_value(name, value)
+                value = defn.validate_value(name, value)
             self._store.set_execution_value(execution_id, name, value)
 
     def set_submission(
@@ -578,7 +578,7 @@ class VariableService(IVariableResolver):
                 raise KeyError(f"Execution '{execution_id}' not found in variable store")
             defn = self._find_definition(name, execution_id)
             if defn is not None:
-                defn.validate_value(name, value)
+                value = defn.validate_value(name, value)
             self._store.set_submission_value(execution_id, submission_id, name, value)
 
     def unset(self, name: str, execution_id: str) -> None:
@@ -600,7 +600,7 @@ class VariableService(IVariableResolver):
         with self._lock:
             defn = self._store.get_global_definition(name)
             if defn is not None:
-                defn.validate_value(name, value)
+                value = defn.validate_value(name, value)
             self._store.set_global_value(name, value)
 
     def unset_global(self, name: str) -> None:
@@ -620,7 +620,7 @@ class VariableService(IVariableResolver):
             for key, value in profile.variables.items():
                 defn = self._find_definition(key, execution_id)
                 if defn is not None:
-                    defn.validate_value(key, value)
+                    value = defn.validate_value(key, value)
                 if key.startswith(GLOBAL_PREFIX):
                     bare = key[len(GLOBAL_PREFIX):]
                     self._store.set_global_value(bare, value)

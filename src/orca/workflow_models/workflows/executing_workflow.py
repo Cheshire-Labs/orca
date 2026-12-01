@@ -58,6 +58,10 @@ from orca.workflow_models.errors import SpawnContextUnavailableError, SpawnIncom
 from orca.workflow_models.group_aware_labware_registry import GroupAwareLabwareRegistry
 
 
+TakePlacedLabware = Callable[[Location, str], LabwareInstance | None]
+"""Takes the unused labware of a template an operator placed at a location, or None. Once taken, no other thread gets it."""
+
+
 class _LabwareAdder(Protocol):
     """Minimal subset of ISystem the reuse-bind path consumes.
 
@@ -117,6 +121,7 @@ class ExecutingWorkflow(IWorkflow):
         self._move_handler = move_handler
         self._system_map = system_map
         self._create_thread_fn = create_thread_fn
+        self._take_placed_labware: TakePlacedLabware | None = None
         self._context = WorkflowExecutionContext(execution_id=self._workflow.id, workflow_name=self._workflow.name)
         self._event_channel_registry = EventChannelRegistry()
         self._entry_threads: List[ExecutingLabwareThread] = []
@@ -760,6 +765,8 @@ class ExecutingWorkflow(IWorkflow):
                     )
                 else:
                     resolved = await self._bind_reuse_or_refuse(slot, template, run_mode)
+                    if resolved is None and named is None:
+                        resolved = self._placed_at_the_start(template)
                     adopted = resolved.labware_instance if resolved is not None else None
                     if named is not None and (adopted is None or adopted.barcode != named):
                         refuse_the_spawn(self, slot_key, self._not_the_named_labware(labware_name, named, adopted))
@@ -1411,6 +1418,16 @@ class ExecutingWorkflow(IWorkflow):
         reservations with no owning thread.
         """
         return self._thread_reservation_coordinator.cancel_reservation_by_id(reservation_id)
+
+    def set_placed_labware_source(self, take: TakePlacedLabware) -> None:
+        """Where a spawned thread finds labware an operator placed at its start before the thread existed."""
+        self._take_placed_labware = take
+
+    def _placed_at_the_start(self, template: ThreadTemplate) -> ResolvedAcquisition | None:
+        if self._take_placed_labware is None or template.start_dispense or template.start_reuse_existing:
+            return None
+        placed = self._take_placed_labware(template.start_location, template.labware_template.name)
+        return ResolvedAcquisition(labware_instance=placed) if placed is not None else None
 
     def set_incident_declarer(self, declarer: IThreadIncidentDeclarer) -> None:
         """Wire the runtime back-ref so quarantine can record ORPHANED_BACKLOG."""

@@ -8,7 +8,7 @@ import asyncio
 import logging
 import time
 import uuid
-from collections.abc import Iterator, Sequence
+from collections.abc import Collection, Iterator, Sequence
 from contextlib import AbstractAsyncContextManager, nullcontext
 from dataclasses import replace
 from datetime import datetime, timezone
@@ -2268,31 +2268,43 @@ class SystemRuntime:
         members = [(g.id, m.thread_template_name) for g in groups for m in g.members] or [
             (_ADOPTED_GROUP_ID, name) for name in names
         ]
-        used = self._plates_used_by_runs | {
-            thread.labware.id
-            for execution in self._executions.values() if execution.executing_workflow is not None
-            for thread in execution.executing_workflow.threads
-        }
         named = {r.labware_instance.id for r in resolved.values() if r.labware_instance is not None}
-        taken = named | set(self._labware_in_use())
         claimed: set[str] = set()
         for group_id, name in members:
             template = _entry_thread_named(workflow, name)
             if template is None or template.start_reuse_existing or (group_id, name) in resolved:
                 continue
-            location = template.start_location
-            plate = location.labware
-            if (
-                plate is None or location.is_plate_source or plate.id in used or plate.id in taken
-                or plate.id in claimed
-                or plate.template_name != template.labware_template.name
-            ):
+            plate = self._an_unused_plate_at(template.start_location, template.labware_template.name, named | claimed)
+            if plate is None:
                 continue
             resolved[(group_id, name)] = ResolvedAcquisition(labware_instance=plate)
             claimed.add(plate.id)
         if groups or not claimed:
             return groups, claimed
         return [LabwareGroup(id=_ADOPTED_GROUP_ID, members=tuple(LabwareGroupMember(name) for name in names))], claimed
+
+    def _an_unused_plate_at(
+        self, location: Location, template_name: str, passed_over: Collection[str] = (),
+    ) -> LabwareInstance | None:
+        """The ``template_name`` labware an operator placed at ``location``, if no run has used it and none holds it."""
+        plate = location.labware
+        if plate is None or location.is_plate_source or plate.template_name != template_name:
+            return None
+        in_runs = self._plates_used_by_runs | {
+            thread.labware.id
+            for execution in self._executions.values() if execution.executing_workflow is not None
+            for thread in execution.executing_workflow.threads
+        }
+        if plate.id in passed_over or plate.id in in_runs or plate.id in self._labware_in_use():
+            return None
+        return plate
+
+    def _take_an_unused_plate_at(self, location: Location, template_name: str) -> LabwareInstance | None:
+        """As ``_an_unused_plate_at``, for a thread a run spawns. The plate counts as used from here on."""
+        plate = self._an_unused_plate_at(location, template_name)
+        if plate is not None:
+            self._plates_used_by_runs.add(plate.id)
+        return plate
 
     def _validate_start_locations(
         self,
@@ -3749,6 +3761,7 @@ class SystemRuntime:
         self._executing_workflows.append(executing_workflow)
 
         execution.executing_workflow = executing_workflow
+        executing_workflow.set_placed_labware_source(self._take_an_unused_plate_at)
         if execution.new_threads_held:
             executing_workflow.hold_new_threads(reason=execution.new_threads_hold_reason)
         execution.workflow_attached.set()
