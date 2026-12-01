@@ -1,0 +1,5 @@
+{
+  "client": "local",
+  "real": {"type": "custom", "driver": "my_lab_heater", "connection": {"type": "tcp", "host": "10.0.0.7", "port": 5000}},
+  "sim": {"driver": "my_lab_heater_sim"}
+}

@@ -1,4 +1,4 @@
-from cheshire_drivers.labware_interfaces import IPlate, IWell, ITipRack, ITipSpot, ITrough
+from cheshire_drivers.labware_interfaces import IPlate, IWell, ITipRack, ITipSpot, ITrough, ITube
 from orca.resource_models.labware import (
     AnyLabwareTemplate,
     LabwareTemplate,
@@ -9,6 +9,8 @@ from orca.resource_models.labware import (
     TipRackInstance,
     TroughTemplate,
     TroughInstance,
+    TubeTemplate,
+    TubeInstance,
 )
 from orca.resource_models.sharing import GroupSharing, SubmissionBatching
 from orca.resource_models.sim_labware import SimPlateTemplate, SimTipRackTemplate
@@ -20,6 +22,7 @@ __all__ = [
     "ITipRack",
     "ITipSpot",
     "ITrough",
+    "ITube",
     "LabwareTemplate",
     "AnyLabwareTemplate",
     "LabwareInitialState",
@@ -31,6 +34,8 @@ __all__ = [
     "TipRackInstance",
     "TroughTemplate",
     "TroughInstance",
+    "TubeTemplate",
+    "TubeInstance",
     "LabwareInstance",
     "GroupSharing",
     "SubmissionBatching",

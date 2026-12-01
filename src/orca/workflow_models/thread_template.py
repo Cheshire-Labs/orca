@@ -18,6 +18,7 @@ from typing import AsyncGenerator, Callable, Iterable, List, Literal
 
 from orca.workflow_models.thread_context import ThreadContext
 from orca.resource_models.device_deck_site import DeviceDeckSite
+from orca.resource_models.tube_on_a_deck import refuse_a_tube_at_a_deck_site
 
 _ALL_SPAWN_SENTINELS = _VALID_START_SENTINELS | _VALID_END_SENTINELS
 
@@ -272,6 +273,7 @@ class ThreadTemplate:
                  contributes_to: list[str] | None = None,
                  required: bool = True,
                  immovable: bool = False,
+                 name: str | None = None,
                  ) -> None:
         start_loc, start_flags = _normalize_start(start)
         end_loc, end_flags = _normalize_end(end)
@@ -286,11 +288,9 @@ class ThreadTemplate:
         self._contributes_to: list[str] = list(contributes_to) if contributes_to else []
         self._required: bool = required
         self._immovable: bool = immovable
-        # Function's __name__ -- the user-facing identifier operators tend to
-        # write in LabwareGroupMember.thread_template_name. Falls back to the
-        # labware name when the function has no __name__ attribute (e.g.,
-        # lambdas).
-        fn_name = getattr(func, "__name__", None)
+        # What a submission's thread_template_name calls this thread: the given
+        # name, else the function's, else the labware's when it is a lambda.
+        fn_name = name if name is not None else getattr(func, "__name__", None)
         self._func_name: str = (
             fn_name if fn_name and fn_name != "<lambda>" else labware_template.name
         )
@@ -445,9 +445,10 @@ class ThreadTemplate:
 
     def resolve_locations(self, get_location: Callable[[str], Location]) -> None:
         """Resolve string location names to Location objects, then reject an
-        end at a device-internal site that is not LEAVE_IN_PLACE."""
+        end at a device-internal site that is not LEAVE_IN_PLACE, and a tube on a deck."""
         start = self._start
         self._start = get_location(start) if isinstance(start, str) else start
+        refuse_a_tube_at_a_deck_site(self._labware_template, self._start)
         # Typed local is load-bearing: iterating self._ends does not narrow,
         # so the guard below would need an isinstance that skips silently.
         ends: list[Location] = [
@@ -458,6 +459,7 @@ class ThreadTemplate:
         # A deck slot is an operator-managed residency, not a disposal point:
         # ending there is only coherent as LEAVE_IN_PLACE (deck resident).
         for end in ends:
+            refuse_a_tube_at_a_deck_site(self._labware_template, end)
             if isinstance(end.resource, DeviceDeckSite) and not self._end_leave_in_place:
                 raise DeckSiteEndRequiresLeaveInPlaceError(self.name, end.position_id)
 

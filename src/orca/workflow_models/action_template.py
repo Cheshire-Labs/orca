@@ -6,8 +6,9 @@ from orca.workflow_models.action_context import ActionContext
 ActionFunc = Callable[[ActionContext], Awaitable[None]]
 
 from abc import ABC, abstractmethod
+from orca.devices.devices import LiquidHandler
 from orca.resource_models.devices import Device
-from orca.resource_models.labware import AnyLabwareTemplate, LabwareTemplate
+from orca.resource_models.labware import AnyLabwareTemplate, LabwareTemplate, TubeTemplate
 from orca.resource_models.resource_pool import ResourcePool
 from orca.variables.errors import OptionValue
 from orca.state.records import DeclaredTracking
@@ -145,28 +146,41 @@ class Action(ActionTemplate):
         deck_positions: Optional[Dict[LabwareTemplate, str]] = None,
         well_selectors: Optional[Dict[str, WellSelector]] = None,
         declares: Optional[DeclaredTracking] = None,
+        name: str | None = None,
     ) -> None:
         self._func = func
-        super().__init__(func.__name__, resource, inputs, outputs, options, well_selectors, declares)
+        super().__init__(name if name is not None else func.__name__, resource, inputs, outputs, options, well_selectors, declares)
         if failure_policy is not None:
             self._failure_policy = failure_policy
         if tag is not None:
             self._tag = tag
+        self._refuse_tubes_on_a_liquid_handler(deck_positions)
         if deck_positions is not None:
             named = [key for key in deck_positions if not isinstance(key, LabwareTemplate)]
             if named:
                 raise TypeError(
-                    f"deck_positions on {func.__name__!r} is keyed by {named!r}; key it by the labware "
+                    f"deck_positions on {self.name!r} is keyed by {named!r}; key it by the labware "
                     f"template object itself, e.g. {{sample_plate: 'C2-slot'}}, not by its name"
                 )
             handled = [*inputs, *(outputs or [])]
             strangers = [key.name for key in deck_positions if not any(key is t for t in handled)]
             if strangers:
                 raise TypeError(
-                    f"deck_positions on {func.__name__!r} names {strangers!r}, which are not among "
+                    f"deck_positions on {self.name!r} names {strangers!r}, which are not among "
                     f"its inputs or outputs; a deck position is only for labware the action handles"
                 )
             self._deck_positions = deck_positions
+
+    def _refuse_tubes_on_a_liquid_handler(self, deck_positions: Optional[Dict[LabwareTemplate, str]]) -> None:
+        if not any(isinstance(resource, LiquidHandler) for resource in self._resource_pool.resources):
+            return
+        labware = [*self._inputs, *self._outputs, *(deck_positions or {})]
+        tubes = sorted({item.name for item in labware if isinstance(item, TubeTemplate)})
+        if tubes:
+            raise TypeError(
+                f"{self.name!r} gives {tubes!r} to a liquid handler, and they are tubes; "
+                f"a tube cannot go on a liquid handler deck"
+            )
 
     @property
     def func(self) -> ActionFunc:
@@ -175,5 +189,5 @@ class Action(ActionTemplate):
     def get_location_action(self) -> ActionBodyLocationAction:
         return ActionBodyLocationAction(
             func=self._func,
-            command=self._func.__name__,
+            command=self.name,
         )

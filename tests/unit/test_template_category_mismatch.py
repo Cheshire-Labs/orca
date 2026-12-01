@@ -18,7 +18,7 @@ from orca.resource_models.labware import (
     TemplateCategoryMismatch,
     TipRackTemplate,
     TroughTemplate,
-    TubeRackTemplate,
+    TubeTemplate,
 )
 from orca.resource_models.labware_catalog_protocol import ILabwareCatalog, LabwareNotFound
 
@@ -79,9 +79,9 @@ async def test_tip_rack_template_with_plate_labware_raises_at_bind() -> None:
     assert "PlateTemplate" in message
 
 
-async def test_tube_rack_template_with_plate_labware_raises_at_bind() -> None:
+async def test_tube_template_with_plate_labware_raises_at_bind() -> None:
     catalog = _catalog_returning("plate")
-    tmpl = TubeRackTemplate("misnamed_tubes", labware_type="Cor_96_wellplate_360ul_Fb")
+    tmpl = TubeTemplate("misnamed_tubes", labware_type="Cor_96_wellplate_360ul_Fb")
 
     with pytest.raises(TemplateCategoryMismatch) as excinfo:
         await tmpl.bind_catalog(catalog)

@@ -8,6 +8,7 @@ Orca is a laboratory automation scheduler for workflows that run in parallel. It
 - **Reservation-based scheduling** - devices and positions are reserved before use.
 - **Resource pools** - an action targets a pool and the runtime picks a free device.
 - **Event bus** - subscribe to status changes for custom integrations.
+- **Your own devices** - write a driver for any instrument and run it like a shipped one.
 - **Standalone methods** - run a whole workflow, or run a single method on its own.
 - **Four decorator levels** - `@orca.action`, `@orca.method`, `@orca.thread`, `@orca.workflow`.
 
@@ -87,6 +88,45 @@ python -m orca_client --config config.json
 
 The orca-client README shows the config file.
 
+## Your own device
+
+Orca ships drivers for a few instruments. You can write a driver for any other instrument and run it like a shipped one, in a check run, in sim and live.
+
+1. **Write the driver and its simulator** against the interfaces in [cheshire-drivers](https://github.com/Cheshire-Labs/cheshire-drivers). Its README, under "Write your own driver", shows both.
+2. **Register both classes** from your own package and install it on the computer that runs the device's orca-client:
+
+   ```toml
+   [project.entry-points."cheshire_drivers.custom_drivers"]
+   bench_heater = "my_lab.heater:HeaterDriver"
+   bench_heater_sim = "my_lab.heater:SimHeaterDriver"
+   ```
+
+3. **Name them in the device's setup file**, `devices/heater.json` in the package folder:
+
+   ```json
+   {
+     "client": "local",
+     "real": {"type": "custom", "driver": "bench_heater", "connection": {"type": "tcp", "host": "10.0.0.7"}},
+     "sim": {"driver": "bench_heater_sim"}
+   }
+   ```
+
+4. **Put the device in `topology.py`.** For a kind Orca ships, use its class: `Shaker("shaker_1")`, or `Transporter("arm")` for an arm. For a new kind, subclass `CustomDevice` and add one method per command:
+
+   ```python
+   from orca.sdk.devices import CustomDevice
+
+   class Heater(CustomDevice):
+       KIND = "heater"
+
+       async def heat(self, celsius: float) -> None:
+           await self.send("heat", celsius=celsius)
+   ```
+
+[examples/custom_device](./examples/custom_device) is a complete package that does this, with its driver package. A workflow calls the device like any other: `await ctx.device().heat(40.0)`. The computer that runs Orca does not need your package. Without it, a check run uses a stand-in for your simulator, which accepts every command and answers nothing, and sends a `DEVICE.<name>.ON_A_STAND_IN` event. Do not hand a driver object to a device in `topology.py`: it is refused when the package loads. Sim or live is the device's own setting, `orca device mode heater LIVE`.
+
+A command of your own device has 10 minutes to answer in SIM and LIVE. For a longer one, give the device method an argument named `duration`, in seconds: Orca then allows that long plus its usual margin.
+
 ## Python client
 
 A lab script talks to a running server with `OrcaClient`, the same client the `orca` command uses. `DaemonLoadingClient` adds mounting, which only the local daemon has. Start the daemon on a fixed port (`orca start --port 8765`) so the script knows where it is:
@@ -122,6 +162,8 @@ None of these need hardware. Each example folder is a package the daemon builds,
 | PyLabRobot walkthrough: most SDK features in one workflow, with a cherry pick from a CSV worklist and a serial dilution | [examples/pylabrobot_example](./examples/pylabrobot_example) | `learn_orca` |
 | Multi-lineage: several sample plates feeding one shared reservoir, with the group count set at submission | [examples/multi_lineage](./examples/multi_lineage) | `multi_lineage_example` |
 | Hamilton VENUS: runs VENUS methods, with a person moving the plates | [examples/simple_venus_example](./examples/simple_venus_example) | `example_workflow` |
+| Index plate pairing: each sample plate is tagged with one particular index plate, chosen by barcode | [examples/index_plate_pairing](./examples/index_plate_pairing) | `index_plate_pairing` |
+| Custom device: a heater of a kind Orca does not ship and an arm, each on a driver written for the example | [examples/custom_device](./examples/custom_device) | `heat_a_plate` |
 
 ## Acknowledgements
 

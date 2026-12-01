@@ -59,6 +59,7 @@ from orca.devices.driver_refusal import is_busy_refusal
 from orca.gateway.controller.exceptions import CommandNotSavedError
 from orca.resource_models.devices import Device
 from orca.resource_models.labware import LabwareInstance
+from orca.resource_models.labware_catalog_protocol import LabwareDefinition
 from orca.resource_models.labware_placeable_interface import IPlateMover
 from orca.resource_models.tracked_lock import TrackedLock
 from orca.resource_models.transporter_base import TransporterBase
@@ -498,7 +499,7 @@ class LiquidHandler(_LiquidHandlerBase):
 
     async def project_deck_labware(
         self, labware: LabwareInstance, *, at: str, catalog_ref: str,
-        well_state: LabwareWellState | None,
+        well_state: LabwareWellState | None, definition: LabwareDefinition | None = None,
     ) -> None:
         """Put exactly this labware on the driver deck at ``at``, replacing
         whatever the driver holds under its name.
@@ -511,7 +512,9 @@ class LiquidHandler(_LiquidHandlerBase):
             await self._refuse_foreign_instance(labware)
             await self._unmaterialize(labware)
             await self.engine_commands.keep_world("add_deck_labware", lambda: self.driver.add_deck_labware(
-                AddDeckLabwareRequest(name=labware.name, catalog_ref=catalog_ref, at=at, well_state=well_state),
+                AddDeckLabwareRequest(
+                    name=labware.name, catalog_ref=catalog_ref, at=at, well_state=well_state, definition=definition,
+                ),
             ))
             (await self._world_instances())[labware.name] = labware.id
 
@@ -612,6 +615,7 @@ class LiquidHandler(_LiquidHandlerBase):
             catalog_ref=catalog_ref,
             at=target,
             well_state=await labware.driver_well_state(),
+            definition=await labware.template.described_definition() if labware.template is not None else None,
         )
         await self.engine_commands.keep_world("add_deck_labware", lambda: self.driver.add_deck_labware(request))
         (await self._world_instances())[labware.name] = labware.id

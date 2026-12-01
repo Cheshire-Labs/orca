@@ -75,21 +75,25 @@ from orca.workflow_models.workflow_templates import WorkflowTemplate
 @overload
 def method(func: MethodFunc) -> MethodTemplate: ...
 @overload
-def method(*, failure_policy: FailurePolicy) -> Callable[[MethodFunc], MethodTemplate]: ...
+def method(
+    *, failure_policy: FailurePolicy | None = None, name: str | None = None,
+) -> Callable[[MethodFunc], MethodTemplate]: ...
 
 def method(
     func: MethodFunc | None = None,
     failure_policy: FailurePolicy | None = None,
+    name: str | None = None,
 ) -> MethodTemplate | Callable[[MethodFunc], MethodTemplate]:
     """Decorator that creates a MethodTemplate from an async generator.
 
     Usage:
         @orca.method                            # bare decorator
         @orca.method(failure_policy=...)        # with args
+        @orca.method(name="weigh")              # named; the default is the function's name
     """
     def decorator(fn: MethodFunc) -> MethodTemplate:
         template = MethodTemplate(
-            name=fn.__name__,
+            name=name if name is not None else fn.__name__,
             func=fn,
             failure_policy=failure_policy,
         )
@@ -109,8 +113,9 @@ def action(
     deck_positions: Optional[Dict[LabwareTemplate, str]] = None,
     well_selectors: dict[str, WellSelector] | None = None,
     declares: DeclaredTracking | None = None,
+    name: str | None = None,
 ) -> Callable[[ActionFunc], Action]:
-    """Decorator that creates an Action template from an async function."""
+    """Decorator that creates an Action template from an async function, named `name` or after the function."""
     def decorator(func: ActionFunc) -> Action:
         return Action(
             func=func,
@@ -122,6 +127,7 @@ def action(
             deck_positions=deck_positions,
             well_selectors=well_selectors,
             declares=declares,
+            name=name,
         )
     return decorator
 
@@ -180,6 +186,7 @@ def thread(
     contributes_to: list[str] | None = None,
     required: bool = True,
     immovable: bool = False,
+    name: str | None = None,
 ) -> Callable[[ThreadFunc], ThreadTemplate]:
     """Decorator that creates a ThreadTemplate from an async generator.
 
@@ -217,6 +224,8 @@ def thread(
     with `UnresolvableDeadlockError` instead of silently retrying. Use for
     deck-resident reagents whose labware will not be moved by any thread.
     Cannot be combined with `wf.start()` -- enforced at build time.
+
+    name: what a submission's ``thread_template_name`` calls this thread. The default is the function's name.
     """
     def decorator(func: ThreadFunc) -> ThreadTemplate:
         template = ThreadTemplate(
@@ -227,6 +236,7 @@ def thread(
             contributes_to=contributes_to,
             required=required,
             immovable=immovable,
+            name=name,
         )
         register_pending_thread(template)
         return template

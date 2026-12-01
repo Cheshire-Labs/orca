@@ -38,7 +38,7 @@ from orca.resource_models.labware_service_interface import ILabwareService
 from orca.system.deck_sites import enumerate_deck_sites
 from orca.system.reservation_manager.errors import IThreadIncidentDeclarer
 from orca.workflow_models.thread_status_recorder import IThreadStatusRecorder
-from orca.resource_models.labware_catalog_protocol import ILabwareCatalog
+from orca.resource_models.labware_catalog_protocol import ILabwareCatalog, LabwareDefinition
 from orca.workflow_models.labware_group import LabwareGroup
 from orca.modes.run_modes import WorkflowRunMode, current_execution_id, current_run_mode
 from orca.workflow_models.submission import ResolvedAcquisition
@@ -1099,6 +1099,7 @@ class System(ISystem):
                 name=labware.name, catalog_ref=catalog_ref,
                 parent_id=carrier_name, site_index=site_index,
                 well_state=await labware.driver_well_state() if for_the_driver else None,
+                definition=await self._deck_definition(labware),
             ))
             placed_by_name[labware.name] = site_loc.position_id
             if for_the_driver:
@@ -1210,6 +1211,7 @@ class System(ISystem):
             name=in_flight.name, catalog_ref=catalog_ref,
             parent_id=carrier_name, site_index=site_index,
             well_state=await in_flight.driver_well_state() if for_the_driver else None,
+            definition=await self._deck_definition(in_flight),
         )
 
     async def _report_contents_divergence(
@@ -1302,6 +1304,7 @@ class System(ISystem):
         await device.project_deck_labware(
             labware, at=site.driver_site, catalog_ref=catalog_ref,
             well_state=await labware.driver_well_state(),
+            definition=await self._deck_definition(labware),
         )
 
     async def _deck_world_layout(
@@ -1334,6 +1337,14 @@ class System(ISystem):
             if site_loc.labware is labware:
                 return site_loc
         return None
+
+    async def _deck_definition(self, labware: LabwareInstance) -> LabwareDefinition | None:
+        """The geometry a deck needs for a labware with no PyLabRobot definition; None for every other labware."""
+        try:
+            template = self.get_labware_template(labware.template_name)
+        except KeyError:
+            return None
+        return await template.described_definition()
 
     def _deck_catalog_ref(
         self, labware: LabwareInstance, position_id: str,

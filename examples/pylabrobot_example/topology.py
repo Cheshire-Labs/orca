@@ -7,9 +7,8 @@ the lab's physical layout; it is independent of any particular workflow.
 freshness matters for test isolation -- two runs of the same test must never
 share device objects or their driver state.
 
-Devices use the no-driver SDK constructor; the bound device factory supplies the
-(live, sim) driver pair. The daemon binds ``RemoteDeviceFactory``, which makes every
-device dispatch to orca-client over the WebSocket. Tests pass a factory of their own.
+A device is built with its name only. The daemon gives each one a driver that forwards every
+command to the device's orca-client, which runs the real driver or the simulator.
 """
 
 

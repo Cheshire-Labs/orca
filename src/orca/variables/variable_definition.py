@@ -26,7 +26,19 @@ class VariableDefinition(BaseModel):
     description: str = ""
     unit: str = ""
 
-    def validate_value(self, name: str, value: OptionValue) -> None:
+    @model_validator(mode="after")
+    def _a_float_default_is_a_float(self) -> Self:
+        if self.default is not None:
+            self.default = self._as_declared(self.default)
+        return self
+
+    def _as_declared(self, value: OptionValue) -> OptionValue:
+        if self.type == "float" and isinstance(value, int) and not isinstance(value, bool):
+            return float(value)
+        return value
+
+    def validate_value(self, name: str, value: OptionValue) -> OptionValue:
+        """Check a value against the declaration and return the value to store: a float for a float variable."""
         expected_type = _TYPE_MAP.get(self.type)
         # Bool is a subclass of int in Python, so reject bool when int/float expected
         if expected_type is not None and expected_type != bool and isinstance(value, bool):
@@ -61,6 +73,7 @@ class VariableDefinition(BaseModel):
                 name, value,
                 f"not in allowed values: {self.allowed_values}"
             )
+        return self._as_declared(value)
 
 
 GLOBAL_VARIABLES_FILE = "global_variables.json"
@@ -93,4 +106,6 @@ class GlobalVariable(VariableDefinition):
                 self.validate_value(field, held)
             except VariableValidationError as error:
                 raise ValueError(str(error)) from error
+        if self.value is not None:
+            self.value = self._as_declared(self.value)
         return self

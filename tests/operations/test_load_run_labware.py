@@ -21,7 +21,7 @@ from orca.resource_models.plate_pad import PlatePad
 from orca.resource_models.transporter import Transporter
 from orca.sdk.build import Topology, build_system_over
 from orca.sdk.package import build_system
-from orca.sdk.labware import LabwareInitialState, PlateTemplate, TipRackTemplate, TroughTemplate
+from orca.sdk.labware import LabwareInitialState, PlateTemplate, TipRackTemplate, TroughTemplate, TubeTemplate
 from orca.sdk.workflow import MethodTemplate
 from orca.spawn import REUSE_EXISTING
 from orca.workflow_models.action_context import ActionContext
@@ -241,6 +241,7 @@ async def test_each_write_is_announced_in_the_order_the_load_makes_it(
 
 
 TROUGH = "agilent_1_reservoir_290ml"
+TUBE = "Cor_Falcon_tube_15mL_Vb"
 
 
 @pytest_asyncio.fixture
@@ -295,3 +296,57 @@ async def test_a_trough_is_filled_through_its_one_pool(trough_client: AsyncClien
     [item] = loaded.loaded
     contents = await trough_client.get(f"/api/labware-instances/{item.labware_id}/contents")
     assert contents.json()["volumes"] == {TROUGH_WELL_ID: 50000.0}
+
+
+@pytest_asyncio.fixture
+async def tube_client() -> AsyncIterator[AsyncClient]:
+    """A run whose one labware is a tube: one container, no well grid."""
+    topology = _topology()
+    sample_tube = TubeTemplate("sample_tube", labware_type=TUBE)
+    shaker = topology.device("shaker_1", Shaker)
+
+    @orca.action(device=shaker, inputs=[sample_tube])
+    async def shake(ctx: ActionContext) -> None:
+        await ctx.device().shake(duration=1, speed=100)
+
+    @orca.method
+    async def shake_step(ctx: MethodContext) -> AsyncGenerator[ActionTemplate, None]:
+        yield shake
+
+    @orca.thread(labware=sample_tube, start="pad_1", end="pad_1")
+    async def tube_journey(ctx: ThreadContext) -> AsyncGenerator[MethodTemplate, None]:
+        yield shake_step
+
+    @orca.workflow(name="load_a_tube")
+    def load_a_tube(wf: WorkflowContext) -> None:
+        wf.start(tube_journey)
+
+    built = await build_system(
+        "loads_a_tube", topology, package_stores(), workflow=load_a_tube, event_bus=EventBus(),
+        ops_history_store=memory_ops_store(),
+    )
+    injected = await memory_daemon_system(built.system)
+    await injected.runtime.start()
+    try:
+        app = create_app(injected=injected)
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://daemon.test") as c:
+            yield c
+    finally:
+        await injected.runtime.shutdown(confirm=True)
+
+
+async def test_a_tube_is_filled_through_its_one_well(tube_client: AsyncClient) -> None:
+    request = LoadRunLabwareRequest(
+        workflow_name="load_a_tube", items=[RunLabwareItem(thread_template_name="sample_tube", volume_ul=1200.0)],
+    )
+    resp = await tube_client.post(
+        "/api/workflows/load_a_tube/load-run-labware", json=request.model_dump(mode="json", exclude={"workflow_name"}),
+    )
+    assert resp.status_code == 200, resp.text
+    loaded = LoadRunLabwareResponse.model_validate(
+        {k: v for k, v in resp.json().items() if k not in BlockersPayload.model_fields},
+    )
+
+    [item] = loaded.loaded
+    contents = await tube_client.get(f"/api/labware-instances/{item.labware_id}/contents")
+    assert contents.json()["volumes"] == {TROUGH_WELL_ID: 1200.0}

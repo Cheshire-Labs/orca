@@ -30,6 +30,7 @@ from orca.gateway.controller.exceptions import ModeUnresolvableError
 from orca.gateway.mode_resolution import system_mode_resolver
 from orca.gateway.remote_device_factory import RemoteDeviceFactory
 from orca.gateway.remote_drivers import (
+    RemoteAnyCommandDriver,
     RemoteCentrifugeDriver,
     RemoteDelidderDriver,
     RemoteLiquidHandlerDriver,
@@ -283,10 +284,9 @@ class TestNoDriverSdkBuildDriver:
         assert isinstance(driver, RemoteTranslatorDriver)
         assert driver.single_carriage is True
 
-    def test_unknown_device_type_raises(self) -> None:
+    def test_a_kind_orca_does_not_ship_gets_the_driver_that_forwards_any_command(self) -> None:
         factory, _ = _make_factory()
-        with pytest.raises(ValueError, match="Unknown device type"):
-            factory.build_driver("nonexistent_kind", "x")
+        assert isinstance(factory.build_driver("heater", "heater_1"), RemoteAnyCommandDriver)
 
 
 class TestRemoteDriverSendIncludesEffectiveMode:

@@ -6,6 +6,7 @@ run's start, and kept after the run so it can be checked. Nothing is written bac
 
 import asyncio
 import logging
+import time
 import uuid
 from collections.abc import AsyncIterator, Callable, Sequence
 from contextlib import asynccontextmanager
@@ -19,6 +20,8 @@ from orca.modes.device_modes import IDeviceModes
 from orca.runtime.execution_record_service import IExecutionRecordService
 from orca.runtime.incident_service import IIncidentService
 from orca.events.emitter import IEventSink
+from orca.events.execution_context import DeviceConnectionContext
+from orca.events.runtime_event import RuntimeEvent
 from orca.resource_models.labware_service_interface import ILabwareService
 from orca.modes.run_modes import WorkflowRunMode
 from orca.runtime.runtime_interface import ISystemRuntime
@@ -36,7 +39,7 @@ from orca.runtime.startup import (
 )
 from orca.runtime.store_factory import IRuntimeStoreFactory
 from orca.runtime.unsaved_record import IUnsavedRecordReporter
-from orca.state.ops_store import IOpsHistoryStore, OpsHistorySearchQuery
+from orca.state.ops_store import SYSTEM_ID, IOpsHistoryStore, OpsHistorySearchQuery
 
 logger = logging.getLogger(__name__)
 
@@ -351,6 +354,7 @@ class CheckRuns:
             )
             held.append(started.runtime)
             await devices.client.run(started.build.device_assignment)
+            self._say_which_devices_run_on_a_stand_in(devices.client.stand_ins())
         except BaseException:
             if held:
                 await held[0].shutdown(confirm=True)
@@ -359,6 +363,21 @@ class CheckRuns:
             await self._stores.delete(run_id)
             raise
         return _Running(run_id=run_id, runtime=started.runtime, store=store, client=devices.client, execution_ids=[])
+
+    def _say_which_devices_run_on_a_stand_in(self, device_names: list[str]) -> None:
+        """One event per device, so the run's reader knows that device's commands were accepted and answered nothing."""
+        for name in device_names:
+            event = RuntimeEvent(
+                event_name=f"DEVICE.{name}.ON_A_STAND_IN",
+                execution_id=SYSTEM_ID,
+                timestamp=time.time(),
+                entity_type="DEVICE",
+                entity_id=name,
+                status="ON_A_STAND_IN",
+                context=DeviceConnectionContext(device_name=name),
+            )
+            for sink in self._sinks:
+                sink.on_event(event)
 
     def _refuse_while_the_system_runs(self) -> None:
         running = next((r for r in self._system.list_executions() if not r.status.is_terminal()), None)

@@ -334,9 +334,9 @@ class SystemMap(ILocationRegistry, IResourceLocator, IResourceLocationObserver, 
     def _add_graph_edge(
         self, start: str, end: str, transporter: TransporterBase, weight: float,
     ) -> bool:
-        if start not in self._graph.get_nodes():
+        if not self._graph.has_node(start):
             raise ValueError(f"Node {start} does not exist")
-        if end not in self._graph.get_nodes():
+        if not self._graph.has_node(end):
             raise ValueError(f"Node {end} does not exist")
         if self._graph.has_edge(start, end):
             incumbent = self._graph.get_edge_data(start, end)["transporter"]

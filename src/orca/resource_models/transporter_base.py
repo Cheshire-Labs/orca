@@ -139,11 +139,15 @@ class TransporterBase(ITransporter, ILabwareLocationObserver, ABC):
         if location.labware is None:
             raise ValueError(f"{location} does not contain labware")
         labware = location.labware
+        await self.refuse_unless_it_can_hold(labware, location.position_id)
         orca_logger.info(f"{self._name} pick {labware} from {location}: picking...")
         async with self.reach_into(location, "pick"):
             await self._do_pick(location)
         self._picked_from = location.position_id
         orca_logger.info(f"{self._name} pick {labware} from {location}: picked")
+
+    async def refuse_unless_it_can_hold(self, labware: LabwareInstance, position_id: str) -> None:
+        """Raise when this mover cannot hold `labware` at `position_id`. Asked before any device is told to get ready."""
 
     async def place(self, location: Location) -> None:
         held = self.labware

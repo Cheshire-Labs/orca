@@ -12,6 +12,7 @@ from orca.events.execution_context import (
     WorkflowExecutionContext,
 )
 from orca.config import CoordinationConfig
+from orca.resource_models.tube_on_a_deck import refuse_a_tube_at_a_deck_site
 from orca.resource_models.device_error import LabwareDischargedError, PlateDispenseError
 from orca.resource_models.labware import AnyLabwareTemplate, LabwareInstance, LabwareTemplate
 from orca.resource_models.capacity import CapacityExceededError
@@ -1826,6 +1827,8 @@ class ExecutingLabwareThread(ILabwareThread, IThreadContext):
                 await self._auto_spawn_with_recovery(unresolved)
 
                 target_sites = self._resolve_action_target_sites(unresolved)
+                for site in target_sites:
+                    refuse_a_tube_at_a_deck_site(self._thread.labware, site)
                 self._assigned_action.action.set_site_correlation({
                     template.name: f"{self._assigned_action.action.location.position_id}/{site}"
                     for template, site in unresolved.deck_positions.items()

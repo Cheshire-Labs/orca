@@ -10,6 +10,8 @@ Each folder here is a deployment package: a `topology.py`, one `workflows/<name>
 | `pylabrobot_example` | `learn_orca` |
 | `multi_lineage` | `multi_lineage_example` |
 | `simple_venus_example` | `example_workflow` |
+| `index_plate_pairing` | `index_plate_pairing` |
+| `custom_device` | `heat_a_plate` |
 
 A run writes its state to `<folder>/.orca/`, which git ignores. A second run starts with the plates the first run left. To start clean, stop the daemon and delete `.orca/`, or copy the folder somewhere else first.
 

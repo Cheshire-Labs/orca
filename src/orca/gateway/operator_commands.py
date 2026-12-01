@@ -37,6 +37,7 @@ from orca.gateway.mode_resolution import (
 )
 from orca.gateway.registry import DeviceSnapshot
 from orca.operations.error_mapping import error_label
+from orca.resource_models.tube_on_a_deck import refuse_a_tube_at_a_deck_site
 from orca.resource_models.location import Location
 from orca.resource_models.reach_in import ARM_REACH_IN_COMMANDS
 from orca.resource_models.deck_access import device_behind
@@ -321,6 +322,10 @@ class OperatorControl:
         picking = command == "pick_at_coords"
         # None when the record has no plate here: the reach still goes, with the device's default grip.
         labware = site.labware if picking else mover.labware
+        if labware is not None:
+            if not picking:
+                refuse_a_tube_at_a_deck_site(labware, site)
+            await mover.refuse_unless_it_can_hold(labware, site.position_id)
         device = device_behind(site)
         if device is not None:
             self._refuse_if_busy(device.lock)

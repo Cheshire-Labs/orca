@@ -19,6 +19,22 @@ class TeachpointNotFoundError(ValueError):
         self.available_teachpoints = available_teachpoints
 
 
+class GripOutOfRangeError(ValueError):
+    """An arm was asked to hold labware its gripper cannot close on or open around."""
+
+    def __init__(self, arm_name: str, labware_type: str, width_mm: float, min_mm: float, max_mm: float) -> None:
+        self.arm_name = arm_name
+        self.labware_type = labware_type
+        self.width_mm = width_mm
+        self.min_mm = min_mm
+        self.max_mm = max_mm
+        super().__init__(
+            f"Arm {arm_name!r} cannot hold {labware_type}: it is gripped at {width_mm:g} mm, and the gripper "
+            f"holds {min_mm:g} to {max_mm:g} mm (grip_range in devices/{arm_name}.json). "
+            f"If the width is wrong, set resource_width in the labware's grip profile."
+        )
+
+
 class DeviceBusyError(DeviceError):
     """Raised when a device is already in use or staged."""
     pass

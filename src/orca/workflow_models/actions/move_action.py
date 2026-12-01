@@ -394,6 +394,7 @@ class ExecutableMoveAction(IMoveAction):
         self._refuse_before_anything_moves(source_too=not already_picked)
 
         if not already_picked:
+            await mover.refuse_unless_it_can_hold(self._action.labware, self._action.source.position_id)
             self._fire(ActionEvent.MOVE_PREPARING)
             await self._action.source.prepare_for_pick(self._action.labware, mover)
             await self._action.target.prepare_for_place(self._action.labware, mover)

@@ -425,7 +425,7 @@ class CheckRunDevices:
 def build_check_run_devices(
     setup: IRuntimeStoreFactory, current_system: Callable[[], HasSystem | None], events: IEventEmitter,
     client_over: Callable[[DeviceConnectionTracker], InProcessClient] = InProcessClient,
-    expected_interfaces: Callable[[IDeviceSetupStore], Callable[[str, str, bool], frozenset[str]]] = simulator_interfaces_from_setups,
+    expected_interfaces: Callable[[IDeviceSetupStore], Callable[[str, str, bool], frozenset[str] | None]] = simulator_interfaces_from_setups,
 ) -> CheckRunDevices:
     """The same controller and remote drivers a sim run uses, with the simulators run in this process.
 
@@ -447,7 +447,7 @@ def build_check_run_devices(
 
 def _remote_device_factory(
     gateway: DeviceGateway, current_system: Callable[[], HasSystem | None], base_mode: BaseMode,
-    profile_source: Callable[[str, str, bool], frozenset[str]],
+    profile_source: Callable[[str, str, bool], frozenset[str] | None],
 ) -> RemoteDeviceFactory:
     return RemoteDeviceFactory(
         controller=gateway.controller,
@@ -643,6 +643,8 @@ def build_runtime(
     for resource in system.resources:
         if isinstance(resource, IModeAware):
             resource.use_device_modes(activity.device_modes, base_mode)
+    for transporter in system.transporters:
+        transporter.bind_device_setups(setup.device_setups())
     topology = SystemTopologyRegistry(system)
 
     runtime = SystemRuntime(

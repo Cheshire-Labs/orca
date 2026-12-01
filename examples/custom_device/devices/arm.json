@@ -1,0 +1,4 @@
+{
+  "client": "local",
+  "real": {"type": "custom", "driver": "my_lab_arm", "connection": {"type": "tcp", "host": "10.0.0.8", "port": 5001}}
+}

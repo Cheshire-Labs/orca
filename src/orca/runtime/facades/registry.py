@@ -295,13 +295,22 @@ class RegistryFacade(IRegistryFacade):
         ]
 
     def _placed_before_run(self, workflow_name: str, thread: ThreadTemplate) -> bool:
-        """Reused labware, and an entry thread's plate (which the run adopts), must be on its start position at submit."""
+        """Reused labware, an entry thread's labware, and a spawned thread's labware when no other thread starts there.
+
+        The run takes labware placed by hand ahead of it: an entry thread at submit, a spawned thread when it starts.
+        A start two threads share holds one labware at a time, so a spawned thread there is placed when it asks.
+        """
         if thread.start_location.is_plate_source:
             return False
         if thread.start_reuse_existing:
             return True
-        entries = self._system.get_workflow_template(workflow_name).entry_thread_templates
-        return not thread.start_dispense and any(e is thread for e in entries)
+        if thread.start_dispense:
+            return False
+        workflow = self._system.get_workflow_template(workflow_name)
+        if any(e is thread for e in workflow.entry_thread_templates):
+            return True
+        others = [t for t in workflow.thread_templates if t is not thread]
+        return all(t.start_location.position_id != thread.start_location.position_id for t in others)
 
     # -- Reservations --------------------------------------------------------
 

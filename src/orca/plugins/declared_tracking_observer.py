@@ -15,13 +15,16 @@ Conventions:
   consumer can reconstruct the transfer as a unit.
 - Black-box case (source_wells=None, target_wells=None) emits ops with
   positions=[]; well_volumes will not decrement on that labware
-  (documented drift in ledger_projections.well_volumes).
+  (documented drift in ledger_projections.well_volumes). A tube is the
+  exception: it has one pool, which is used when no wells are named.
 """
 import time
 import uuid
 
+from cheshire_drivers.liquid_handler_models import TROUGH_WELL_ID
+
 from orca.events.execution_context import MethodExecutionContext
-from orca.resource_models.labware import LabwareInstance
+from orca.resource_models.labware import LabwareInstance, TubeInstance
 from orca.state.records import (
     AspirateDetails,
     DeviceOperation,
@@ -57,6 +60,18 @@ def _resolve(
     if instance is None:
         return template_name, []
     return instance.name, [instance.id]
+
+
+def _wells_declared_for(
+    template_name: str,
+    wells: list[str] | None,
+    template_to_instance: dict[str, LabwareInstance] | None,
+) -> list[str]:
+    """The wells a transfer names; a tube that names none uses its one pool."""
+    if wells:
+        return list(wells)
+    instance = template_to_instance.get(template_name) if template_to_instance is not None else None
+    return [TROUGH_WELL_ID] if isinstance(instance, TubeInstance) else []
 
 
 class DeclaredTrackingObserver:
@@ -95,8 +110,8 @@ class DeclaredTrackingObserver:
         if declares.volume_transferred:
             for vt in declares.volume_transferred:
                 transfer_id = str(uuid.uuid4())
-                src_positions = vt.source_wells or []
-                tgt_positions = vt.target_wells or []
+                src_positions = _wells_declared_for(vt.source, vt.source_wells, template_to_instance)
+                tgt_positions = _wells_declared_for(vt.target, vt.target_wells, template_to_instance)
                 src_inst, src_ids = _resolve(vt.source, template_to_instance)
                 tgt_inst, tgt_ids = _resolve(vt.target, template_to_instance)
                 synthesized.append(

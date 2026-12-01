@@ -9,7 +9,7 @@ import logging
 import uuid as _uuid
 from typing import Callable, TypeVar, cast, overload
 
-from cheshire_drivers.labware_interfaces import IPlate, ITipRack, ITipSpot, ITrough
+from cheshire_drivers.labware_interfaces import IPlate, ITipRack, ITipSpot, ITrough, ITube
 from pydantic import JsonValue
 
 from orca.events.event_name import checked_event_name
@@ -24,6 +24,7 @@ from orca.resource_models.labware import (
     PlateInstance,
     TipRackInstance,
     TroughInstance,
+    TubeInstance,
 )
 from orca.resource_models.well_selector import WellSelector, all_wells
 from orca.variables.errors import OptionValue
@@ -130,7 +131,7 @@ class ActionContext:
         """Get the LabwareInstance assigned to this action by name.
 
         Pass ``kind`` to narrow to a subclass (``PlateInstance``,
-        ``TipRackInstance``, ``TroughInstance``); raises ``TypeError`` if
+        ``TipRackInstance``, ``TroughInstance``, ``TubeInstance``); raises ``TypeError`` if
         the instance is not of that subclass.
         """
         if name not in self._assigned_labware:
@@ -181,6 +182,13 @@ class ActionContext:
         Shortcut for ``ctx.labware(name, TroughInstance).trough``.
         """
         return self.labware(name, TroughInstance).trough
+
+    def tube(self, name: str) -> ITube:
+        """Return the underlying tube for a named tube or vial input.
+
+        Shortcut for ``ctx.labware(name, TubeInstance).tube``.
+        """
+        return self.labware(name, TubeInstance).tube
 
     @overload
     async def param(self, name: str) -> OptionValue: ...

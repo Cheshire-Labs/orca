@@ -16,7 +16,7 @@ from cheshire_drivers.transporter_models import (
 )
 from orca.gateway.controller.exceptions import CommandNotSavedError
 from orca.modes.device_modes import DeviceMode, IDeviceModes
-from orca.resource_models.device_error import TeachpointNotFoundError
+from orca.resource_models.device_error import GripOutOfRangeError, TeachpointNotFoundError
 from orca.resource_models.device_run_mode import DeviceRunMode
 from orca.resource_models.resources import EngineCommandLog, IModeAware, engine_time_limit
 from orca.resource_models.transporter_base import TransporterBase
@@ -24,6 +24,7 @@ from orca.resource_models.labware import LabwareInstance
 from orca.resource_models.location import Location
 from orca.driver_management.device_factory_context import resolve_driver
 from orca.resource_models.store_interfaces import (
+    IDeviceSetupStore,
     IMoveDefaultsStore,
     ITeachpointStore,
 )
@@ -74,6 +75,7 @@ class Transporter(TransporterBase, IModeAware):
         self._engine_commands = EngineCommandLog(name, self._engine_time_limit)
         self._teachpoint_store: ITeachpointStore | None = None
         self._move_defaults_store: Optional[IMoveDefaultsStore] = None
+        self._device_setup_store: Optional[IDeviceSetupStore] = None
         self._position_aliases: dict[str, str] = {}
 
     @property
@@ -143,6 +145,9 @@ class Transporter(TransporterBase, IModeAware):
             return
         await self.engine_commands.run("initialize", self.initialize)
 
+    async def refuse_unless_it_can_hold(self, labware: LabwareInstance, position_id: str) -> None:
+        await self._handling_for(await self._resolve_teachpoint(position_id), labware)
+
     async def _do_pick(self, location: Location) -> None:
         labware = location.labware
         await self.ensure_initialized()
@@ -176,7 +181,15 @@ class Transporter(TransporterBase, IModeAware):
     async def _handling_for(self, teachpoint: Teachpoint, labware: LabwareInstance | None) -> ResolvedMoveParameters:
         if labware is None:
             return await self.resolve_handling(teachpoint)
-        return await self.resolve_handling(teachpoint, labware.labware_type, labware.carry_override, labware.size_z)
+        handling = await self.resolve_handling(
+            teachpoint, labware.labware_type, labware.carry_override, labware.size_z, labware.grip_width,
+        )
+        self._refuse_a_width_the_gripper_cannot_hold(labware.labware_type, handling.parameters.resource_width)
+        return handling
+
+    def bind_device_setups(self, store: IDeviceSetupStore) -> None:
+        """Inject the device setup files, where this arm's grip range is stated."""
+        self._device_setup_store = store
 
     def bind_move_defaults(self, store: IMoveDefaultsStore) -> None:
         """Inject the deployment's editable defaults for this transporter.
@@ -191,6 +204,7 @@ class Transporter(TransporterBase, IModeAware):
         self, teachpoint: Teachpoint, labware_type: str | None = None,
         carry_override: MoveParameterPatch | None = None,
         labware_height: float | None = None,
+        labware_width: float | None = None,
     ) -> ResolvedMoveParameters:
         """Everything the arm needs for this move, narrowed layer by layer.
 
@@ -214,6 +228,10 @@ class Transporter(TransporterBase, IModeAware):
         height to the layers above, which is right for a caller that is not
         carrying anything and wrong for one that is.
 
+        `labware_width` is how wide the gripper closes on the thing being carried,
+        for labware whose shape says so (a tube's diameter). Like the height, it
+        sits under any grip profile.
+
         Public because the ad-hoc operator surfaces resolve the same way an
         execution does. Two answers to "how is this labware handled" is how a
         plate ends up moving differently depending on who asked for the move.
@@ -221,7 +239,7 @@ class Transporter(TransporterBase, IModeAware):
         resolved = resolve_move_parameters(
             await self.move_defaults(),
             teachpoint,
-            self._labware_layer(labware_height, await self.grip_profile(labware_type)),
+            self._labware_layer(labware_height, labware_width, await self.grip_profile(labware_type)),
             labware_type,
             carry_override,
         )
@@ -239,18 +257,26 @@ class Transporter(TransporterBase, IModeAware):
             await self._resolve_teachpoint(position_id), labware_type,
         )
 
+    def _refuse_a_width_the_gripper_cannot_hold(self, labware_type: str, width: float) -> None:
+        if self._device_setup_store is None:
+            return
+        grip_range = self._device_setup_store.read(self._name).grip_range
+        if grip_range is not None and not grip_range.holds(width):
+            raise GripOutOfRangeError(self._name, labware_type, width, grip_range.min_mm, grip_range.max_mm)
+
     @staticmethod
     def _labware_layer(
-        height: float | None, profile: Optional[MoveParameterPatch],
+        height: float | None, width: float | None, profile: Optional[MoveParameterPatch],
     ) -> Optional[MoveParameterPatch]:
-        """What the labware contributes: its height, then anything measured for it."""
-        if height is None:
+        """What the labware contributes: its height and grip width, then anything measured for it."""
+        from_its_shape = {
+            name: value for name, value in (("resource_height", height), ("resource_width", width))
+            if value is not None
+        }
+        if not from_its_shape:
             return profile
-        if profile is None:
-            return MoveParameterPatch(resource_height=height)
-        return MoveParameterPatch.model_validate(
-            {"resource_height": height, **profile.model_dump(exclude_none=True)},
-        )
+        measured = {} if profile is None else profile.model_dump(exclude_none=True)
+        return MoveParameterPatch.model_validate({**from_its_shape, **measured})
 
 
     async def move_defaults(self) -> MoveParameterPatch:

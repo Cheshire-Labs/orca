@@ -57,9 +57,9 @@ pytestmark = pytest.mark.positions_bound_by_the_build
 TROUGH_TYPE = "nest_1_reservoir_195ml"
 TROUGH_SITE = "lh/carrier-25-0"
 PLATE_SITE = "lh/carrier-7-0"
-# In the catalog, but cheshire-drivers exposes no factory for it. 135 of the 216
-# placeable seeded rows are like this, so it is the common answer, not an edge.
-UNBUILDABLE_TYPE = "Cor_Falcon_tube_50mL_Vb"
+# In the catalog, but cheshire-drivers exposes no factory for it. Over a hundred
+# seeded plates, tip racks and troughs are like this, so it is the common answer.
+UNBUILDABLE_TYPE = "Hamilton_1_trough_200ml_Vb"
 
 DECK_CONFIG = DeckLayoutConfig(
     deck_type="STARlet",
