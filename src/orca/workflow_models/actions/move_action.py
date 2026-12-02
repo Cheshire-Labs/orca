@@ -321,6 +321,7 @@ class ExecutableMoveAction(IMoveAction):
         if self._jaws_hold_our_labware() or self._move_is_already_done():
             return
         self._refuse_before_anything_moves(source_too=True)
+        await mover.refuse_unless_it_can_hold(self._action.labware, self._action.source.position_id)
         await mover.make_room_at(self._action.source)
         await mover.make_room_at(self._action.target)
 

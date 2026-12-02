@@ -289,7 +289,8 @@ def time_limit(max_seconds: float | None, typical_seconds: float | None, request
 
     A command with no declared maximum gets `DEFAULT_COMMAND_TIMEOUT_SECONDS`. A non-positive maximum is driver
     metadata gone wrong and means no limit, rather than a limit that fires at once. A request that names its own
-    duration, such as a 3 hour shake, is given that duration and the command's typical time on top.
+    duration, such as a 3 hour shake, is given that duration and the command's typical time on top, or the default
+    when it declares no typical time.
     """
     if max_seconds is None:
         limit = DEFAULT_COMMAND_TIMEOUT_SECONDS
@@ -298,7 +299,8 @@ def time_limit(max_seconds: float | None, typical_seconds: float | None, request
     else:
         limit = max_seconds
     if requested_seconds is not None:
-        limit = max(limit, requested_seconds + (typical_seconds or 0.0))
+        margin = DEFAULT_COMMAND_TIMEOUT_SECONDS if typical_seconds is None else typical_seconds
+        limit = max(limit, requested_seconds + margin)
     return limit
 
 

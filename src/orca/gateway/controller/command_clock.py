@@ -54,6 +54,6 @@ class DeviceCommandClock:
         requested = params.get("duration")
         seconds = float(requested) if isinstance(requested, (int, float)) and not isinstance(requested, bool) else None
         if info is None or info.duration is None:
-            return max(self._fallback_seconds, seconds or 0.0)
+            return self._fallback_seconds + (seconds or 0.0)
         limit = time_limit(info.duration.max_seconds, info.duration.typical_seconds, seconds)
         return self._fallback_seconds if limit is None else limit

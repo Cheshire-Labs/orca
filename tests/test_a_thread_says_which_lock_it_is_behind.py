@@ -49,6 +49,14 @@ async def _settle() -> None:
         await asyncio.sleep(0)
 
 
+async def _until_it_waits(slot: LockWait, limit: float = 5.0) -> None:
+    """A real move reads its setup files in a worker thread first, so no fixed number of turns reaches the lock."""
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + limit
+    while slot.waiting_on is None and loop.time() < deadline:
+        await asyncio.sleep(0.01)
+
+
 class _HeldDriver(SimDriver):
     async def open(self) -> None:
         return None
@@ -331,7 +339,7 @@ async def test_a_move_queued_for_a_busy_handler_names_the_command_holding_it() -
         patch.object(transporter, "place", AsyncMock(return_value=None)),
     ):
         moving = asyncio.create_task(run_move())
-        await _settle()
+        await _until_it_waits(slot)
 
         assert slot.waiting_on == "handler_1 device lock held by shake"
 

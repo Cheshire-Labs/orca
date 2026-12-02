@@ -4,6 +4,9 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import ClassVar, cast
 
+from typing import cast
+from unittest.mock import MagicMock
+from orca.gateway.remote_drivers import RemoteLiquidHandlerWithProtocolDriver
 import pytest
 from cheshire_drivers.device_setup import DeviceSetup
 from cheshire_drivers.interfaces import BaseDriver
@@ -173,3 +176,14 @@ def test_a_driver_object_handed_to_a_device_in_the_topology_is_refused_naming_th
 def test_a_users_device_with_no_setup_file_is_refused_and_told_to_name_its_simulator() -> None:
     with pytest.raises(ValueError, match=r"heater_1.*no simulator for kind 'heater'.*sim\.driver"):
         Heater("heater_1")
+
+
+def test_a_liquid_handler_whose_driver_the_server_does_not_have_forwards_its_protocol_commands() -> None:
+    """The server cannot read what an uninstalled driver implements, so orca-client's advertisement decides."""
+    factory = RemoteDeviceFactory(
+        controller=cast(DeviceController, MagicMock()),
+        mode_resolver=fixed_mode(WorkflowRunMode.LIVE),
+        profile_source=lambda _kind, _name, _deck_modeling: None,
+    )
+
+    assert isinstance(factory.build_driver("liquid_handler", "my_handler"), RemoteLiquidHandlerWithProtocolDriver)

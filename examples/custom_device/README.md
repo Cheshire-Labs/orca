@@ -65,5 +65,5 @@ The other decisions are `retry-action`, `continue`, `abort-action`, `abort-metho
 - Raise `DriverRejectedError` for a command the instrument does not have, and `DriverOutcomeUnknownError` when a command was sent and no answer came back. Orca reads the error class to decide whether the instrument may have moved.
 - An arm driver must answer `ensure_seeded`, `seed_position`, `unseed_position` and `reset_world`. They keep a simulated arm's copy of the plate record in step. A real arm does nothing in them.
 - An action, a method and a thread take their name from their function. Pass `name=` to the decorator for functions made in a loop.
-- A command of your own device has 10 minutes to answer in SIM and LIVE. For a longer one, give the device method an argument named `duration`, in seconds: Orca then allows that long plus its usual margin.
+- A command of your own device has 10 minutes to answer in SIM and LIVE. For a longer one, give the device method an argument named `duration`, in seconds: Orca then allows that long plus 10 minutes.
 - A thread decides what to do next between its methods. The code after `yield method` runs when that method has finished.
