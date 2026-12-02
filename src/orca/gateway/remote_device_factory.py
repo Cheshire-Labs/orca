@@ -83,7 +83,9 @@ class RemoteDeviceFactory:
         declared = self._declared_interfaces(device_type, name, deck_modeling)
         cls: _ForwardingDriverClass
         if device_type == "liquid_handler":
-            cls = _liquid_handler_class(declared)
+            # A setup that names a driver this server does not have cannot say what it implements.
+            unknown = self._profile_source is not None and declared is None
+            cls = RemoteLiquidHandlerWithProtocolDriver if unknown else _liquid_handler_class(declared)
         else:
             # A kind Orca does not ship has no typed forwarder; its setup file names the user's driver.
             cls = _REMOTE_DRIVER_BY_KIND.get(device_type, RemoteAnyCommandDriver)

@@ -125,7 +125,7 @@ Orca ships drivers for a few instruments. You can write a driver for any other i
 
 [examples/custom_device](./examples/custom_device) is a complete package that does this, with its driver package. A workflow calls the device like any other: `await ctx.device().heat(40.0)`. The computer that runs Orca does not need your package. Without it, a check run uses a stand-in for your simulator, which accepts every command and answers nothing, and sends a `DEVICE.<name>.ON_A_STAND_IN` event. Do not hand a driver object to a device in `topology.py`: it is refused when the package loads. Sim or live is the device's own setting, `orca device mode heater LIVE`.
 
-A command of your own device has 10 minutes to answer in SIM and LIVE. For a longer one, give the device method an argument named `duration`, in seconds: Orca then allows that long plus its usual margin.
+A command of your own device has 10 minutes to answer in SIM and LIVE. For a longer one, give the device method an argument named `duration`, in seconds: Orca then allows that long plus 10 minutes.
 
 ## Python client
 

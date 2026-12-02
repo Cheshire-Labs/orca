@@ -9,6 +9,9 @@ import orca.orca as orca
 from orca.devices.devices import LiquidHandler
 from orca.resource_models.device_deck_site import DeviceDeckSite
 from orca.resource_models.location import Location
+from orca.operations import ErrorCode
+from orca.operations.operator_device import answering_for
+from orca.operations.protocol import OperationError
 from orca.resource_models.tube_on_a_deck import TubeOnADeckError
 from orca.runtime.labware_store import InMemoryLabwareStore
 from orca.sdk.labware import PlateTemplate, TubeTemplate
@@ -137,3 +140,11 @@ async def test_a_tube_read_back_from_the_store_after_a_restart_is_refused_at_a_d
     with pytest.raises(TubeOnADeckError):
         await second.labware.edit_location(snap.id, PLATE_SITE, confirm=True, reason="the tube was set there")
     assert build.system.system_map.get_location(PLATE_SITE).labware is None
+
+
+def test_the_operator_surface_answers_a_tube_on_a_deck_as_a_validation_error() -> None:
+    with pytest.raises(OperationError) as answered:
+        with answering_for("lh"):
+            raise TubeOnADeckError("sample", _TUBE_TYPE, PLATE_SITE)
+
+    assert answered.value.code is ErrorCode.VALIDATION_ERROR

@@ -19,6 +19,7 @@ from pydantic import BaseModel, ConfigDict, Field, JsonValue
 from orca.gateway.controller.command_pipeline import PartialChannelFailureError
 from orca.operations.error_mapping import pipeline_error, teachpoint_not_found
 from orca.resource_models.command_effects import reach_params
+from orca.resource_models.tube_on_a_deck import TubeOnADeckError
 from orca.resource_models.device_error import GripOutOfRangeError, TeachpointNotFoundError, TipsNotPresentError
 from orca.gateway.controller.exceptions import (
     CommandExecutionError,
@@ -103,7 +104,8 @@ def answering_for(device_id: str) -> Iterator[None]:
         yield
     except DeviceError as exc:
         raise device_error(exc, device_id) from exc
-    except (TipsNotPresentError, PartialChannelFailureError, TeachpointNotFoundError, GripOutOfRangeError) as exc:
+    except (TipsNotPresentError, PartialChannelFailureError, TeachpointNotFoundError, GripOutOfRangeError,
+            TubeOnADeckError) as exc:
         known = pipeline_error(exc)
         if known is None:
             raise
