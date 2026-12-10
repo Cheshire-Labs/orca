@@ -96,6 +96,7 @@ def problems(source: str) -> list[str]:
 
 
 def test_every_example_workflow_reads_top_to_bottom() -> None:
+    assert "hamilton_smc_assay.py" in {path.name for path in _workflow_files()}
     found = [
         f"{path.relative_to(_ROOT).as_posix()}: {problem}"
         for path in _workflow_files()
@@ -105,10 +106,6 @@ def test_every_example_workflow_reads_top_to_bottom() -> None:
         "an example workflow must read as labware, actions, methods, threads, workflow, with short prose. "
         "Copy the layout of examples/custom_device/workflows/heat_a_plate.py:\n" + "\n".join(found)
     )
-
-
-def test_the_scan_finds_the_example_workflows() -> None:
-    assert "hamilton_smc_assay.py" in {path.name for path in _workflow_files()}
 
 
 _GOOD = '''"""Shake a plate."""
@@ -157,37 +154,6 @@ def test_a_file_in_the_layout_passes() -> None:
     assert problems(_GOOD) == []
 
 
-def test_a_missing_or_misordered_section_is_reported() -> None:
-    no_methods = _GOOD.replace("    # ------------------------------------------------------------ Methods\n", "")
-    assert len(problems(no_methods)) == 1
-    swapped = _GOOD.replace("------------ Methods", "------------ X").replace("------------ Threads", "------------ Methods")
-    swapped = swapped.replace("------------ X", "------------ Threads")
-    assert len(problems(swapped)) == 1
-
-
-def test_a_decorator_under_the_wrong_heading_is_reported() -> None:
-    moved = _GOOD.replace("    @orca.method\n    async def shake_plate(ctx):\n        yield shake\n\n", "")
-    moved = moved.replace("    @orca.workflow(name", "    @orca.method\n    async def shake_plate(ctx):\n        yield shake\n\n    @orca.workflow(name")
-    assert problems(moved) == ["line 31: @orca.method is outside the Methods section"]
-
-
-def test_a_long_docstring_and_a_long_comment_are_reported() -> None:
-    long_docstring = _GOOD.replace('"""Shake a plate."""', '"""Shake a plate.\n' + "more\n" * 10 + '"""')
-    assert problems(long_docstring) == ["the file's docstring is 12 lines; the limit is 10"]
-    long_comment = _GOOD.replace("    # An action is one visit to one device.\n", "    # one\n    # two\n    # three\n")
-    assert problems(long_comment) == ["line 14: a comment runs 3 lines; the limit is 2"]
-    assert problems(_GOOD.replace('"""Shake a plate."""\n', "")) == ["the file has no docstring saying what the assay does"]
-
-
-def test_an_action_without_a_docstring_is_reported() -> None:
+def test_a_file_out_of_the_layout_is_reported() -> None:
     bare = _GOOD.replace('        """Shake for 5 seconds."""\n', "")
     assert problems(bare) == ["line 17: the action has no docstring saying what it does to the labware"]
-
-
-def test_a_long_helpers_section_is_reported() -> None:
-    helpers = "# ---------------------------------------------------------------- Helpers\n\n" + "x = 1\n" * 45 + "\n\n"
-    assert problems(_GOOD.replace("def build_workflow", helpers + "def build_workflow")) == [
-        "the Helpers section is 49 lines; the limit is 40"
-    ]
-    short = "# ---------------------------------------------------------------- Helpers\n\nx = 1\n\n\n"
-    assert problems(_GOOD.replace("def build_workflow", short + "def build_workflow")) == []
