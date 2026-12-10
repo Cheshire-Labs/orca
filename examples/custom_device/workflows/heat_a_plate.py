@@ -1,7 +1,9 @@
-"""One plate goes to the heater, is heated to ``heat_c``, and the heater's reading is published.
+"""One plate is heated to `heat_c` on a heater that Orca does not ship.
 
-The plate starts on ``input_pad``, where a person puts it. In SIM and LIVE the thread waits there until
-the plate is registered: ``orca labware register plate --location input_pad``. A check run fills the pad itself.
+A person puts the plate on `input_pad`. In SIM and LIVE the thread waits there until the plate
+is registered: `orca labware register plate --location input_pad`. A check run fills the pad itself.
+
+Read this file top to bottom: labware, actions, methods, threads, workflow.
 """
 
 import orca.orca as orca
@@ -21,27 +23,41 @@ from orca.sdk.workflow import (
 from ..topology import Heater
 
 
+# ---------------------------------------------------------------- Labware
+
 plate = PlateTemplate("plate", labware_type="Cor_Falcon_96_wellplate_340ul_Fb_Black")
 
 
 def build_workflow(topology: Topology) -> WorkflowTemplate:
     heater = topology.device("heater", Heater)
 
+    # ------------------------------------------------------------ Actions
+    # An action is one visit to one device. Its body is the commands the device runs.
+
     @orca.action(device=heater, inputs=[plate])
     async def heat_and_read(ctx: ActionContext) -> None:
+        """Heat the plate to `heat_c` and send the heater's reading as a `heated` event."""
         target = await ctx.param("heat_c", float)
         await ctx.device().heat(target)
-        # The answer is the driver's pydantic model as JSON. The check run's stand-in answers with nothing.
         reading = await ctx.device().temperature()
         await ctx.emit("heated", data={"target": target, "reading": reading})
+
+    # ------------------------------------------------------------ Methods
+    # A method is a named step of the assay. It lists the actions that make up the step.
 
     @orca.method
     async def heat(ctx: MethodContext):
         yield heat_and_read
 
+    # ------------------------------------------------------------ Threads
+    # A thread is the path of one piece of labware: its start, its methods in order, its end.
+
     @orca.thread(labware=plate, start=("input_pad", MANUAL_PLACE), end="output_pad")
     async def plate_thread(ctx: ThreadContext):
         yield heat
+
+    # ------------------------------------------------------------ Workflow
+    # The workflow lists the threads. `wf.start` names the thread a run begins with.
 
     @orca.workflow(name="heat_a_plate")
     def workflow(wf: WorkflowContext):

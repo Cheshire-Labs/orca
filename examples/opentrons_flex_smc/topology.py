@@ -1,33 +1,7 @@
-"""Physical topology for the Opentrons Flex SMC assay example.
+"""The lab for the Opentrons Flex SMC assay: three arms joined by two translators.
 
-The SMC bench that the Hamilton example (``examples/hamilton_smc``) models with
-two ML STARs, re-instrumented with two Opentrons Flex liquid handlers:
-
-  * ``mlstar_1`` -> ``flex_1``  (DDR-1 zone, capture + detection)
-  * ``mlstar_2`` -> ``flex_2``  (DDR-3 zone, elution + neutralize + read)
-
-The SMC assay routes a fresh tip box around the system map per pipetting action
-(stacker -> deck -> waste). On a Hamilton that is physically impossible: tips are
-racks that clip into human-loaded tip carriers, so a transporter arm cannot
-deliver one to a deck site. On an Opentrons a tip box sits on a flat deck slot
-exactly like a plate, so the arm can pick and place it. The Flex (not the OT-2)
-is the target because relaying a dropped box from the handoff slot to the working
-slot needs the liquid handler's own internal gripper, which the Flex has and the
-OT-2 does not.
-
-The shared devices (3 DDR zones, 2 translator bridges, 8 stackers, 10 shakers,
-9 parking pads, biotek washers, centrifuge, sealer, delidder, reader, plate
-hotel, waste) match the Hamilton SMC topology. This bench additionally carries 4
-thermocyclers (available for a TruSeq library-prep workflow; the SMC assay does
-not use them).
-
-Topology = devices + locations + transporters + multi-device pools; it is
-independent of any particular workflow. ``build_topology()`` returns a fresh
-``Topology`` on every call so successive runs never share device or driver
-state.
-
-A device is built with its name only. The daemon gives each one a driver that forwards every
-command to the device's orca-client, which runs the real driver or the simulator.
+The same lab as `examples/hamilton_smc`, with a Flex in place of each ML STAR.
+`build_topology()` names every device, location, arm and pool. It returns new objects on every call.
 """
 
 
@@ -51,19 +25,11 @@ from orca.sdk.build import Topology
 
 
 SYSTEM_NAME = "Opentrons Flex SMC Assay"
-SYSTEM_DESCRIPTION = (
-    "SMC immunoassay authoring real inline liquid-handler methods "
-    "(aspirate/dispense/tips) pushed via PyLabRobot on an Opentrons "
-    "Flex pair (flex_1 capture/detection, flex_2 elution/neutralize)"
-)
+SYSTEM_DESCRIPTION = "IL-6 SMC assay on two Opentrons Flexes: flex_1 captures and detects, flex_2 elutes and neutralizes"
 
 
 def build_topology() -> Topology:
-    """Build a fresh Opentrons Flex SMC assay topology (Hamilton SMC bench with
-    the two ML STARs replaced by two Flexes).
-
-    Layout: 3 DDR robot zones connected by 2 translator bridges.
-
+    """
       DDR-1 (zone 1): biotek_1, flex_1, waste_1, pads 1-3
         |
       translator_1
@@ -97,13 +63,10 @@ def build_topology() -> Topology:
     shakers = {f"shaker_{i}": Shaker(f"shaker_{i}") for i in range(1, 11)}
     thermocyclers = {f"thermocycler_{i}": Thermocycler(f"thermocycler_{i}") for i in range(1, 5)}
 
-    # General-purpose parking pads (deadlock resolution enabled by default):
-    # the move resolver stages a blocked plate here to free a route. pads 1-3
-    # on ddr_1, 4-6 on ddr_2, 7-9 on ddr_3 (matching their teachpoint zones).
+    # Three pads per arm. Orca parks a blocked plate on a pad to free a route.
     parking_pads = {f"pad_{i}": PlatePad(f"pad_{i}") for i in range(1, 10)}
 
-    # Translator pads: deadlock resolution disabled on bridge endpoints so
-    # the resolver does not try to free a plate by moving it off the bridge.
+    # The ends of each translator. Orca never parks a plate on them.
     translator_1_start = PlatePad("translator_1_start", supports_deadlock_resolution=False)
     translator_1_end = PlatePad("translator_1_end", supports_deadlock_resolution=False)
     translator_2_start = PlatePad("translator_2_start", supports_deadlock_resolution=False)
@@ -112,8 +75,7 @@ def build_topology() -> Topology:
     ddr_1 = Transporter("ddr_1")
     ddr_2 = Transporter("ddr_2")
     ddr_3 = Transporter("ddr_3")
-    # A translator is ONE carriage on a rail: start/end are the same pad
-    # at two positions.
+    # A translator is one carriage on a rail. Its start and end are the same pad at two positions.
     translator_1 = Translator("translator_1")
     translator_2 = Translator("translator_2")
 

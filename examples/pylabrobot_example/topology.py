@@ -1,14 +1,6 @@
-"""Physical topology for the PLR example.
+"""The lab for the `learn_orca` workflow: a stacker, a liquid handler, two shakers, a reader, a sealer and one arm.
 
-Topology = devices + locations + transporters + multi-device pools. This is
-the lab's physical layout; it is independent of any particular workflow.
-
-``build_topology()`` returns a fresh ``Topology`` on every call. Per-call
-freshness matters for test isolation -- two runs of the same test must never
-share device objects or their driver state.
-
-A device is built with its name only. The daemon gives each one a driver that forwards every
-command to the device's orca-client, which runs the real driver or the simulator.
+`build_topology()` names every device, location, arm and pool. It returns new objects on every call.
 """
 
 
@@ -27,14 +19,11 @@ from orca.sdk.build import Topology
 
 
 SYSTEM_NAME = "Learn Orca"
-SYSTEM_DESCRIPTION = "Comprehensive example demonstrating every Orca SDK feature"
+SYSTEM_DESCRIPTION = "A tour of what a workflow can do"
 
 
 def build_topology() -> Topology:
-    """Build a fresh PLR example topology.
-
-    Layout: stacker -- pad_1 -- liquid_handler -- pad_2 -- shaker_pool -- reader -- sealer -- waste.
-    """
+    """stacker -- pad_1 -- liquid_handler -- pad_2 -- shaker_pool -- reader -- sealer -- waste"""
     liquid_handler = LiquidHandler(
         "liquid_handler",
         deck_layout="default",

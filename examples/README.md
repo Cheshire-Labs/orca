@@ -13,6 +13,18 @@ Each folder here is a deployment package: a `topology.py`, one `workflows/<name>
 | `index_plate_pairing` | `index_plate_pairing` |
 | `custom_device` | `heat_a_plate` |
 
+## How a workflow file is laid out
+
+Every `workflows/<name>.py` reads top to bottom under five headings:
+
+1. **Labware**: the plates, tip racks and troughs.
+2. **Actions**: one visit to one device. The body is the commands the device runs.
+3. **Methods**: a named step of the assay. It lists its actions.
+4. **Threads**: the path of one piece of labware. Its start, its methods in order, its end.
+5. **Workflow**: the list of threads.
+
+`custom_device` is the shortest one to read first. `hamilton_smc` is a full assay.
+
 A run writes its state to `<folder>/.orca/`, which git ignores. A second run starts with the plates the first run left. To start clean, stop the daemon and delete `.orca/`, or copy the folder somewhere else first.
 
 ## By CLI

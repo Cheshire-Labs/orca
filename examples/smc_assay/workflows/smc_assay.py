@@ -1,43 +1,14 @@
-"""Workflow definition for the Bravo SMC assay example.
+"""IL-6 bead-capture SMC assay on two Agilent Bravos.
 
-This is the SAME IL-6 immunoassay as ``examples/hamilton_smc``, with
-the SAME method flow and device steps, differing in ONE respect: the liquid-handler
-steps are driven by protocol-file strings (``run_protocol("...pro")``) on a deckless
-``LiquidHandlerProtocol`` rather than inline PyLabRobot methods. There is no Bravo
-driver, so the Bravo is modelled as a protocol-string device; the per-well pipetting
-lives inside the opaque ``.pro`` files. Everything else -- the assay step sequence,
-shaker speeds, centrifuge settings, the fresh neutralization plate, and the
-four-plates-into-one-384-read-plate pooling -- mirrors the Hamilton example.
+The same assay as `examples/hamilton_smc`. A Bravo runs a VWorks protocol file for each
+pipetting step, so the actions here name the protocol and the pipetting is inside it.
 
-The assay plate arrives PRE-LOADED (standard curve + samples, prepared upstream);
-reagents are prepared and live on the Bravo's own deck inside the ``.pro`` files.
-
-  Target Capture     sample + capture beads into the assay plate, 2 h capture.
-  Post-Capture Wash  magnetic wash.
-  Detection          detection antibody, 1 h.
-  Post-Detection     4-cycle wash, 90 s shake, final aspiration.
-  Elution            Elution Buffer B, 10 min.
-  Neutralize         Buffer D into a fresh plate; eluate transferred onto it.
-  Read               neutralized eluate to the 384-well SMC read plate.
-
-Submission shape:
-  ``final_plate`` is ``GroupSharing.SHARED_ACROSS_GROUPS +
-  SubmissionBatching.BATCHABLE``: N-group submissions coalesce into one read plate,
-  and ``batch_mode="JOIN_EXISTING"`` streams later submissions into an in-flight
-  read plate until ``submissions.close_execution`` drains it. The default
-  single-group + STANDALONE shape produces one fresh read plate per request.
+Read this file top to bottom: labware, actions, methods, threads, workflow.
 """
 
 import orca.orca as orca
 
-from orca.sdk.workflow import (
-    ActionContext,
-    DISPENSE,
-    MethodContext,
-    ThreadContext,
-    WorkflowContext,
-    WorkflowTemplate,
-)
+from orca.sdk.build import Topology
 from orca.sdk.devices import Centrifuge, Delidder, LiquidHandlerProtocol, PlateWasher, Reader
 from orca.sdk.labware import (
     AnyLabwareTemplate,
@@ -47,28 +18,42 @@ from orca.sdk.labware import (
     SubmissionBatching,
     TipRackTemplate,
 )
-from orca.sdk.build import Topology
 from orca.sdk.wells import column_stripes_96
+from orca.sdk.workflow import (
+    DISPENSE,
+    ActionContext,
+    MethodContext,
+    ThreadContext,
+    WorkflowContext,
+    WorkflowTemplate,
+)
 
 
-# --- Labware templates (stateless, safe to share across builds) ---
+# ---------------------------------------------------------------- Labware
 
-sample_plate = PlateTemplate("sample_plate", labware_type="Cor_Falcon_96_wellplate_340ul_Fb_Black")
-plate_1 = PlateTemplate("plate_1", labware_type="Cor_Falcon_96_wellplate_340ul_Fb_Black")
-neut_plate = PlateTemplate("neut_plate", labware_type="Cor_Falcon_96_wellplate_340ul_Fb_Black")
+PLATE_96 = "Cor_Falcon_96_wellplate_340ul_Fb_Black"
+
+sample_plate = PlateTemplate("sample_plate", labware_type=PLATE_96)
+plate_1 = PlateTemplate("plate_1", labware_type=PLATE_96)
+neut_plate = PlateTemplate("neut_plate", labware_type=PLATE_96)
+
+# One read plate is shared by every assay plate in a submission and by later submissions.
 final_plate = PlateTemplate(
     "final_plate",
     labware_type="BioRad_384_wellplate_50uL_Vb",
     group_sharing=GroupSharing.SHARED_ACROSS_GROUPS,
     submission_batching=SubmissionBatching.BATCHABLE,
 )
+
 tips_96 = TipRackTemplate("tips_96", labware_type="hamilton_96_tiprack_300uL_filter", with_tips=True)
 tips_384 = TipRackTemplate("tips_384", labware_type="hamilton_96_tiprack_50uL_filter", with_tips=True)
 
+# Orca cannot see inside a protocol file, so each bravo_384 step declares the tips it uses.
+# The three steps each use a third of the tips_384 rack.
+FIRST_THIRD, SECOND_THIRD, LAST_THIRD = column_stripes_96(3)
+
 
 def build_workflow(topology: Topology) -> WorkflowTemplate:
-    """Build the Bravo SMC assay workflow bound to the given topology."""
-
     biotek_1 = topology.device("biotek_1", PlateWasher)
     biotek_2 = topology.device("biotek_2", PlateWasher)
     bravo_96 = topology.device("bravo_96", LiquidHandlerProtocol)
@@ -78,110 +63,115 @@ def build_workflow(topology: Topology) -> WorkflowTemplate:
     smc_pro = topology.device("smc_pro", Reader)
     shaker_collection = topology.pool("shaker_collection")
 
-    # --- Actions ---
+    # ------------------------------------------------------------ Actions
+    # An action is one visit to one device. Its body is the commands the device runs.
 
     @orca.action(device=bravo_96, inputs=[sample_plate, tips_96, plate_1])
     async def run_target_capture(ctx: ActionContext):
-        # 75 uL sample then 100 uL capture beads into the assay plate (opaque .pro).
+        """Add 75 uL sample and 100 uL capture beads to the assay plate."""
         await ctx.device().run_protocol("target_capture.pro", {})
 
     @orca.action(device=shaker_collection, inputs=[plate_1])
     async def shake_2hrs(ctx: ActionContext):
-        # 2 h capture at Jitterbug setting #4 (~875 rpm).
+        """Shake for 2 hours at 875 rpm while the beads capture the target."""
         await ctx.device().shake(duration=7200, speed=875)
 
     @orca.action(device=centrifuge_device, inputs=[plate_1])
     async def run_post_capture_spin(ctx: ActionContext):
+        """Spin the assay plate at 1,100 x g for 1 minute."""
         await ctx.device().centrifuge(g=1100, duration=60)
 
     @orca.action(device=biotek_1, inputs=[plate_1])
     async def run_post_capture_wash(ctx: ActionContext):
+        """Wash the assay plate after capture."""
         await ctx.device().run_protocol("post_capture_wash.pro", {})
 
     @orca.action(device=bravo_96, inputs=[plate_1, tips_96])
     async def run_add_detection_antibody(ctx: ActionContext):
+        """Add detection antibody to every well."""
         await ctx.device().run_protocol("add_detection_antibody.pro", {})
 
     @orca.action(device=shaker_collection, inputs=[plate_1])
     async def shake_1hr(ctx: ActionContext):
-        # 1 h detection at Jitterbug setting #5 (~1000 rpm).
+        """Shake for 1 hour at 1000 rpm while the antibody binds."""
         await ctx.device().shake(duration=3600, speed=1000)
 
     @orca.action(device=biotek_2, inputs=[plate_1])
     async def run_post_detection_wash(ctx: ActionContext):
-        # 4-cycle Pre-Transfer wash (4CYCPRE), distinct from the post-capture wash.
+        """Wash the assay plate four times after detection."""
         await ctx.device().run_protocol("post_detection_wash.pro", {})
 
     @orca.action(device=shaker_collection, inputs=[plate_1])
     async def shake_90s(ctx: ActionContext):
-        # 90 s post-detection shake at Jitterbug setting #3 (~750 rpm).
+        """Shake for 90 seconds at 750 rpm."""
         await ctx.device().shake(duration=90, speed=750)
 
     @orca.action(device=biotek_2, inputs=[plate_1])
     async def run_final_aspiration(ctx: ActionContext):
+        """Aspirate the wells dry before elution."""
         await ctx.device().run_protocol("final_aspiration.pro", {})
-
-    # The 3 bravo_384 actions each claim a distinct stripe of the 96-position
-    # tips_384 rack; together they deplete it across 3 invocations, so
-    # TipRackInstance.can_continue() flips False and the tip receiver loop exits.
-    _s1, _s2, _s3 = column_stripes_96(3)
 
     @orca.action(
         device=bravo_384, inputs=[plate_1, tips_384],
-        declares=DeclaredTracking(tips_used={"tips_384": _s1}),
+        declares=DeclaredTracking(tips_used={"tips_384": FIRST_THIRD}),
     )
     async def run_add_elution_buffer_b(ctx: ActionContext):
+        """Add elution buffer B to every well."""
         await ctx.device().run_protocol("add_elution_buffer_b.pro", {})
 
     @orca.action(device=shaker_collection, inputs=[plate_1])
     async def shake_10min(ctx: ActionContext):
-        # 10 min elution at Jitterbug setting #5 (~1000 rpm).
+        """Shake for 10 minutes at 1000 rpm while the target elutes."""
         await ctx.device().shake(duration=600, speed=1000)
 
     @orca.action(device=biotek_2, inputs=[plate_1])
     async def run_magnetic_pellet(ctx: ActionContext):
+        """Hold the beads on the washer's magnet."""
         await ctx.device().run_protocol("magnetic_pellet.pro", {})
 
-    # Pre-dispense Buffer D into the fresh neutralization plate, then transfer the
-    # eluate onto it (neutralizing). Driven by the assay plate; the neutralization
-    # plate joins as a passive destination.
     @orca.action(
         device=bravo_384, inputs=[plate_1, neut_plate, tips_384],
-        declares=DeclaredTracking(tips_used={"tips_384": _s2}),
+        declares=DeclaredTracking(tips_used={"tips_384": SECOND_THIRD}),
     )
     async def run_neutralize_and_transfer(ctx: ActionContext):
+        """Put buffer D in the neutralization plate, then move the eluate onto it."""
         await ctx.device().run_protocol("neutralize_and_transfer.pro", {})
 
     @orca.action(device=shaker_collection, inputs=[neut_plate])
     async def shake_neutralize(ctx: ActionContext):
-        # 2 min neutralization mix at Jitterbug setting #5 (~1000 rpm).
+        """Shake for 2 minutes at 1000 rpm to mix."""
         await ctx.device().shake(duration=120, speed=1000)
 
     @orca.action(device=centrifuge_device, inputs=[neut_plate])
     async def spin_neut(ctx: ActionContext):
+        """Spin the neutralization plate at 1,100 x g for 1 minute."""
         await ctx.device().centrifuge(g=1100, duration=60)
 
     @orca.action(
         device=bravo_384, inputs=[neut_plate, final_plate, tips_384],
-        declares=DeclaredTracking(tips_used={"tips_384": _s3}),
+        declares=DeclaredTracking(tips_used={"tips_384": LAST_THIRD}),
     )
     async def run_transfer_to_read_plate(ctx: ActionContext):
-        # Neutralized eluate into the 384-well SMC read plate.
+        """Move the neutralized eluate into the 384-well read plate."""
         await ctx.device().run_protocol("transfer_to_read_plate.pro", {})
 
     @orca.action(device=centrifuge_device, inputs=[final_plate])
     async def spin_plate(ctx: ActionContext):
+        """Spin the read plate at 1,100 x g for 1 minute."""
         await ctx.device().centrifuge(g=1100, duration=60)
 
     @orca.action(device=smc_pro, inputs=[final_plate])
     async def read_plate(ctx: ActionContext):
+        """Read the plate on the SMC Pro and write results.csv."""
         await ctx.device().read("read.pro", "results.csv")
 
     @orca.action(device=delidder, inputs=[AnyLabwareTemplate()])
     async def delid_plate(ctx: ActionContext):
+        """Take the lid off the labware."""
         await ctx.device().delid()
 
-    # --- Methods ---
+    # ------------------------------------------------------------ Methods
+    # A method is a named step of the assay. It lists the actions that make up the step.
 
     @orca.method
     async def target_capture(ctx: MethodContext):
@@ -259,7 +249,9 @@ def build_workflow(topology: Topology) -> WorkflowTemplate:
     async def delid(ctx: MethodContext):
         yield delid_plate
 
-    # --- Threads ---
+    # ------------------------------------------------------------ Threads
+    # A thread is the path of one piece of labware: its start, its methods in order, its end.
+    # `orca.join` brings the labware to a method that another thread runs.
 
     @orca.thread(
         labware=plate_1,
@@ -305,9 +297,7 @@ def build_workflow(topology: Topology) -> WorkflowTemplate:
         end=[f"hotel_pad_{i}" for i in range(1, 13)],
     )
     async def final_plate_journey(ctx: ThreadContext):
-        # Submission-driven loop: join as many read-plate transfers as arrive; exit
-        # when the SubmissionManager closes the slot. One iteration for a single
-        # submission, N for an N-plate batch. Then centrifuge and read.
+        # One transfer arrives per assay plate. The plate is read when no more are coming.
         while ctx.has_more_work():
             yield orca.join(allows=[transfer_to_read_plate])
         yield centrifuge
@@ -321,19 +311,17 @@ def build_workflow(topology: Topology) -> WorkflowTemplate:
     @orca.thread(labware=tips_384, start=("stacker_6", DISPENSE), end="stacker_7")
     async def tips_384_journey(ctx: ThreadContext):
         yield delid
-        # Exit on either rack exhaustion (rack fully used across the 3 stripes) or
-        # slot closure (partial-fill case under per-group auto-spawn). has_more_work
-        # reflects slot state; can_continue reflects tip depletion.
+        # The rack serves the three bravo_384 steps, then leaves when it is empty.
         while ctx.has_more_work():
             yield orca.join(allows=[add_elution_buffer_b, neutralize_and_transfer,
                                     transfer_to_read_plate])
             if not await ctx.labware.can_continue():
                 break
-            # Park beside bravo_384, one shelf per rack. Shelf 1 is left out
-            # of this pool so a retiring read plate can always reach one.
+            # Between steps the rack waits on a hotel shelf. Shelf 1 is kept free for a read plate.
             yield orca.park([f"hotel_pad_{i}" for i in range(2, 13)])
 
-    # --- Workflow ---
+    # ------------------------------------------------------------ Workflow
+    # The workflow lists the threads. `wf.start` names the thread a run begins with.
 
     @orca.workflow(name="smc_assay")
     def workflow(wf: WorkflowContext):

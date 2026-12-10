@@ -1,125 +1,102 @@
-"""Workflow definition for the PLR example.
+"""Cherry pick from a sample plate, dilute, shake, read, and seal the plate if it passes QC.
 
-The workflow describes what happens to each piece of labware as it moves
-through the system: which actions run, on which devices, in what order,
-and how threads join each other.
+A tour of what a workflow can do: pipetting, a workflow variable, an event that one
+action sends and another waits for, a branch, and an event handler.
 
-Pattern:
-  * Labware templates are stateless -- declared at module scope.
-  * ``build_workflow(topology)`` is a builder that looks devices up from
-    the topology and closes over them inside @orca.action decorators.
+Read this file top to bottom: labware, actions, methods, threads, workflow.
 """
 
 import csv
 import logging
-from dataclasses import dataclass
 from pathlib import Path
-from typing import List, cast
+from typing import cast
 
 import orca.orca as orca
 
+from orca.sdk.build import Topology
+from orca.sdk.devices import ILiquidHandler, LiquidHandler, Reader, Sealer, Waste
+from orca.sdk.events import ExecutionContext, LocationActionExecutionContext, SystemBoundEventHandler
+from orca.sdk.labware import AnyLabwareTemplate, PlateTemplate, TipRackTemplate, TroughTemplate
 from orca.sdk.workflow import (
-    ActionContext,
     DISPENSE,
-    FailurePolicy,
     LEAVE_IN_PLACE,
-    MethodContext,
     REUSE_EXISTING,
+    ActionContext,
+    FailurePolicy,
+    MethodContext,
     ThreadContext,
     VariableDefinition,
     WorkflowContext,
     WorkflowTemplate,
 )
-from orca.sdk.devices import ILiquidHandler, LiquidHandler, Reader, Sealer, Waste
-from orca.sdk.events import (
-    ExecutionContext,
-    LocationActionExecutionContext,
-    SystemBoundEventHandler,
-)
-from orca.sdk.build import Topology
-from orca.sdk.labware import AnyLabwareTemplate, PlateTemplate, TipRackTemplate, TroughTemplate
 
-orca_logger = logging.getLogger("orca")
+log = logging.getLogger("orca")
 
 
-# --- Cherry pick worklist loader ---
+# ---------------------------------------------------------------- Labware
 
-@dataclass(frozen=True)
-class CherryPickTransfer:
-    src_well: str
-    dest_well: str
-    volume: float
+PLATE_96 = "Cor_Falcon_96_wellplate_340ul_Fb_Black"
 
-
-def load_worklist(path: Path) -> List[CherryPickTransfer]:
-    with open(path, newline="") as f:
-        reader_csv = csv.DictReader(f)
-        return [
-            CherryPickTransfer(
-                src_well=row["src_well"],
-                dest_well=row["dest_well"],
-                volume=float(row["volume"]),
-            )
-            for row in reader_csv
-        ]
-
-
-# The worklist sits at the package root, one folder up from workflows/.
-WORKLIST_PATH = Path(__file__).resolve().parent.parent / "cherry_pick_worklist.csv"
-
-
-# --- Labware templates (stateless, safe to share across builds) ---
-
-sample_plate = PlateTemplate("sample_plate", labware_type="Cor_Falcon_96_wellplate_340ul_Fb_Black")
-dest_plate = PlateTemplate("dest_plate", labware_type="Cor_Falcon_96_wellplate_340ul_Fb_Black")
+sample_plate = PlateTemplate("sample_plate", labware_type=PLATE_96)
+dest_plate = PlateTemplate("dest_plate", labware_type=PLATE_96)
 tips = TipRackTemplate("tips", labware_type="hamilton_96_tiprack_10uL_filter", with_tips=True)
 reagent_trough = TroughTemplate("reagent_trough", labware_type="hamilton_1_trough_200ml_Vb")
 
-# Deck sites on the liquid_handler carriers (declared in topology.py). The plate
-# handoff is carrier-7-2; TROUGH_SITE is the device-qualified form a thread needs.
+# Sites on the liquid handler's deck. topology.py declares them.
 SAMPLE_PLATE_SITE = "carrier-7-0"
 DEST_PLATE_SITE = "carrier-7-1"
 TIPS_SITE = "carrier-15-0"
 TROUGH_SITE = "liquid_handler/carrier-25-0"
 
 
-def build_workflow(topology: Topology) -> WorkflowTemplate:
-    """Build the PLR example workflow bound to the given topology."""
+# ---------------------------------------------------------------- Helpers
 
+WORKLIST = Path(__file__).resolve().parent.parent / "cherry_pick_worklist.csv"
+
+
+def cherry_picks() -> list[tuple[str, str, float]]:
+    """Each row of the worklist: source well, destination well, volume in uL."""
+    with open(WORKLIST, newline="") as f:
+        return [(row["src_well"], row["dest_well"], float(row["volume"])) for row in csv.DictReader(f)]
+
+
+class QCLogger(SystemBoundEventHandler):
+    """Logs each QC evaluation as it completes."""
+
+    def handle(self, event: str, context: ExecutionContext) -> None:
+        if isinstance(context, LocationActionExecutionContext) and "evaluate_qc" in (context.action_name or ""):
+            log.info(
+                "QC evaluation observed by handler: action=%s status=%s",
+                context.action_name, context.action_status,
+            )
+
+
+def build_workflow(topology: Topology) -> WorkflowTemplate:
     liquid_handler = topology.device("liquid_handler", LiquidHandler)
     reader = topology.device("reader", Reader)
     sealer = topology.device("sealer", Sealer)
     waste = topology.device("waste", Waste)
-    shaker_pool = topology.pool("shaker_pool")
+    shakers = topology.pool("shaker_pool")
 
-    # --- Actions ---
+    # ------------------------------------------------------------ Actions
+    # An action is one visit to one device. Its body is the commands the device runs.
 
     @orca.action(
         device=liquid_handler,
         inputs=[sample_plate, dest_plate, tips],
-        deck_positions={
-            sample_plate: SAMPLE_PLATE_SITE,
-            dest_plate: DEST_PLATE_SITE,
-            tips: TIPS_SITE,
-        },
+        deck_positions={sample_plate: SAMPLE_PLATE_SITE, dest_plate: DEST_PLATE_SITE, tips: TIPS_SITE},
     )
     async def cherry_pick(ctx: ActionContext):
+        """Move each well on the worklist from the sample plate to the destination plate."""
         lh = ctx.device(ILiquidHandler)
-        src = ctx.plate("sample_plate")
-        dst = ctx.plate("dest_plate")
+        source = ctx.plate("sample_plate")
+        destination = ctx.plate("dest_plate")
         rack = ctx.tip_rack("tips")
-        worklist = load_worklist(WORKLIST_PATH)
 
         await lh.pick_up_tips([rack.tip_spot("A1")])
-        for transfer in worklist:
-            await lh.aspirate(
-                [src.well(transfer.src_well)], [transfer.volume],
-                flow_rates=[10.0], offsets_z=[1.0],
-            )
-            await lh.dispense(
-                [dst.well(transfer.dest_well)], [transfer.volume],
-                flow_rates=[15.0], offsets_z=[0.5],
-            )
+        for source_well, destination_well, volume in cherry_picks():
+            await lh.aspirate([source.well(source_well)], [volume], flow_rates=[10.0], offsets_z=[1.0])
+            await lh.dispense([destination.well(destination_well)], [volume], flow_rates=[15.0], offsets_z=[0.5])
         await lh.drop_tips([rack.tip_spot("A1")])
 
     @orca.action(
@@ -128,40 +105,35 @@ def build_workflow(topology: Topology) -> WorkflowTemplate:
         deck_positions={dest_plate: DEST_PLATE_SITE, tips: TIPS_SITE},
     )
     async def serial_dilute(ctx: ActionContext):
+        """Add diluent to B2, B3 and B4, then dilute B1 down that row."""
         lh = ctx.device(ILiquidHandler)
         plate = ctx.plate("dest_plate")
         rack = ctx.tip_rack("tips")
         factor = await ctx.param("dilution_factor", float)
-
-        diluent_vol = 90.0
-        transfer_vol = diluent_vol / (factor - 1)
+        diluent_volume = 90.0
+        transfer_volume = diluent_volume / (factor - 1)
 
         await lh.pick_up_tips([rack.tip_spot("C1")])
-        for row in ["B2", "B3", "B4"]:
-            await lh.aspirate([plate.well("A1")], [diluent_vol], flow_rates=[50.0])
-            await lh.dispense([plate.well(row)], [diluent_vol], flow_rates=[50.0])
+        for well in ["B2", "B3", "B4"]:
+            await lh.aspirate([plate.well("A1")], [diluent_volume], flow_rates=[50.0])
+            await lh.dispense([plate.well(well)], [diluent_volume], flow_rates=[50.0])
         await lh.drop_tips([rack.tip_spot("C1")])
 
-        dilution_pairs = [("B1", "B2"), ("B2", "B3"), ("B3", "B4")]
-        tip_spots = ["D1", "E1", "F1"]
-        for (src_well, dst_well), tip_id in zip(dilution_pairs, tip_spots):
-            await lh.pick_up_tips([rack.tip_spot(tip_id)])
-            await lh.aspirate(
-                [plate.well(src_well)], [transfer_vol],
-                flow_rates=[20.0], offsets_z=[2.0],
-            )
-            await lh.dispense(
-                [plate.well(dst_well)], [transfer_vol],
-                flow_rates=[20.0], offsets_z=[0.5],
-            )
-            await lh.drop_tips([rack.tip_spot(tip_id)])
+        # A new tip for each dilution.
+        for source_well, destination_well, tip in [("B1", "B2", "D1"), ("B2", "B3", "E1"), ("B3", "B4", "F1")]:
+            await lh.pick_up_tips([rack.tip_spot(tip)])
+            await lh.aspirate([plate.well(source_well)], [transfer_volume], flow_rates=[20.0], offsets_z=[2.0])
+            await lh.dispense([plate.well(destination_well)], [transfer_volume], flow_rates=[20.0], offsets_z=[0.5])
+            await lh.drop_tips([rack.tip_spot(tip)])
 
-    @orca.action(device=shaker_pool, inputs=[dest_plate])
+    @orca.action(device=shakers, inputs=[dest_plate])
     async def shake(ctx: ActionContext):
+        """Shake for 1 minute at 800 rpm."""
         await ctx.device().shake(duration=60, speed=800)
 
     @orca.action(device=reader, inputs=[dest_plate])
     async def read_plate(ctx: ActionContext):
+        """Read absorbance and send the reading as a `plate_reading` event."""
         await ctx.device().read("absorbance.pro", "/dev/null")
         await ctx.emit(
             "plate_reading",
@@ -169,33 +141,28 @@ def build_workflow(topology: Topology) -> WorkflowTemplate:
             data={"absorbance": [0.5, 0.8, 0.3, 1.2, 0.6, 0.9, 0.4, 0.7]},
         )
 
-    @orca.action(
-        device=liquid_handler,
-        inputs=[dest_plate],
-        deck_positions={dest_plate: DEST_PLATE_SITE},
-    )
+    @orca.action(device=liquid_handler, inputs=[dest_plate], deck_positions={dest_plate: DEST_PLATE_SITE})
     async def evaluate_qc(ctx: ActionContext):
+        """Wait for the reading and send `qc_result`: pass when the average is under 1.0."""
         _, data = await ctx.wait_for("plate_reading")
         absorbance = cast(list[float], data["absorbance"])
-        avg = sum(absorbance) / len(absorbance)
-        result = "pass" if avg < 1.0 else "fail"
-        orca_logger.info("QC result: %s (avg absorbance %.3f)", result, avg)
-        await ctx.emit("qc_result", value=result, data={"avg": avg})
+        average = sum(absorbance) / len(absorbance)
+        result = "pass" if average < 1.0 else "fail"
+        log.info("QC result: %s (avg absorbance %.3f)", result, average)
+        await ctx.emit("qc_result", value=result, data={"avg": average})
 
-    @orca.action(
-        device=sealer,
-        inputs=[dest_plate],
-        failure_policy=FailurePolicy.PAUSE,
-        tag="seal",
-    )
+    @orca.action(device=sealer, inputs=[dest_plate], failure_policy=FailurePolicy.PAUSE, tag="seal")
     async def seal(ctx: ActionContext):
+        """Seal the plate at 100 C for 1 minute."""
         await ctx.device().seal(temperature=100, duration=60)
 
     @orca.action(device=waste, inputs=[AnyLabwareTemplate()])
     async def discard(ctx: ActionContext):
-        orca_logger.info("Discarding labware to waste.")
+        """Drop the labware in the waste."""
+        log.info("Discarding labware to waste.")
 
-    # --- Methods ---
+    # ------------------------------------------------------------ Methods
+    # A method is a named step of the assay. It lists the actions that make up the step.
 
     @orca.method
     async def cherry_pick_step(ctx: MethodContext):
@@ -221,7 +188,9 @@ def build_workflow(topology: Topology) -> WorkflowTemplate:
     async def seal_step(ctx: MethodContext):
         yield seal
 
-    # --- Threads ---
+    # ------------------------------------------------------------ Threads
+    # A thread is the path of one piece of labware: its start, its methods in order, its end.
+    # `orca.join` brings the labware to a method that another thread runs.
 
     @orca.thread(labware=sample_plate, start=("stacker", DISPENSE), end="waste")
     async def source_plate_journey(ctx: ThreadContext):
@@ -234,6 +203,7 @@ def build_workflow(topology: Topology) -> WorkflowTemplate:
         yield shake_step
         yield read_step
         yield evaluate_qc_step
+        # A pass seals the plate. A fail dilutes it and reads it again.
         yield orca.branch("qc_result", {
             "pass": [seal_step],
             "fail": [dilute_step, read_step, evaluate_qc_step],
@@ -243,8 +213,7 @@ def build_workflow(topology: Topology) -> WorkflowTemplate:
     async def tips_journey(ctx: ThreadContext):
         yield orca.join(allows=[cherry_pick_step, dilute_step])
 
-    # RESIDENT reagent: start == end == its trough-carrier deck site, so it stays
-    # put and materializes on the driver deck via ledger reconcile, not routing.
+    # The trough is already on the deck and stays there.
     @orca.thread(
         labware=reagent_trough,
         start=(TROUGH_SITE, REUSE_EXISTING),
@@ -254,32 +223,16 @@ def build_workflow(topology: Topology) -> WorkflowTemplate:
         while ctx.has_more_work():
             yield orca.join(allows=[dilute_step])
 
-    # --- Event handler ---
-
-    class QCLogger(SystemBoundEventHandler):
-        def handle(self, event: str, context: ExecutionContext) -> None:
-            if isinstance(context, LocationActionExecutionContext):
-                name = context.action_name
-                if name and "evaluate_qc" in name:
-                    orca_logger.info(
-                        "QC evaluation observed by handler: action=%s status=%s",
-                        name,
-                        context.action_status,
-                    )
-
-    # --- Workflow ---
+    # ------------------------------------------------------------ Workflow
+    # The workflow lists the threads. `wf.start` names the thread a run begins with.
 
     @orca.workflow(name="learn_orca")
     def learn_orca_workflow(wf: WorkflowContext):
         wf.variable(
             "dilution_factor",
             VariableDefinition(
-                type="float",
-                default=10.0,
-                min=2.0,
-                max=100.0,
+                type="float", default=10.0, min=2.0, max=100.0, unit="x",
                 description="Serial dilution factor",
-                unit="x",
             ),
         )
         wf.start(dest_plate_journey)
