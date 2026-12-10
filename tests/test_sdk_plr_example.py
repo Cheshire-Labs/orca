@@ -260,7 +260,8 @@ class TestPlrCommandRecording:
         all_aspirated_wells: list[str] = []
         for call in aspirate_calls:
             for target in call.args["aspirations"]:
-                all_aspirated_wells.extend(target["positions"])
+                # A trough is drawn from whole, so its target names no positions.
+                all_aspirated_wells.extend(target["positions"] or [])
         # Cherry pick worklist has A1-A8 source wells; verify at least one is present
         assert "A1" in all_aspirated_wells, "Expected A1 in aspirated wells (cherry pick or dilution)"
 

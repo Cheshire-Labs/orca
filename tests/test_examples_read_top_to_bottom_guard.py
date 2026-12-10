@@ -7,10 +7,13 @@ headings in that order, each decorator sits under its own heading, and prose sta
 import re
 from pathlib import Path
 
+import pytest
+
 _ROOT = Path(__file__).resolve().parent.parent
 _SECTIONS = ("Labware", "Actions", "Methods", "Threads", "Workflow")
 _HEADING = re.compile(r"^\s*# -{10,} (\w+)$")
 _DECORATOR = re.compile(r"^\s*@orca\.(action|method|thread|workflow)\b")
+_COPIED_DECORATOR = re.compile(r"^\s{5,}@orca\.(action|method|thread)\b")
 _SECTION_OF = {"action": "Actions", "method": "Methods", "thread": "Threads", "workflow": "Workflow"}
 _MAX_DOCSTRING_LINES = 10
 _MAX_COMMENT_LINES = 2
@@ -80,6 +83,12 @@ def problems(source: str) -> list[str]:
             section = _SECTION_OF[decorator.group(1)]
             if not start[section] < n < end[section]:
                 found.append(f"line {n}: @orca.{decorator.group(1)} is outside the {section} section")
+        copied = _COPIED_DECORATOR.match(line)
+        if copied:
+            found.append(
+                f"line {n}: @orca.{copied.group(1)} is made inside a loop or a factory; "
+                "write one template per kind of plate and submit one group per plate"
+            )
     docstring = _module_docstring_length(lines)
     if docstring == 0:
         found.append("the file has no docstring saying what the assay does")
@@ -157,6 +166,31 @@ def test_a_file_in_the_layout_passes() -> None:
     assert problems(_GOOD) == []
 
 
-def test_a_file_out_of_the_layout_is_reported() -> None:
-    bare = _GOOD.replace('        """Shake for 5 seconds."""\n', "")
-    assert problems(bare) == ["line 17: the action has no docstring saying what it does to the labware"]
+_DOCSTRING = '        """Shake for 5 seconds."""\n'
+_HELPERS = "# ---------------------------------------------------------------- Helpers\n\n" + "x = 1\n" * 45 + "\n\n"
+_OUT_OF_LAYOUT = {
+    "missing heading": ("    # ------------------------------------------------------------ Methods\n", "", "section headings are"),
+    "decorator under the wrong heading": ("    @orca.method\n", "    @orca.thread(labware=plate)\n", "is outside the Threads section"),
+    "long docstring": ('"""Shake a plate."""', '"""Shake a plate.\n' + "more\n" * 10 + '"""', "the file's docstring is 12 lines"),
+    "long comment": ("    # An action is one visit to one device.\n", "    # one\n    # two\n    # three\n", "a comment runs 3 lines"),
+    "action without a docstring": (_DOCSTRING, "", "line 17: the action has no docstring"),
+    "wrapped action without a docstring": (
+        "    async def shake(ctx: ActionContext):\n" + _DOCSTRING,
+        "    async def shake(\n        ctx: ActionContext,\n    ):\n",
+        "line 17: the action has no docstring",
+    ),
+    "action made once per plate in a loop": (
+        "    @orca.action(device=shaker, inputs=[plate])\n    async def shake(ctx: ActionContext):\n",
+        "    for n in (1, 2):\n        @orca.action(device=shaker, inputs=[plate])\n"
+        "        async def shake(ctx: ActionContext):\n",
+        "@orca.action is made inside a loop or a factory",
+    ),
+    "long Helpers section": ("def build_workflow", _HELPERS + "def build_workflow", "the Helpers section is 49 lines"),
+}
+
+
+@pytest.mark.parametrize(("old", "new", "expected"), _OUT_OF_LAYOUT.values(), ids=_OUT_OF_LAYOUT.keys())
+def test_a_file_out_of_the_layout_is_reported(old: str, new: str, expected: str) -> None:
+    assert old in _GOOD
+    found = problems(_GOOD.replace(old, new))
+    assert len(found) == 1 and expected in found[0], found
