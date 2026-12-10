@@ -446,6 +446,7 @@ def build_workflow(topology: Topology) -> WorkflowTemplate:
         yield read
 
     # Tip racks: out of a stacker, lid off, to the step that uses them, then to waste.
+    # A stacker holds one kind of labware and is either a source or a sink, never both.
 
     @orca.thread(labware=tips_sample, start=("stacker_5", DISPENSE), end="waste_1")
     async def tips_sample_journey(ctx: ThreadContext):

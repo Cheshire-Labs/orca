@@ -1,6 +1,8 @@
 """The lab for the Opentrons Flex SMC assay: three arms joined by two translators.
 
 The same lab as `examples/hamilton_smc`, with a Flex in place of each ML STAR.
+A Flex tip box sits on a deck slot like a plate, so an arm can bring a fresh one to each step.
+A Hamilton tip rack clips into a carrier a person loads, so an arm cannot.
 `build_topology()` names every device, location, arm and pool. It returns new objects on every call.
 """
 

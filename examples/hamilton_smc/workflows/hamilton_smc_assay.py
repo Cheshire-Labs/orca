@@ -309,7 +309,7 @@ def build_workflow(topology: Topology) -> WorkflowTemplate:
         # The first assay plate to arrive gets quadrant 0, the second gets 1, and so on.
         quadrant = ctx.pool_index("final_plate")
         if quadrant > 3:
-            raise ValueError(f"the read plate has four quadrants and this is assay plate {quadrant + 1}")
+            raise ValueError(f"the read plate has four quadrants and this is assay plate {quadrant + 1}; send at most four")
 
         for column in COLUMNS:
             await lh.pick_up_tips(tips(read_tips, column))
@@ -447,6 +447,7 @@ def build_workflow(topology: Topology) -> WorkflowTemplate:
         yield read
 
     # Tip racks: out of a stacker, lid off, to the step that uses them, then to waste.
+    # A stacker holds one kind of labware and is either a source or a sink, never both.
 
     @orca.thread(labware=tips_sample, start=("stacker_5", DISPENSE), end="waste_1")
     async def tips_sample_journey(ctx: ThreadContext):

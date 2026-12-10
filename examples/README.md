@@ -15,7 +15,7 @@ Each folder here is a deployment package: a `topology.py`, one `workflows/<name>
 
 ## How a workflow file is laid out
 
-Every `workflows/<name>.py` reads top to bottom under five headings:
+Every `workflows/<name>.py` reads top to bottom under five headings. A `Helpers` heading may come between Labware and Actions.
 
 1. **Labware**: the plates, tip racks and troughs.
 2. **Actions**: one visit to one device. The body is the commands the device runs.

@@ -16,7 +16,7 @@ import orca.orca as orca
 from orca.sdk.build import Topology
 from orca.sdk.devices import ILiquidHandler, LiquidHandler, Reader, Sealer
 from orca.sdk.events import ExecutionContext, LocationActionExecutionContext, SystemBoundEventHandler
-from orca.sdk.labware import PlateTemplate, TipRackTemplate, TroughTemplate
+from orca.sdk.labware import LabwareInitialState, PlateTemplate, TipRackTemplate, TroughTemplate
 from orca.sdk.workflow import (
     DISPENSE,
     LEAVE_IN_PLACE,
@@ -40,7 +40,11 @@ PLATE_96 = "Cor_Falcon_96_wellplate_340ul_Fb_Black"
 sample_plate = PlateTemplate("sample_plate", labware_type=PLATE_96)
 dest_plate = PlateTemplate("dest_plate", labware_type=PLATE_96)
 tips = TipRackTemplate("tips", labware_type="hamilton_96_tiprack_10uL_filter", with_tips=True)
-reagent_trough = TroughTemplate("reagent_trough", labware_type="hamilton_1_trough_200ml_Vb")
+reagent_trough = TroughTemplate(
+    "reagent_trough",
+    labware_type="hamilton_1_trough_200ml_Vb",
+    initial_state=LabwareInitialState(max_fill=True, replenished=True),
+)
 
 # Sites on the liquid handler's deck. topology.py declares them.
 SAMPLE_PLATE_SITE = "carrier-7-0"

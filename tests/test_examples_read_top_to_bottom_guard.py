@@ -52,8 +52,11 @@ def _actions_without_a_docstring(lines: list[str]) -> list[int]:
     for n, line in enumerate(lines, start=1):
         if re.match(r"^\s*@orca\.action\b", line):
             pending = True
-        elif pending and re.match(r"^\s*async def \w+\(.*\).*:\s*$", line):
-            following = lines[n].strip() if n < len(lines) else ""
+        elif pending and re.match(r"^\s*async def \w+\(", line):
+            body = n
+            while body <= len(lines) and not lines[body - 1].rstrip().endswith(":"):
+                body += 1
+            following = lines[body].strip() if body < len(lines) else ""
             if not following.startswith('"""'):
                 missing.append(n)
             pending = False
@@ -86,7 +89,7 @@ def problems(source: str) -> list[str]:
     if longest > _MAX_COMMENT_LINES:
         found.append(f"line {at}: a comment runs {longest} lines; the limit is {_MAX_COMMENT_LINES}")
     if "Helpers" in start:
-        build =next((n for n, line in enumerate(lines, start=1) if line.startswith("def build_workflow")), start["Actions"])
+        build = next((n for n, line in enumerate(lines, start=1) if line.startswith("def build_workflow")), start["Actions"])
         helper_lines = build - start["Helpers"]
         if helper_lines > _MAX_HELPER_LINES:
             found.append(f"the Helpers section is {helper_lines} lines; the limit is {_MAX_HELPER_LINES}")

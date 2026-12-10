@@ -39,6 +39,7 @@ def build_workflow(topology: Topology) -> WorkflowTemplate:
         """Heat the plate to `heat_c` and send the heater's reading as a `heated` event."""
         target = await ctx.param("heat_c", float)
         await ctx.device().heat(target)
+        # The reading is the driver's answer as JSON. A check run's stand-in device answers with nothing.
         reading = await ctx.device().temperature()
         await ctx.emit("heated", data={"target": target, "reading": reading})
 
