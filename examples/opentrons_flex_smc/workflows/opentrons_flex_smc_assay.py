@@ -75,7 +75,8 @@ buffer_d_reservoir = TroughTemplate("buffer_d_reservoir", labware_type=RESERVOIR
 # The package build reads this list and adds these templates to the system.
 reservoirs = [bead_reservoir, detection_reservoir, buffer_b_reservoir, buffer_d_reservoir]
 
-# One tip rack per pipetting step.
+# One tip rack per pipetting step. Each rack has its own deck site,
+# so two assay plates in one batch never wait on the same site.
 tips_sample = TipRackTemplate("tips_sample", labware_type=TIPS_200, with_tips=True)
 tips_beads = TipRackTemplate("tips_beads", labware_type=TIPS_200, with_tips=True)
 tips_detection = TipRackTemplate("tips_detection", labware_type=TIPS_200, with_tips=True)
@@ -257,6 +258,8 @@ def build_workflow(topology: Topology) -> WorkflowTemplate:
     )
     async def run_neutralize_and_transfer(ctx: ActionContext):
         """Put 10 uL buffer D in the neutralization plate, then move 10 uL eluate onto it."""
+        # The assay plate's thread runs this step and the neutralization plate joins it.
+        # Two threads that each ran a step on this liquid handler would wait on each other.
         lh = ctx.device(ILiquidHandler)
         assay = ctx.plate("plate_1")
         neutralized = ctx.plate("neut_plate")
@@ -295,6 +298,8 @@ def build_workflow(topology: Topology) -> WorkflowTemplate:
     )
     async def run_transfer_to_read_plate(ctx: ActionContext):
         """Move 20 uL neutralized eluate into this assay plate's quadrant of the read plate."""
+        # The read plate stays on the deck until every assay plate has arrived.
+        # It has a site of its own so the assay plates can still use theirs.
         lh = ctx.device(ILiquidHandler)
         neutralized = ctx.plate("neut_plate")
         read_plate_384 = ctx.plate("final_plate")

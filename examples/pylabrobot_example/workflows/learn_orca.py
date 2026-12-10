@@ -14,9 +14,9 @@ from typing import cast
 import orca.orca as orca
 
 from orca.sdk.build import Topology
-from orca.sdk.devices import ILiquidHandler, LiquidHandler, Reader, Sealer, Waste
+from orca.sdk.devices import ILiquidHandler, LiquidHandler, Reader, Sealer
 from orca.sdk.events import ExecutionContext, LocationActionExecutionContext, SystemBoundEventHandler
-from orca.sdk.labware import AnyLabwareTemplate, PlateTemplate, TipRackTemplate, TroughTemplate
+from orca.sdk.labware import PlateTemplate, TipRackTemplate, TroughTemplate
 from orca.sdk.workflow import (
     DISPENSE,
     LEAVE_IN_PLACE,
@@ -75,7 +75,6 @@ def build_workflow(topology: Topology) -> WorkflowTemplate:
     liquid_handler = topology.device("liquid_handler", LiquidHandler)
     reader = topology.device("reader", Reader)
     sealer = topology.device("sealer", Sealer)
-    waste = topology.device("waste", Waste)
     shakers = topology.pool("shaker_pool")
 
     # ------------------------------------------------------------ Actions
@@ -105,9 +104,10 @@ def build_workflow(topology: Topology) -> WorkflowTemplate:
         deck_positions={dest_plate: DEST_PLATE_SITE, tips: TIPS_SITE},
     )
     async def serial_dilute(ctx: ActionContext):
-        """Add diluent to B2, B3 and B4, then dilute B1 down that row."""
+        """Add 90 uL diluent from the trough to B2, B3 and B4, then dilute B1 down that row."""
         lh = ctx.device(ILiquidHandler)
         plate = ctx.plate("dest_plate")
+        diluent = ctx.trough("reagent_trough")
         rack = ctx.tip_rack("tips")
         factor = await ctx.param("dilution_factor", float)
         diluent_volume = 90.0
@@ -115,7 +115,7 @@ def build_workflow(topology: Topology) -> WorkflowTemplate:
 
         await lh.pick_up_tips([rack.tip_spot("C1")])
         for well in ["B2", "B3", "B4"]:
-            await lh.aspirate([plate.well("A1")], [diluent_volume], flow_rates=[50.0])
+            await lh.aspirate(diluent, [diluent_volume], flow_rates=[50.0])
             await lh.dispense([plate.well(well)], [diluent_volume], flow_rates=[50.0])
         await lh.drop_tips([rack.tip_spot("C1")])
 
@@ -155,11 +155,6 @@ def build_workflow(topology: Topology) -> WorkflowTemplate:
     async def seal(ctx: ActionContext):
         """Seal the plate at 100 C for 1 minute."""
         await ctx.device().seal(temperature=100, duration=60)
-
-    @orca.action(device=waste, inputs=[AnyLabwareTemplate()])
-    async def discard(ctx: ActionContext):
-        """Drop the labware in the waste."""
-        log.info("Discarding labware to waste.")
 
     # ------------------------------------------------------------ Methods
     # A method is a named step of the assay. It lists the actions that make up the step.
