@@ -260,7 +260,8 @@ class TestPlrCommandRecording:
         all_aspirated_wells: list[str] = []
         for call in aspirate_calls:
             for target in call.args["aspirations"]:
-                all_aspirated_wells.extend(target["positions"])
+                # A trough is drawn from whole, so its target names no positions.
+                all_aspirated_wells.extend(target["positions"] or [])
         # Cherry pick worklist has A1-A8 source wells; verify at least one is present
         assert "A1" in all_aspirated_wells, "Expected A1 in aspirated wells (cherry pick or dilution)"
 
@@ -275,6 +276,13 @@ class TestPlrCommandRecording:
         assert "B2" in all_dispensed_wells, "Expected B2 in dispensed wells (serial dilution)"
         assert "B3" in all_dispensed_wells, "Expected B3 in dispensed wells (serial dilution)"
         assert "B4" in all_dispensed_wells, "Expected B4 in dispensed wells (serial dilution)"
+
+        # The diluent comes from the trough, never from the plate it fills.
+        destination = {target["labware"] for call in dispense_calls for target in call.args["dispenses"] if "B2" in target["positions"]}
+        diluent_sources = {
+            target["labware"] for call in aspirate_calls if call.args.get("flow_rates") == [50.0] for target in call.args["aspirations"]
+        }
+        assert diluent_sources and not diluent_sources & destination, (diluent_sources, destination)
 
         # Verify tip spots used.
         # Multi-rack shape: PickUpTipsRequest.picks -> [TipPick{tip_rack, positions}]

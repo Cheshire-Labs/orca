@@ -1,14 +1,9 @@
-"""Workflow definition for the multi-lineage example.
+"""Several sample plates are mixed into one shared reservoir.
 
-A PER_GROUP ``sample`` plate plus a SHARED_ACROSS_GROUPS ``reservoir``.
-One workflow scales from N=1 to N=many groups without code changes -- the
-reservoir receiver accepts N mix contributions via the
-``while ctx.has_more_work(): yield orca.join(...)`` pattern, and the
-engine closes the slot when every contributor has terminated.
+A submission names one group per sample plate. Every group gets its own sample plate,
+and all of them share the one reservoir. The same workflow runs with one group or many.
 
-Auto-spawn of the shared reservoir is implicit in ``wf.thread(...)``:
-the receiver template is registered, and the engine instantiates it when
-the first sample contribution arrives.
+Read this file top to bottom: labware, actions, methods, threads, workflow.
 """
 
 import orca.orca as orca
@@ -25,7 +20,7 @@ from orca.sdk.workflow import (
 )
 
 
-# --- Labware templates (stateless, safe to share across builds) ---
+# ---------------------------------------------------------------- Labware
 
 sample = PlateTemplate("sample", labware_type="Cor_Falcon_96_wellplate_340ul_Fb_Black")
 reservoir = PlateTemplate(
@@ -37,20 +32,24 @@ reservoir = PlateTemplate(
 
 
 def build_workflow(topology: Topology) -> WorkflowTemplate:
-    """Build the multi-lineage workflow bound to the given topology."""
-
-    # Mixing sample into the reservoir is pipetting, so the station is a
-    # protocol-driven liquid handler with one deck position per input.
     station = topology.device("station", LiquidHandlerProtocol)
     reservoir_station = topology.device("reservoir_station", Shaker)
 
+    # ------------------------------------------------------------ Actions
+    # An action is one step on one device. Its body is the commands the device runs.
+
     @orca.action(device=station, inputs=[sample, reservoir])
     async def mix(ctx: ActionContext) -> None:
+        """Mix the sample plate into the reservoir."""
         await ctx.device().run_protocol("mix_sample_into_reservoir.pro", {})
 
     @orca.action(device=reservoir_station, inputs=[reservoir])
     async def rinse(ctx: ActionContext) -> None:
+        """Shake the reservoir for 1 second at 200 rpm."""
         await ctx.device().shake(duration=1, speed=200)
+
+    # ------------------------------------------------------------ Methods
+    # A method is a named step of the assay. It lists the actions that make up the step.
 
     @orca.method
     async def sample_method(ctx: MethodContext):
@@ -59,6 +58,10 @@ def build_workflow(topology: Topology) -> WorkflowTemplate:
     @orca.method
     async def reservoir_method(ctx: MethodContext):
         yield rinse
+
+    # ------------------------------------------------------------ Threads
+    # A thread is the path of one piece of labware: its start, its methods in order, its end.
+    # `orca.join` brings the labware to a method that another thread runs.
 
     @orca.thread(
         labware=sample,
@@ -71,17 +74,20 @@ def build_workflow(topology: Topology) -> WorkflowTemplate:
 
     @orca.thread(labware=reservoir, start="reservoir_pad", end="reservoir_pad")
     async def reservoir_thread(ctx: ThreadContext):
+        # One mix arrives per sample plate. The reservoir is rinsed when no more are coming.
         while ctx.has_more_work():
             yield orca.join(allows=[sample_method])
             if ctx.has_more_work():
                 yield orca.park("reservoir_pad")
         yield reservoir_method
 
+    # ------------------------------------------------------------ Workflow
+    # The workflow lists the threads. `wf.start` names the thread a run begins with.
+
     @orca.workflow(name="multi_lineage_example")
     def workflow(wf: WorkflowContext):
         wf.start(sample_thread)
-        # wf.thread() registers reservoir_thread for auto-spawn; the engine
-        # instantiates it when the first sample contribution arrives.
+        # The reservoir thread starts when the first sample plate needs it.
         wf.thread(reservoir_thread)
 
     return workflow

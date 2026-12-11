@@ -1,3 +1,4 @@
+from cheshire_drivers.pipetting import MixParams, PipettingProfile
 from orca.devices.venus import Venus
 from orca.resource_models.devices import Device
 from orca.resource_models.resource_pool import ResourcePool
@@ -42,6 +43,8 @@ __all__ = [
     "Storage",
     "Waste",
     "ILiquidHandler",
+    "PipettingProfile",
+    "MixParams",
     "PlatePad",
     "PlateHotel",
     "shelf_location",

@@ -1,10 +1,6 @@
-"""Physical topology for the multi-lineage example.
+"""The lab for the multi-lineage example: two pads, a mixing station, a shaker and one arm.
 
-Layout: start_pad -- station -- reservoir_pad -- reservoir_station -- waste,
-connected by one human-style transporter ``robot1``.
-
-``build_topology()`` returns a fresh ``Topology`` on every call for test
-isolation -- two runs must never share device objects.
+`build_topology()` names every device, location and arm. It returns new objects on every call.
 """
 
 from orca.sdk.devices import LiquidHandlerProtocol, PlatePad, Shaker, Transporter
@@ -15,13 +11,8 @@ SYSTEM_NAME = "Multi-Lineage"
 
 
 def build_topology() -> Topology:
-    """Build a fresh multi-lineage topology.
-
-    A device is built with its name only. The daemon gives each one a driver that forwards every
-    command to the device's orca-client.
-    """
-    # The mix converges two labware (sample + reservoir), so its device needs one
-    # position per input; a protocol-driven liquid handler declares them via site_names.
+    """start_pad -- station -- reservoir_pad -- reservoir_station -- waste"""
+    # The mix takes a sample plate and the reservoir at once, so the station has a site for each.
     station = LiquidHandlerProtocol(
         "station", site_names=["sample-site", "reservoir-site"],
     )

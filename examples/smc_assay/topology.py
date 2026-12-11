@@ -1,11 +1,6 @@
-"""Physical topology for the SMC assay example.
+"""The lab for the Bravo SMC assay: three arms joined by two translators.
 
-Topology = devices + locations + transporters + multi-device pools. This is
-the lab's physical layout; it is independent of any particular workflow.
-
-``build_topology()`` returns a fresh ``Topology`` on every call. Per-call
-freshness matters for test isolation -- two runs of the same test must never
-share device objects or their driver state.
+`build_topology()` names every device, location, arm and pool. It returns new objects on every call.
 """
 
 from orca.sdk.devices import (
@@ -28,18 +23,12 @@ from orca.sdk.build import Topology
 
 SYSTEM_NAME = "SMC Assay"
 
-# A Bravo deck has 9 positions. Declaring fewer is not a smaller deck, it is a
-# capacity ceiling: a batched run keeps plate_1, neut_plate, tips_384 and the
-# shared final_plate resident at once, and a plate with nowhere to land parks
-# on the deck forever waiting for co-labware that can never be placed.
+# A Bravo deck has 9 positions. Name all of them: a run with several plates needs the room.
 _BRAVO_SITES = [f"site-{i}" for i in range(1, 10)]
 
 
 def build_topology() -> Topology:
-    """Build a fresh SMC assay topology.
-
-    Layout: 3 DDR robot zones connected by 2 translator bridges.
-
+    """
       DDR-1 (zone 1): biotek_1, bravo_96, waste_1, pads 1-3
         |
       translator_1
@@ -53,15 +42,11 @@ def build_topology() -> Topology:
 
     biotek_1 = PlateWasher("biotek_1")
     biotek_2 = PlateWasher("biotek_2")
-    # VWorks owns these decks, but each protocol stages 3 labware at once
-    # (plate + tips + a second plate), and one position holds one labware.
     bravo_96 = LiquidHandlerProtocol("bravo_96", site_names=_BRAVO_SITES)
     bravo_384 = LiquidHandlerProtocol("bravo_384", site_names=_BRAVO_SITES)
     sealer = Sealer("sealer")
     centrifuge_device = Centrifuge("centrifuge")
-    # 12 stacked hotel shelves at one x/y, 40 mm z pitch. Plain pads, not a
-    # Storage device; kept OUT of the deadlock-resolution pool (parking spots
-    # belong to authors, resolution pads to the engine).
+    # 12 hotel shelves, each a pad. The workflow parks tip racks here, so Orca does not use them itself.
     hotel_pads = {
         f"hotel_pad_{i}": PlatePad(
             f"hotel_pad_{i}", supports_deadlock_resolution=False,
@@ -76,20 +61,16 @@ def build_topology() -> Topology:
     stackers = {f"stacker_{i}": Storage(f"stacker_{i}") for i in range(1, 9)}
     shakers = {f"shaker_{i}": Shaker(f"shaker_{i}") for i in range(1, 11)}
 
-    # General-purpose parking pads (deadlock resolution enabled by default): the
-    # move resolver stages a blocked plate here to free a route. pads 1-3 on
-    # ddr_1, 4-6 on ddr_2, 7-9 on ddr_3 (matching their teachpoint zones).
+    # Parking pads: Orca sets a plate down here to clear a blocked route. Three pads per arm.
     parking_pads = {f"pad_{i}": PlatePad(f"pad_{i}") for i in range(1, 10)}
 
-    # Translator pads: deadlock resolution disabled on bridge endpoints so
-    # the resolver does not try to free a plate by moving it off the bridge.
+    # The ends of each translator. Orca never parks a plate on them.
     translator_1_start = PlatePad("translator_1_start", supports_deadlock_resolution=False)
     translator_1_end = PlatePad("translator_1_end", supports_deadlock_resolution=False)
     translator_2_start = PlatePad("translator_2_start", supports_deadlock_resolution=False)
     translator_2_end = PlatePad("translator_2_end", supports_deadlock_resolution=False)
 
-    # Transporters. A translator is ONE carriage on a rail: start/end are the
-    # same pad at two positions.
+    # A translator is one carriage on a rail. Its start and end are the same pad at two positions.
     ddr_1 = Transporter("ddr_1")
     ddr_2 = Transporter("ddr_2")
     ddr_3 = Transporter("ddr_3")
