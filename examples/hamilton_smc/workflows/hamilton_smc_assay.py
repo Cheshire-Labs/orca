@@ -173,10 +173,11 @@ def build_workflow(topology: Topology) -> WorkflowTemplate:
         lh = ctx.device(ILiquidHandler)
         assay = ctx.plate("plate_1")
         beads = ctx.trough("bead_reservoir")
+        bead_tips = ctx.tip_rack("tips_beads")
 
         # One set of tips for the plate. The beads are mixed before every draw.
         mix_beads = PipettingProfile(mix=MixParams(volume=80.0, repetitions=5, flow_rate=150.0))
-        await lh.pick_up_tips(tips(ctx.tip_rack("tips_beads"), 1))
+        await lh.pick_up_tips(tips(bead_tips, 1))
         for column in COLUMNS:
             await lh.aspirate(beads, [100.0] * 8, flow_rates=[100.0] * 8, technique=mix_beads)
             await lh.dispense(wells(assay, column), [100.0] * 8, flow_rates=[100.0] * 8)
@@ -207,8 +208,9 @@ def build_workflow(topology: Topology) -> WorkflowTemplate:
         lh = ctx.device(ILiquidHandler)
         assay = ctx.plate("plate_1")
         antibody = ctx.trough("detection_reservoir")
+        detection_tips = ctx.tip_rack("tips_detection")
 
-        await lh.pick_up_tips(tips(ctx.tip_rack("tips_detection"), 1))
+        await lh.pick_up_tips(tips(detection_tips, 1))
         for column in COLUMNS:
             await lh.aspirate(antibody, [20.0] * 8, flow_rates=[100.0] * 8)
             await lh.dispense(wells(assay, column), [20.0] * 8, flow_rates=[100.0] * 8)
@@ -244,9 +246,10 @@ def build_workflow(topology: Topology) -> WorkflowTemplate:
         lh = ctx.device(ILiquidHandler)
         assay = ctx.plate("plate_1")
         buffer_b = ctx.trough("buffer_b_reservoir")
+        buffer_b_tips = ctx.tip_rack("tips_buffer_b")
 
         # Reverse pipetting: the first draw takes 5 uL extra, which leaves with the tips.
-        await lh.pick_up_tips(tips(ctx.tip_rack("tips_buffer_b"), 1))
+        await lh.pick_up_tips(tips(buffer_b_tips, 1))
         for column in COLUMNS:
             draw = 15.0 if column == 1 else 10.0
             await lh.aspirate(buffer_b, [draw] * 8, flow_rates=[80.0] * 8)
@@ -280,9 +283,10 @@ def build_workflow(topology: Topology) -> WorkflowTemplate:
         lh = ctx.device(ILiquidHandler)
         neutralized = ctx.plate("neut_plate")
         buffer_d = ctx.trough("buffer_d_reservoir")
+        buffer_d_tips = ctx.tip_rack("tips_buffer_d")
 
         # One set of tips, reverse pipetted.
-        await lh.pick_up_tips(tips(ctx.tip_rack("tips_buffer_d"), 1))
+        await lh.pick_up_tips(tips(buffer_d_tips, 1))
         for column in COLUMNS:
             draw = 15.0 if column == 1 else 10.0
             await lh.aspirate(buffer_d, [draw] * 8, flow_rates=[60.0] * 8)
