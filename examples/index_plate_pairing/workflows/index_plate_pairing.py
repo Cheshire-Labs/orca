@@ -36,7 +36,7 @@ def build_workflow(topology: Topology) -> WorkflowTemplate:
     tag_station = topology.device("tag_station", LiquidHandlerProtocol)
 
     # ------------------------------------------------------------ Actions
-    # An action is one visit to one device. Its body is the commands the device runs.
+    # An action is one step on one device. Its body is the commands the device runs.
 
     @orca.action(device=tag_station, inputs=[sample_plate, index_plate])
     async def add_indexes(ctx: ActionContext) -> None:

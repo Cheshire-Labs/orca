@@ -36,7 +36,7 @@ def build_workflow(topology: Topology) -> WorkflowTemplate:
     reservoir_station = topology.device("reservoir_station", Shaker)
 
     # ------------------------------------------------------------ Actions
-    # An action is one visit to one device. Its body is the commands the device runs.
+    # An action is one step on one device. Its body is the commands the device runs.
 
     @orca.action(device=station, inputs=[sample, reservoir])
     async def mix(ctx: ActionContext) -> None:

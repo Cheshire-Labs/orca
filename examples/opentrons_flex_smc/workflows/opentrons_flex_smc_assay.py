@@ -124,7 +124,7 @@ def build_workflow(topology: Topology) -> WorkflowTemplate:
     shakers = topology.pool("shaker_collection")
 
     # ------------------------------------------------------------ Actions
-    # An action is one visit to one device. Its body is the commands the device runs.
+    # An action is one step on one device. Its body is the commands the device runs.
 
     @orca.action(device=delidder, inputs=[AnyLabwareTemplate()])
     async def delid_plate(ctx: ActionContext):
@@ -262,8 +262,8 @@ def build_workflow(topology: Topology) -> WorkflowTemplate:
         """Hold the beads on the washer's magnet for 2 minutes."""
         await ctx.device().run_protocol("magnetic_pellet.pro", {})
 
-    # The assay plate's thread runs both neutralization steps and the neutralization plate joins it.
-    # Two threads that each ran a step on this liquid handler would wait on each other.
+    # The assay plate's thread runs both neutralization actions and the neutralization plate joins it.
+    # Both actions list all the labware of the visit, as the target capture actions do.
     @orca.action(
         device=flex_2,
         inputs=[plate_1, neut_plate, buffer_d_reservoir, tips_buffer_d, tips_eluate],

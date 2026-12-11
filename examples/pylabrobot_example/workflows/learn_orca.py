@@ -52,6 +52,9 @@ DEST_PLATE_SITE = "carrier-7-1"
 TIPS_SITE = "carrier-15-0"
 TROUGH_SITE = "liquid_handler/carrier-25-0"
 
+# Diluent put in each well of the dilution row, in uL.
+DILUENT_UL = 90.0
+
 
 # ---------------------------------------------------------------- Helpers
 
@@ -82,7 +85,7 @@ def build_workflow(topology: Topology) -> WorkflowTemplate:
     shakers = topology.pool("shaker_pool")
 
     # ------------------------------------------------------------ Actions
-    # An action is one visit to one device. Its body is the commands the device runs.
+    # An action is one step on one device. Its body is the commands the device runs.
 
     @orca.action(
         device=liquid_handler,
@@ -108,7 +111,7 @@ def build_workflow(topology: Topology) -> WorkflowTemplate:
         deck_positions={dest_plate: DEST_PLATE_SITE, tips: TIPS_SITE},
     )
     async def add_diluent(ctx: ActionContext):
-        """Add 90 uL diluent from the trough to B2, B3 and B4."""
+        """Add the diluent from the trough to B2, B3 and B4."""
         lh = ctx.device(ILiquidHandler)
         plate = ctx.plate("dest_plate")
         diluent = ctx.trough("reagent_trough")
@@ -116,18 +119,22 @@ def build_workflow(topology: Topology) -> WorkflowTemplate:
 
         await lh.pick_up_tips([rack.tip_spot("C1")])
         for well in ["B2", "B3", "B4"]:
-            await lh.aspirate(diluent, [90.0], flow_rates=[50.0])
-            await lh.dispense([plate.well(well)], [90.0], flow_rates=[50.0])
+            await lh.aspirate(diluent, [DILUENT_UL], flow_rates=[50.0])
+            await lh.dispense([plate.well(well)], [DILUENT_UL], flow_rates=[50.0])
         await lh.drop_tips([rack.tip_spot("C1")])
 
-    @orca.action(device=liquid_handler, inputs=[dest_plate, tips], deck_positions={dest_plate: DEST_PLATE_SITE, tips: TIPS_SITE})
+    @orca.action(
+        device=liquid_handler,
+        inputs=[dest_plate, tips],
+        deck_positions={dest_plate: DEST_PLATE_SITE, tips: TIPS_SITE},
+    )
     async def serial_dilute(ctx: ActionContext):
-        """Dilute B1 down the row into B2, B3 and B4, into the 90 uL diluent already there."""
+        """Dilute B1 down the row: B1 to B2, B2 to B3, B3 to B4. Each well already holds the diluent."""
         lh = ctx.device(ILiquidHandler)
         plate = ctx.plate("dest_plate")
         rack = ctx.tip_rack("tips")
         factor = await ctx.param("dilution_factor", float)
-        transfer_volume = 90.0 / (factor - 1)
+        transfer_volume = DILUENT_UL / (factor - 1)
 
         # A new tip for each dilution.
         for source_well, destination_well, tip in [("B1", "B2", "D1"), ("B2", "B3", "E1"), ("B3", "B4", "F1")]:

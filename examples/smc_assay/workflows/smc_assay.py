@@ -64,7 +64,7 @@ def build_workflow(topology: Topology) -> WorkflowTemplate:
     shaker_collection = topology.pool("shaker_collection")
 
     # ------------------------------------------------------------ Actions
-    # An action is one visit to one device. Its body is the commands the device runs.
+    # An action is one step on one device. Its body is the commands the device runs.
 
     @orca.action(device=bravo_96, inputs=[sample_plate, tips_96, plate_1])
     async def run_target_capture(ctx: ActionContext):

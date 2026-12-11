@@ -18,7 +18,7 @@ Each folder here is a deployment package: a `topology.py`, one `workflows/<name>
 Every `workflows/<name>.py` reads top to bottom under five headings. A `Helpers` heading may come between Labware and Actions.
 
 1. **Labware**: the plates, tip racks and troughs.
-2. **Actions**: one visit to one device. The body is the commands the device runs.
+2. **Actions**: one step on one device. The body is the commands the device runs.
 3. **Methods**: a named step of the assay. It lists its actions.
 4. **Threads**: the path of one piece of labware. Its start, its methods in order, its end.
 5. **Workflow**: the list of threads.
@@ -76,7 +76,7 @@ Rules that keep a file readable:
 - Every decorator sits under its own heading.
 - An action's body is the device commands, written out, under a one-line docstring. Do not hide `aspirate`, `dispense` or tip handling in a shared helper that takes volumes as arguments.
 - Write each action, method and thread once, never in a loop or a factory. Five plates that get the same treatment are one template, submitted as five groups.
-- Write one action per step you would check on its own. Two liquids added in one visit to a liquid handler are two actions, yielded in order from one method. When labware is carried in for the visit, list all of it on every action of the visit, so nothing is fetched between the actions.
+- Write one action per step you would check on its own. Two liquids that Orca pipettes in one visit to a liquid handler are two actions, yielded in order from one method. A step the device runs as one protocol file is one action, whatever the file does. Labware carried in for the visit goes on every action of the visit, so it is all on the deck before the first action. Labware that already stands on the deck may be listed only where it is used.
 - Helpers are few and short, and never do an action's work. They name wells or tips, or read an input file. The `Helpers` section is at most 40 lines; past that, the actions are missing commands that belong in them.
 - The file's docstring is at most 10 lines saying what the assay does. A comment is one or two lines and says why.
 - Import Orca names from `orca.orca` and `orca.sdk.*` only.

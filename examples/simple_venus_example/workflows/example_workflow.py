@@ -27,7 +27,7 @@ def build_workflow(topology: Topology) -> WorkflowTemplate:
     ml_star = topology.device("ml_star_position_1", Venus)
 
     # ------------------------------------------------------------ Actions
-    # An action is one visit to one device. Its body is the commands the device runs.
+    # An action is one step on one device. Its body is the commands the device runs.
 
     @orca.action(device=ml_star, inputs=[sample_plate], deck_positions={sample_plate: "sample_site"})
     async def run_variable_test(ctx: ActionContext):

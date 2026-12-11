@@ -32,7 +32,7 @@ def build_workflow(topology: Topology) -> WorkflowTemplate:
     heater = topology.device("heater", Heater)
 
     # ------------------------------------------------------------ Actions
-    # An action is one visit to one device. Its body is the commands the device runs.
+    # An action is one step on one device. Its body is the commands the device runs.
 
     @orca.action(device=heater, inputs=[plate])
     async def heat_and_read(ctx: ActionContext) -> None:
