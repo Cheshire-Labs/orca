@@ -131,6 +131,8 @@ def build_workflow(topology: Topology) -> WorkflowTemplate:
         """Take the lid off the labware."""
         await ctx.device().delid()
 
+    # Both target capture actions list all the labware of the visit,
+    # so every piece is on the deck before the first liquid is added.
     @orca.action(
         device=flex_1,
         inputs=[sample_plate, bead_reservoir, tips_sample, tips_beads, plate_1],
@@ -141,25 +143,39 @@ def build_workflow(topology: Topology) -> WorkflowTemplate:
             tips_beads: "A2-slot",
         },
     )
-    async def run_target_capture(ctx: ActionContext):
-        """Add 75 uL sample and 100 uL coated beads to the assay plate."""
+    async def run_add_sample(ctx: ActionContext):
+        """Add 75 uL sample to every well of the assay plate."""
         lh = ctx.device(ILiquidHandler)
         samples = ctx.plate("sample_plate")
         assay = ctx.plate("plate_1")
-        beads = ctx.trough("bead_reservoir")
         sample_tips = ctx.tip_rack("tips_sample")
-        bead_tips = ctx.tip_rack("tips_beads")
 
-        # Sample: new tips for every column.
+        # New tips for every column.
         for column in COLUMNS:
             await lh.pick_up_tips(tips(sample_tips, column))
             await lh.aspirate(wells(samples, column), [75.0] * 8, flow_rates=[100.0] * 8)
             await lh.dispense(wells(assay, column), [75.0] * 8, flow_rates=[100.0] * 8)
             await lh.discard_tips()
 
-        # Beads: one set of tips for the plate. The beads are mixed before every draw.
+    @orca.action(
+        device=flex_1,
+        inputs=[sample_plate, bead_reservoir, tips_sample, tips_beads, plate_1],
+        deck_positions={
+            sample_plate: "C1-slot",
+            plate_1: "C2-slot",
+            tips_sample: "A1-slot",
+            tips_beads: "A2-slot",
+        },
+    )
+    async def run_add_beads(ctx: ActionContext):
+        """Add 100 uL coated beads to every well of the assay plate."""
+        lh = ctx.device(ILiquidHandler)
+        assay = ctx.plate("plate_1")
+        beads = ctx.trough("bead_reservoir")
+
+        # One set of tips for the plate. The beads are mixed before every draw.
         mix_beads = PipettingProfile(mix=MixParams(volume=80.0, repetitions=5, flow_rate=150.0))
-        await lh.pick_up_tips(tips(bead_tips, 1))
+        await lh.pick_up_tips(tips(ctx.tip_rack("tips_beads"), 1))
         for column in COLUMNS:
             await lh.aspirate(beads, [100.0] * 8, flow_rates=[100.0] * 8, technique=mix_beads)
             await lh.dispense(wells(assay, column), [100.0] * 8, flow_rates=[100.0] * 8)
@@ -246,6 +262,8 @@ def build_workflow(topology: Topology) -> WorkflowTemplate:
         """Hold the beads on the washer's magnet for 2 minutes."""
         await ctx.device().run_protocol("magnetic_pellet.pro", {})
 
+    # The assay plate's thread runs both neutralization steps and the neutralization plate joins it.
+    # Two threads that each ran a step on this liquid handler would wait on each other.
     @orca.action(
         device=flex_2,
         inputs=[plate_1, neut_plate, buffer_d_reservoir, tips_buffer_d, tips_eluate],
@@ -256,17 +274,13 @@ def build_workflow(topology: Topology) -> WorkflowTemplate:
             tips_eluate: "A2-slot",
         },
     )
-    async def run_neutralize_and_transfer(ctx: ActionContext):
-        """Put 10 uL buffer D in the neutralization plate, then move 10 uL eluate onto it."""
-        # The assay plate's thread runs this step and the neutralization plate joins it.
-        # Two threads that each ran a step on this liquid handler would wait on each other.
+    async def run_add_buffer_d(ctx: ActionContext):
+        """Put 10 uL buffer D in every well of the neutralization plate."""
         lh = ctx.device(ILiquidHandler)
-        assay = ctx.plate("plate_1")
         neutralized = ctx.plate("neut_plate")
         buffer_d = ctx.trough("buffer_d_reservoir")
-        eluate_tips = ctx.tip_rack("tips_eluate")
 
-        # Buffer D: one set of tips, reverse pipetted.
+        # One set of tips, reverse pipetted.
         await lh.pick_up_tips(tips(ctx.tip_rack("tips_buffer_d"), 1))
         for column in COLUMNS:
             draw = 15.0 if column == 1 else 10.0
@@ -274,7 +288,24 @@ def build_workflow(topology: Topology) -> WorkflowTemplate:
             await lh.dispense(wells(neutralized, column), [10.0] * 8, flow_rates=[60.0] * 8)
         await lh.discard_tips()
 
-        # Eluate: new tips for every column.
+    @orca.action(
+        device=flex_2,
+        inputs=[plate_1, neut_plate, buffer_d_reservoir, tips_buffer_d, tips_eluate],
+        deck_positions={
+            plate_1: "C1-slot",
+            neut_plate: "C2-slot",
+            tips_buffer_d: "B1-slot",
+            tips_eluate: "A2-slot",
+        },
+    )
+    async def run_transfer_eluate(ctx: ActionContext):
+        """Move 10 uL eluate from the assay plate onto the buffer D."""
+        lh = ctx.device(ILiquidHandler)
+        assay = ctx.plate("plate_1")
+        neutralized = ctx.plate("neut_plate")
+        eluate_tips = ctx.tip_rack("tips_eluate")
+
+        # New tips for every column.
         for column in COLUMNS:
             await lh.pick_up_tips(tips(eluate_tips, column))
             await lh.aspirate(wells(assay, column), [10.0] * 8, flow_rates=[40.0] * 8)
@@ -335,7 +366,8 @@ def build_workflow(topology: Topology) -> WorkflowTemplate:
 
     @orca.method
     async def target_capture(ctx: MethodContext):
-        yield run_target_capture
+        yield run_add_sample
+        yield run_add_beads
 
     @orca.method
     async def incubate_2hrs(ctx: MethodContext):
@@ -383,7 +415,8 @@ def build_workflow(topology: Topology) -> WorkflowTemplate:
 
     @orca.method
     async def neutralize_and_transfer(ctx: MethodContext):
-        yield run_neutralize_and_transfer
+        yield run_add_buffer_d
+        yield run_transfer_eluate
 
     @orca.method
     async def neutralize_shake(ctx: MethodContext):

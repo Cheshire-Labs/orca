@@ -107,21 +107,27 @@ def build_workflow(topology: Topology) -> WorkflowTemplate:
         inputs=[dest_plate, reagent_trough, tips],
         deck_positions={dest_plate: DEST_PLATE_SITE, tips: TIPS_SITE},
     )
-    async def serial_dilute(ctx: ActionContext):
-        """Add 90 uL diluent from the trough to B2, B3 and B4, then dilute B1 down that row."""
+    async def add_diluent(ctx: ActionContext):
+        """Add 90 uL diluent from the trough to B2, B3 and B4."""
         lh = ctx.device(ILiquidHandler)
         plate = ctx.plate("dest_plate")
         diluent = ctx.trough("reagent_trough")
         rack = ctx.tip_rack("tips")
-        factor = await ctx.param("dilution_factor", float)
-        diluent_volume = 90.0
-        transfer_volume = diluent_volume / (factor - 1)
 
         await lh.pick_up_tips([rack.tip_spot("C1")])
         for well in ["B2", "B3", "B4"]:
-            await lh.aspirate(diluent, [diluent_volume], flow_rates=[50.0])
-            await lh.dispense([plate.well(well)], [diluent_volume], flow_rates=[50.0])
+            await lh.aspirate(diluent, [90.0], flow_rates=[50.0])
+            await lh.dispense([plate.well(well)], [90.0], flow_rates=[50.0])
         await lh.drop_tips([rack.tip_spot("C1")])
+
+    @orca.action(device=liquid_handler, inputs=[dest_plate, tips], deck_positions={dest_plate: DEST_PLATE_SITE, tips: TIPS_SITE})
+    async def serial_dilute(ctx: ActionContext):
+        """Dilute B1 down the row into B2, B3 and B4, into the 90 uL diluent already there."""
+        lh = ctx.device(ILiquidHandler)
+        plate = ctx.plate("dest_plate")
+        rack = ctx.tip_rack("tips")
+        factor = await ctx.param("dilution_factor", float)
+        transfer_volume = 90.0 / (factor - 1)
 
         # A new tip for each dilution.
         for source_well, destination_well, tip in [("B1", "B2", "D1"), ("B2", "B3", "E1"), ("B3", "B4", "F1")]:
@@ -169,6 +175,7 @@ def build_workflow(topology: Topology) -> WorkflowTemplate:
 
     @orca.method
     async def dilute_step(ctx: MethodContext):
+        yield add_diluent
         yield serial_dilute
 
     @orca.method

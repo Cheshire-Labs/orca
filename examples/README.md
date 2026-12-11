@@ -23,6 +23,64 @@ Every `workflows/<name>.py` reads top to bottom under five headings. A `Helpers`
 4. **Threads**: the path of one piece of labware. Its start, its methods in order, its end.
 5. **Workflow**: the list of threads.
 
+Each question has one place to look. What does this action send to the device? Read its body. What does this method do? Read the actions it yields. Where does this plate go? Read its thread.
+
+```python
+"""Shake a plate for one minute."""
+
+import orca.orca as orca
+
+from orca.sdk.build import Topology
+from orca.sdk.labware import PlateTemplate
+from orca.sdk.workflow import DISPENSE, ActionContext, MethodContext, ThreadContext, WorkflowContext, WorkflowTemplate
+
+
+# ---------------------------------------------------------------- Labware
+
+plate = PlateTemplate("plate", labware_type="Cor_Falcon_96_wellplate_340ul_Fb_Black")
+
+
+def build_workflow(topology: Topology) -> WorkflowTemplate:
+    shakers = topology.pool("shaker_collection")
+
+    # ------------------------------------------------------------ Actions
+
+    @orca.action(device=shakers, inputs=[plate])
+    async def shake_1min(ctx: ActionContext):
+        """Shake for 1 minute at 1000 rpm."""
+        await ctx.device().shake(duration=60, speed=1000)
+
+    # ------------------------------------------------------------ Methods
+
+    @orca.method
+    async def mix(ctx: MethodContext):
+        yield shake_1min
+
+    # ------------------------------------------------------------ Threads
+
+    @orca.thread(labware=plate, start=("stacker_3", DISPENSE), end="waste_1")
+    async def plate_journey(ctx: ThreadContext):
+        yield mix
+
+    # ------------------------------------------------------------ Workflow
+
+    @orca.workflow(name="shake_a_plate")
+    def workflow(wf: WorkflowContext):
+        wf.start(plate_journey)
+
+    return workflow
+```
+
+Rules that keep a file readable:
+
+- Every decorator sits under its own heading.
+- An action's body is the device commands, written out, under a one-line docstring. Do not hide `aspirate`, `dispense` or tip handling in a shared helper that takes volumes as arguments.
+- Write each action, method and thread once, never in a loop or a factory. Five plates that get the same treatment are one template, submitted as five groups.
+- Write one action per step you would check on its own. Two liquids added in one visit to a liquid handler are two actions, yielded in order from one method. When labware is carried in for the visit, list all of it on every action of the visit, so nothing is fetched between the actions.
+- Helpers are few and short, and never do an action's work. They name wells or tips, or read an input file. The `Helpers` section is at most 40 lines; past that, the actions are missing commands that belong in them.
+- The file's docstring is at most 10 lines saying what the assay does. A comment is one or two lines and says why.
+- Import Orca names from `orca.orca` and `orca.sdk.*` only.
+
 `custom_device` is the shortest one to read first. `hamilton_smc` is a full assay.
 
 A run writes its state to `<folder>/.orca/`, which git ignores. A second run starts with the plates the first run left. To start clean, stop the daemon and delete `.orca/`, or copy the folder somewhere else first.
