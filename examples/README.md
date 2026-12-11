@@ -71,7 +71,7 @@ def build_workflow(topology: Topology) -> WorkflowTemplate:
     return workflow
 ```
 
-Rules that keep a file readable:
+Rules that keep a file readable. All of them are soft rules: they describe what reads well, and the writer uses judgement. A workflow that breaks one still runs.
 
 - Every decorator sits under its own heading.
 - An action's body is the device commands, written out, under a one-line docstring. Do not hide `aspirate`, `dispense` or tip handling in a shared helper that takes volumes as arguments.
