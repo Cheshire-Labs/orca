@@ -309,6 +309,7 @@ class ThreadTemplateDTO(_BaseDTO):
     end_position_ids: list[str]
     labware_type: str
     placed_before_run: bool
+    starts_reuse_existing: bool
     initial_state: LabwareInitialState | None
 
 

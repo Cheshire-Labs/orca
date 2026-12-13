@@ -1456,7 +1456,7 @@ _OK_RESPONSE_BY_METHOD: dict[str, object] = {
     },
     "labware_discharge": {"labware_id": "lw-1", "status": "discharged", **_NO_BLOCKERS},
     "labware_clear_all": {"cleared": []},
-    "labware_load_run": {"cleared": [], "loaded": [], "kept": [], "not_loaded": [], **_NO_BLOCKERS},
+    "labware_load_run": {"cleared": [], "loaded": [], "kept": [], "occupied": [], "not_loaded": [], **_NO_BLOCKERS},
     "execution_close": {"execution_id": "exec-1", "phase": "draining"},
     "pause_all_threads": {**_NO_BLOCKERS, "result": {
         "kind": "execution", "pausing": 0, "already_paused": 0, "terminal_skipped": 0,

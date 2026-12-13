@@ -1,6 +1,7 @@
 """Loading what a run needs: one call records each thread's labware on its start position, with its volume."""
 
 from collections.abc import AsyncGenerator, AsyncIterator
+from contextlib import asynccontextmanager
 from unittest.mock import patch
 
 import orca.orca as orca
@@ -16,6 +17,7 @@ from orca.events.event_bus import EventBus
 from orca.operations.blocker_models import BlockersPayload
 from orca.operations.labware import RegisterLabwareOperation
 from orca.operations.labware_models import RegisterLabwareRequest, RegisterLabwareResponse
+from orca.operations.run_loading import _labware_at
 from orca.operations.run_loading_models import LoadRunLabwareRequest, LoadRunLabwareResponse, RunLabwareItem
 from orca.resource_models.plate_pad import PlatePad
 from orca.resource_models.transporter import Transporter
@@ -31,6 +33,8 @@ from orca.workflow_models.thread_context import ThreadContext
 from orca.workflow_models.workflow_context import WorkflowContext
 from orca.runtime.server_events import ServerEvents
 from orca.runtime.sinks import CollectorSink
+from orca.runtime.status_models import LabwareSnapshot
+from orca.state.placement import PlacementState
 from tests.memory_activity import memory_daemon_system, memory_ops_store
 from tests.memory_activity import memory_unsaved_positions
 from tests.setup_package import package_stores, with_teachpoints, write_access_configs, write_teachpoints
@@ -67,6 +71,12 @@ def labware_seen() -> CollectorSink:
 
 @pytest_asyncio.fixture
 async def client(labware_seen: CollectorSink) -> AsyncIterator[AsyncClient]:
+    async with _serving(labware_seen, "pad_1") as c:
+        yield c
+
+
+@asynccontextmanager
+async def _serving(labware_seen: CollectorSink, sample_start: str) -> AsyncIterator[AsyncClient]:
     topology = _topology()
     sample = PlateTemplate("sample", labware_type=PLATE, initial_state=LabwareInitialState(uniform_volume=150.0))
     tips = TipRackTemplate("tips", labware_type=TIPS, with_tips=True)
@@ -81,7 +91,7 @@ async def client(labware_seen: CollectorSink) -> AsyncIterator[AsyncClient]:
     async def shake_step(ctx: MethodContext) -> AsyncGenerator[ActionTemplate, None]:
         yield shake
 
-    @orca.thread(labware=sample, start="pad_1", end="pad_1")
+    @orca.thread(labware=sample, start=sample_start, end="pad_1")
     async def sample_journey(ctx: ThreadContext) -> AsyncGenerator[MethodTemplate, None]:
         yield shake_step
 
@@ -160,13 +170,40 @@ async def test_reused_labware_already_in_place_is_kept_as_it_is(client: AsyncCli
     assert list(_loaded(result)) == ["sample"]
 
 
-async def test_an_entry_plate_already_in_place_is_recorded_fresh(client: AsyncClient) -> None:
+async def test_a_spot_that_holds_labware_is_left_as_it_is_and_named(client: AsyncClient) -> None:
     first = _loaded(await _load(client, [SAMPLE]))["sample"]
 
-    second = _loaded(await _load(client, [SAMPLE]))["sample"]
+    result = await _load(client, [SAMPLE])
 
-    where = await _where(client)
-    assert first not in where and where[second] == "pad_1"
+    assert result.loaded == [] and result.not_loaded == []
+    assert [(o.position_id, o.labware_id, o.same_template) for o in result.occupied] == [("pad_1", first, True)]
+    assert await _where(client) == {first: "pad_1"}
+
+
+async def test_a_spot_holding_another_kind_of_labware_is_named_as_one_to_remove(client: AsyncClient) -> None:
+    placed = await client.post("/api/labware-instances", json={"template_name": "later", "location": "pad_1"})
+    assert placed.status_code == 200, placed.text
+    other = placed.json()["labware"]["id"]
+
+    result = await _load(client, [SAMPLE])
+
+    assert result.loaded == []
+    assert [(o.labware_id, o.labware_template_name, o.same_template) for o in result.occupied] == [(other, "later", False)]
+    assert await _where(client) == {other: "pad_1"}
+
+
+async def test_loading_never_takes_labware_off_the_record(client: AsyncClient) -> None:
+    await _load(client, [])
+    before = await _where(client)
+
+    again = await _load(client, [])
+    each = await _load(client, [SAMPLE, TIP_RACK])
+
+    assert await _where(client) == before
+    assert again.cleared == [] and each.cleared == []
+    assert again.loaded == [] and each.loaded == []
+    assert [o.position_id for o in again.occupied] == ["pad_1"]
+    assert [k.position_id for k in again.kept] == ["pad_2"]
 
 
 async def test_a_thread_not_put_down_before_the_run_is_refused(client: AsyncClient) -> None:
@@ -236,7 +273,7 @@ async def test_each_write_is_announced_in_the_order_the_load_makes_it(
     await _load(client, [TIP_RACK], clear_all_first=True)
     cleared_first = [e.status for e in labware_seen.events]
 
-    assert reload[0] == "CLEARED" and "SAVED" in reload[1:]
+    assert reload == []
     assert cleared_first[0] == "CLEARED" and cleared_first[-1] in {"SAVED", "MOVED"}
 
 
@@ -350,3 +387,30 @@ async def test_a_tube_is_filled_through_its_one_well(tube_client: AsyncClient) -
     [item] = loaded.loaded
     contents = await tube_client.get(f"/api/labware-instances/{item.labware_id}/contents")
     assert contents.json()["volumes"] == {TROUGH_WELL_ID: 1200.0}
+
+
+def _snapshot(labware_id: str, placement: PlacementState) -> LabwareSnapshot:
+    return LabwareSnapshot(
+        id=labware_id, name=labware_id, template_name="sample", labware_type=PLATE, barcode=None,
+        current_location="pad_1", placement=placement,
+    )
+
+
+def test_labware_a_thread_only_expects_on_a_spot_is_not_standing_on_it() -> None:
+    expected, present = _snapshot("lw-expected", PlacementState.EXPECTED), _snapshot("lw-present", PlacementState.PRESENT)
+
+    assert _labware_at("pad_1", [expected, present]) == present
+    assert _labware_at("pad_1", [expected]) is None
+
+
+async def test_a_start_on_a_device_is_loaded_and_reported_by_the_devices_site(labware_seen: CollectorSink) -> None:
+    async with _serving(labware_seen, "shaker_1") as on_device:
+        first = await _load(on_device, [SAMPLE])
+        again = await _load(on_device, [SAMPLE])
+        where = await _where(on_device)
+
+    [loaded] = first.loaded
+    assert loaded.position_id == "shaker_1/slot"
+    assert first.not_loaded == [] and again.loaded == [] and again.not_loaded == []
+    assert [(o.position_id, o.labware_id) for o in again.occupied] == [("shaker_1/slot", loaded.labware_id)]
+    assert where == {loaded.labware_id: "shaker_1/slot"}

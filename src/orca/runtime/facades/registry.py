@@ -289,6 +289,7 @@ class RegistryFacade(IRegistryFacade):
                 end_position_ids=tuple(t.end_position_ids),
                 labware_type=t.labware_template.labware_type,
                 placed_before_run=self._placed_before_run(workflow_name, t),
+                starts_reuse_existing=t.start_reuse_existing,
                 initial_state=t.labware_template.initial_state,
             )
             for (workflow_name, _name), t in self._system.get_labware_thread_templates().items()
