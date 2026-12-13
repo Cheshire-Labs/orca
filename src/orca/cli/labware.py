@@ -907,7 +907,7 @@ def load_run(
         False, "--yes", "-y", help="Skip the --clear-all-first confirmation prompt (required on non-TTY).",
     ),
 ) -> None:
-    """Record a run's labware as loaded: keep reused labware in place, otherwise take off what is there, record it, set its volume."""
+    """Record a run's labware as loaded on each empty start position. A position that holds labware is left as it is and named."""
     if clear_all_first:
         _confirm_clearing_every_labware("load-run --clear-all-first", yes)
     request = LoadRunLabwareRequest(
@@ -920,10 +920,16 @@ def load_run(
     if result.cleared:
         output.info(f"cleared {len(result.cleared)} labware")
     for loaded in result.loaded:
-        output.info(f"{loaded.thread_template_name}: loaded as {loaded.labware_id}")
+        output.info(f"{loaded.thread_template_name}: loaded on {loaded.position_id} as {loaded.labware_id}")
     for kept in result.kept:
-        output.info(f"{kept.thread_template_name}: already there, kept as {kept.labware_id}")
+        output.info(f"{kept.thread_template_name}: reused labware on {kept.position_id}, kept as {kept.labware_id}")
+    for spot in result.occupied:
+        answer = "Remove it first" if spot.same_template else "It is another kind of labware. Remove it first"
+        output.info(
+            f"{spot.thread_template_name}: {spot.position_id} holds {spot.labware_name} ({spot.labware_id}), "
+            f"so nothing was loaded there. {answer}: orca labware discharge {spot.labware_id}"
+        )
     for failed in result.not_loaded:
         output.info(f"{failed.thread_template_name}: not loaded: {failed.message}")
-    if result.not_loaded:
+    if result.not_loaded or result.occupied:
         raise typer.Exit(code=1)

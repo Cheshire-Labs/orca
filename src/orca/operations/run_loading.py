@@ -14,8 +14,6 @@ from orca.operations.error_mapping import known_operation_error
 from orca.operations.labware_models import (
     ClearAllLabwareRequest,
     ClearAllLabwareResponse,
-    DischargeLabwareRequest,
-    DischargeLabwareResponse,
     LabwareMutationResponse,
     RegisterLabwareRequest,
     RegisterLabwareResponse,
@@ -28,12 +26,14 @@ from orca.operations.run_loading_models import (
     LoadRunLabwareRequest,
     LoadRunLabwareResponse,
     NotLoadedRunItem,
+    OccupiedRunSpot,
     RunLabwareItem,
 )
 from orca.runtime.facades.labware_catalog import ILabwareCatalogFacade
 from orca.resource_models.labware_catalog_protocol import LabwareNotFound
 from orca.runtime.runtime_interface import ISystemRuntime
 from orca.runtime.status_models import LabwareSnapshot, ThreadTemplateSnapshot
+from orca.state.placement import PlacementState
 from orca.operations.run_loading_models import (
     LOAD_RUN_LABWARE_ROUTE,
 )
@@ -47,7 +47,6 @@ _VOLUME_REASON = "loaded before a run"
 class LoadSteps:
     """The labware Operations a load runs, each served on its own route too."""
 
-    discharge: OperationStep[DischargeLabwareRequest, DischargeLabwareResponse]
     register: OperationStep[RegisterLabwareRequest, RegisterLabwareResponse]
     set_well_volumes: OperationStep[SetWellVolumesRequest, LabwareMutationResponse]
     clear_all: OperationStep[ClearAllLabwareRequest, ClearAllLabwareResponse]
@@ -55,16 +54,25 @@ class LoadSteps:
 
 @dataclass(frozen=True)
 class _Workflow:
-    """The threads a workflow has put down before a run, and which of them are entry threads."""
+    """A workflow's threads, and which of them are put down before a run."""
 
     name: str
     thread_names: frozenset[str]
     needed: dict[str, ThreadTemplateSnapshot]
-    entry_names: frozenset[str]
+
+
+@dataclass
+class _Outcome:
+    loaded: list[LoadedRunItem]
+    kept: list[LoadedRunItem]
+    occupied: list[OccupiedRunSpot]
+    not_loaded: list[NotLoadedRunItem]
 
 
 class LoadRunLabwareOperation:
-    """Per thread: keep reused labware already in place, or take off what is there, record it, set its volume."""
+    """Per thread: record a labware on an empty start spot and set its volume. A spot that holds labware is
+    left as it is and reported, because a labware on the record is a physical object: only the operator
+    removes one, by name."""
 
     Request: ClassVar[type[BaseModel]] = LOAD_RUN_LABWARE_ROUTE.request
     Response: ClassVar[type[BaseModel]] = LOAD_RUN_LABWARE_ROUTE.response
@@ -79,26 +87,19 @@ class LoadRunLabwareOperation:
         workflow = self._workflow(req.workflow_name)
         items = req.items or [RunLabwareItem(thread_template_name=name) for name in workflow.needed]
         cleared: list[str] = []
-        labware: list[LabwareSnapshot] = []
         if req.clear_all_first:
             cleared = (await self._steps.clear_all.run(ClearAllLabwareRequest())).cleared
-        else:
-            labware = await self._runtime.labware.list_all()
-        loaded: list[LoadedRunItem] = []
-        kept: list[LoadedRunItem] = []
-        not_loaded: list[NotLoadedRunItem] = []
+        outcome = _Outcome(loaded=[], kept=[], occupied=[], not_loaded=[])
         for item in items:
             name = item.thread_template_name
             try:
-                labware_id, was_kept = await self._load_item(workflow, item, labware)
+                await self._load_thread(_needed_thread(workflow, name), item, outcome)
             except Exception as exc:
-                failure = _as_operation_error(exc, name)
-                not_loaded.append(NotLoadedRunItem(
-                    thread_template_name=name, code=failure.surface_code(), message=failure.message,
-                ))
-                continue
-            (kept if was_kept else loaded).append(LoadedRunItem(thread_template_name=name, labware_id=labware_id))
-        return LoadRunLabwareResponse(cleared=cleared, loaded=loaded, kept=kept, not_loaded=not_loaded)
+                outcome.not_loaded.append(_not_loaded(exc, name))
+        return LoadRunLabwareResponse(
+            cleared=cleared, loaded=outcome.loaded, kept=outcome.kept, occupied=outcome.occupied,
+            not_loaded=outcome.not_loaded,
+        )
 
     def _workflow(self, name: str) -> _Workflow:
         registry = self._runtime.registry
@@ -110,24 +111,29 @@ class LoadRunLabwareOperation:
             name=name,
             thread_names=frozenset(t.name for t in threads),
             needed={t.name: t for t in threads if t.placed_before_run},
-            entry_names=frozenset(snapshot.entry_thread_template_names),
         )
 
-    async def _load_item(self, workflow: _Workflow, item: RunLabwareItem, labware: Sequence[LabwareSnapshot]) -> tuple[str, bool]:
-        """The labware id the thread starts on, and whether it was already there and kept."""
-        thread = _needed_thread(workflow, item.thread_template_name)
-        resident = _resident(thread, workflow, labware)
-        if resident is not None:
-            return resident, True
-        occupant = next((lw.id for lw in labware if lw.current_location == thread.start_position_id), None)
-        return await self._load(thread, item.volume_ul, occupant), False
+    async def _load_thread(self, thread: ThreadTemplateSnapshot, item: RunLabwareItem, outcome: _Outcome) -> None:
+        """Load the thread's start spot if it is empty; otherwise report what stands there and change nothing."""
+        spot = thread.start_position_id
+        occupant = _labware_at(spot, await self._runtime.labware.list_all())
+        if occupant is None:
+            labware_id = await self._load(thread, spot, item.volume_ul)
+            outcome.loaded.append(LoadedRunItem(thread_template_name=thread.name, position_id=spot, labware_id=labware_id))
+            return
+        same_template = occupant.template_name == thread.labware_template_name
+        if thread.starts_reuse_existing and same_template:
+            outcome.kept.append(LoadedRunItem(thread_template_name=thread.name, position_id=spot, labware_id=occupant.id))
+            return
+        outcome.occupied.append(OccupiedRunSpot(
+            thread_template_name=thread.name, position_id=spot, labware_id=occupant.id, labware_name=occupant.name,
+            labware_template_name=occupant.template_name, same_template=same_template,
+        ))
 
-    async def _load(self, thread: ThreadTemplateSnapshot, volume_ul: float | None, occupant_id: str | None) -> str:
+    async def _load(self, thread: ThreadTemplateSnapshot, spot: str, volume_ul: float | None) -> str:
         volumes = await self._volumes(thread, volume_ul)
-        if occupant_id is not None:
-            await self._steps.discharge.run(DischargeLabwareRequest(labware_id=occupant_id))
         registered = await self._steps.register.run(RegisterLabwareRequest(
-            template_name=thread.labware_template_name, location=thread.start_position_id,
+            template_name=thread.labware_template_name, location=spot,
         ))
         if volumes:
             await self._steps.set_well_volumes.run(SetWellVolumesRequest(
@@ -173,18 +179,16 @@ def _needed_thread(workflow: _Workflow, name: str) -> ThreadTemplateSnapshot:
     raise OperationError.of(ErrorCode.THREAD_TEMPLATE_NOT_FOUND, f"workflow {workflow.name!r} has no thread {name!r}", thread_name=name)
 
 
-def _resident(thread: ThreadTemplateSnapshot, workflow: _Workflow, labware: Sequence[LabwareSnapshot]) -> str | None:
-    """Reused labware of the thread's own template on its start position, kept so it keeps its tips and volumes.
-
-    An entry plate is never kept: a run refuses one an earlier run used, and the record does not say which were used.
-    """
-    if thread.name in workflow.entry_names:
-        return None
+def _labware_at(spot: str, labware: Sequence[LabwareSnapshot]) -> LabwareSnapshot | None:
+    """The labware standing on the spot. One a thread only expects there is not on it yet."""
     return next(
-        (lw.id for lw in labware
-         if lw.current_location == thread.start_position_id and lw.template_name == thread.labware_template_name),
-        None,
+        (lw for lw in labware if lw.current_location == spot and lw.placement is not PlacementState.EXPECTED), None,
     )
+
+
+def _not_loaded(exc: Exception, thread_name: str) -> NotLoadedRunItem:
+    failure = _as_operation_error(exc, thread_name)
+    return NotLoadedRunItem(thread_template_name=thread_name, code=failure.surface_code(), message=failure.message)
 
 
 def _as_operation_error(exc: Exception, thread_name: str) -> OperationError:

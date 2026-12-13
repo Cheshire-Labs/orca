@@ -655,6 +655,8 @@ class ThreadTemplateSnapshot:
     labware_type: str
     placed_before_run: bool
     """True when an operator puts this labware on its start position before the run starts."""
+    starts_reuse_existing: bool
+    """True when the thread starts REUSE_EXISTING: it takes labware of its template already on its start."""
     initial_state: LabwareInitialState | None
 
 

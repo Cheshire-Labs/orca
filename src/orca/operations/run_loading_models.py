@@ -12,7 +12,7 @@ class RunLabwareItem(BaseModel):
     thread_template_name: str
     volume_ul: float | None = Field(
         default=None, ge=0,
-        description="uL in every well of a plate, or in a trough's pool. None leaves the workflow's own figure.",
+        description="uL in every well of a plate, in a trough's pool, or in a tube. None leaves the workflow's own figure.",
     )
 
 
@@ -28,14 +28,30 @@ class LoadRunLabwareRequest(BaseModel):
     clear_all_first: bool = Field(
         default=False,
         description="Clear every labware record first, reused labware included. "
-                    "Otherwise whatever is on an item's start position is taken off the record.",
+                    "Otherwise nothing is taken off the record, and a start position that holds labware is not loaded.",
     )
 
 
 class LoadedRunItem(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
     thread_template_name: str
+    position_id: str
     labware_id: str
+
+
+class OccupiedRunSpot(BaseModel):
+    """A start position that already holds labware. The load changed nothing there."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+    thread_template_name: str
+    position_id: str
+    labware_id: str
+    labware_name: str
+    labware_template_name: str
+    same_template: bool = Field(
+        description="True when the labware there is of the thread's own labware template; a run can use it "
+                    "only if no run has used it. False means it must be removed before this thread's labware is loaded.",
+    )
 
 
 class NotLoadedRunItem(BaseModel):
@@ -46,13 +62,20 @@ class NotLoadedRunItem(BaseModel):
 
 
 class LoadRunLabwareResponse(BaseModel):
-    """Each thread is loaded, kept or not loaded; one failing does not stop the rest."""
+    """Each start position is loaded, kept, occupied or not loaded; one failing does not stop the rest.
+
+    The load never takes labware off the record. Only `clear_all_first` does, and `cleared` lists what it took.
+    """
 
     model_config = ConfigDict(frozen=True, extra="forbid")
     cleared: list[str]
     loaded: list[LoadedRunItem]
     kept: list[LoadedRunItem] = Field(
-        description="Reused labware of the thread's template already on its start position, left as it is.",
+        description="Labware of a thread that starts REUSE_EXISTING, already on its start position, left as it is.",
+    )
+    occupied: list[OccupiedRunSpot] = Field(
+        description="Start positions that already hold labware and were left as they are. To put new labware "
+                    "there, remove the labware named (POST /labware-instances/{labware_id}/discharge), then load again.",
     )
     not_loaded: list[NotLoadedRunItem]
 

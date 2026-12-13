@@ -29,7 +29,6 @@ from orca.operations.interventions import NextInterventionOperation
 from orca.operations.labware import (
     LABWARE_OPERATIONS,
     ClearAllLabwareOperation,
-    DischargeLabwareOperation,
     RegisterLabwareOperation,
     SetWellVolumesOperation,
 )
@@ -283,7 +282,6 @@ def _load_run_labware_op(context: IApiContext) -> LoadRunLabwareOperation:
         runtime=runtime,
         catalog=context.deployment_registries().labware_catalog,
         steps=LoadSteps(
-            discharge=DischargeLabwareOperation(runtime),
             register=RegisterLabwareOperation(runtime),
             set_well_volumes=SetWellVolumesOperation(runtime),
             clear_all=ClearAllLabwareOperation(runtime),
