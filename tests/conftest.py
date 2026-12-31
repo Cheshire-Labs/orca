@@ -1,18 +1,23 @@
+import json
+import faulthandler
 import logging
 import os
 from collections.abc import AsyncGenerator, Generator
 from datetime import datetime
 from pathlib import Path
+from pdb import Pdb
 
 import pytest
 import pytest_asyncio
+import pytest_timeout
 
-from orca.gateway.controller.command_pipeline import DeviceCommandPipeline
+from orca.device_commands.pipeline import DeviceCommandPipeline
 from orca.daemon.lifecycle import DaemonInfo
 from orca.resource_models.position_occupancy import PositionOccupancy
 from orca.resource_models.transporter import Transporter
 from orca.modes.run_modes import WorkflowRunMode, current_run_mode
 from orca.runtime.store_factory import default_package_root
+from tests.grip_depths import TEST_GRIP_DEPTHS
 from orca.system.registries import LabwareRegistry
 from orca.resource_models.resource_registry import ResourceRegistry
 from orca.system.system_map import SystemMap
@@ -123,6 +128,40 @@ def _configure_orca_logging() -> Generator[None, None, None]:
     handler.close()
 
 
+_STDERR_FOR_STACKS = pytest.StashKey[int]()
+
+
+def pytest_configure(config: pytest.Config) -> None:
+    # Output capture points fd 2 at a temp file while a test runs; the copy is the real stderr.
+    config.stash[_STDERR_FOR_STACKS] = os.dup(2)
+
+
+def pytest_unconfigure(config: pytest.Config) -> None:
+    os.close(config.stash[_STDERR_FOR_STACKS])
+
+
+# pytest-timeout fails a test at its limit, but its timer runs Python: a test that swallows the failure or holds the GIL
+# outlives it. faulthandler's watchdog is a C thread; this much later it prints every thread's stack and ends the process.
+BACKSTOP_AFTER_LIMIT_S = 30
+
+
+@pytest.hookimpl(tryfirst=True)
+def pytest_timeout_set_timer(item: pytest.Item, settings: pytest_timeout.Settings) -> None:
+    if settings.disable_debugger_detection or not pytest_timeout.is_debugging():
+        faulthandler.dump_traceback_later(
+            settings.timeout + BACKSTOP_AFTER_LIMIT_S, exit=True, file=item.config.stash[_STDERR_FOR_STACKS],
+        )
+
+
+@pytest.hookimpl(tryfirst=True)
+def pytest_timeout_cancel_timer(item: pytest.Item) -> None:
+    faulthandler.cancel_dump_traceback_later()
+
+
+def pytest_enter_pdb(config: pytest.Config, pdb: Pdb) -> None:
+    faulthandler.cancel_dump_traceback_later()
+
+
 # -- Daemon-backed fixtures (for CLI tests that need a real running daemon) --
 
 _TEST_BODY_LIMIT_S = 120.0
@@ -217,7 +256,10 @@ def _setup_files_in_a_temp_package(
     tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A daemon keeps setup files in its package folder; never let a test's be the repo."""
-    monkeypatch.setenv("ORCA_PACKAGE_DIR", str(tmp_path_factory.mktemp("package")))
+    package = tmp_path_factory.mktemp("package")
+    # The labware tests move is gripped at the depths these profiles state, not the half-height default.
+    (package / "grip_profiles.json").write_text(json.dumps(TEST_GRIP_DEPTHS, indent=2, sort_keys=True), encoding="utf-8")
+    monkeypatch.setenv("ORCA_PACKAGE_DIR", str(package))
 
 
 @pytest_asyncio.fixture(autouse=True)

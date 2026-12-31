@@ -27,13 +27,13 @@ from cheshire_drivers.gateway_protocol import (
 )
 from pydantic import JsonValue
 
-from orca.gateway.controller.command_kind import CommandKind
+from orca.device_commands.command_kind import CommandKind
 from orca.devices.shaker import Shaker
 from orca.events.event_bus import EventBus
 from orca.gateway.controller.controller import DeviceController
 from orca.gateway.remote_device_factory import RemoteDeviceFactory
 from orca.gateway.device_gateway import DeviceGateway
-from orca.gateway.websocket.connection_events import IConnectionEvents
+from orca.device_commands.gateway_interfaces import IConnectionEvents
 from tests.gateway_parts import gateway_parts
 from orca.resource_models.transporter import Transporter
 from orca.driver_management.device_factory_context import use_device_factory
@@ -279,11 +279,11 @@ class TestTheWholeRemoteDriverFamilyForgets:
         runtime, _transporter, controller = await _runtime_over_an_agent(parts.gateway)
         try:
             with seeded(WorkflowRunMode.LIVE):
-                await runtime.system.ensure_runtime_initialized()
+                await runtime.system.device_bring_up.ensure_runtime_initialized()
                 assert controller.count(SHAKER, "initialize") == 1
 
                 await _reconnect(SHAKER, "shaker", runtime, parts.events)
-                await runtime.system.ensure_runtime_initialized()
+                await runtime.system.device_bring_up.ensure_runtime_initialized()
 
             assert controller.count(SHAKER, "initialize") == 2, (
                 "a device whose device bridge restarted must come up again on the next "
@@ -301,10 +301,10 @@ class TestTheWholeRemoteDriverFamilyForgets:
         runtime, _transporter, controller = await _runtime_over_an_agent(parts.gateway)
         try:
             with seeded(WorkflowRunMode.LIVE):
-                await runtime.system.ensure_runtime_initialized()
+                await runtime.system.device_bring_up.ensure_runtime_initialized()
 
                 await _reconnect(SHAKER, "shaker", runtime, parts.events)
-                await runtime.system.ensure_runtime_initialized()
+                await runtime.system.device_bring_up.ensure_runtime_initialized()
 
             assert controller.count(ARM, "initialize") == 1, (
                 "the arm's device bridge never went away, so its bring-up stands; "

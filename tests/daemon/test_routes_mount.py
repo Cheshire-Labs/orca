@@ -13,7 +13,8 @@ from pathlib import Path
 import pytest
 from httpx import AsyncClient
 
-from orca.runtime import runtime_holder
+from orca.runtime.runtime_state import LastStop
+from orca.daemon import app as app_module
 from orca.daemon.app import create_app
 from orca.daemon.daemon_state import DaemonState
 from orca.operations.wire_models import HealthResponse, MountPackageResponse, UnloadResponse
@@ -26,7 +27,7 @@ from tests.daemon.fixture_package import BROKEN, SLOW_WORKFLOW, SIMPLE_WORKFLOW,
 # The system build must reach every position these runs touch.
 pytestmark = pytest.mark.positions_bound_by_the_build
 
-_UNKNOWN_TEACHPOINT = f"{BROKEN}:build_topology_with_an_unknown_teachpoint"
+_PAD_NAMED_LIKE_A_GRIPPER = f"{BROKEN}:build_topology_with_a_pad_named_like_the_arms_gripper"
 _FAILS_AT_START = f"{BROKEN}:build_topology_with_an_arm_that_fails_at_start"
 _MOUNT: dict[str, bool] = {}
 
@@ -131,7 +132,7 @@ async def test_the_topology_source_is_read_before_any_mount(empty_client: AsyncC
 
 
 async def test_the_topology_source_is_read_after_a_failed_mount(empty_client: AsyncClient) -> None:
-    root = write_package(topology=_UNKNOWN_TEACHPOINT, workflows={})
+    root = write_package(topology=_PAD_NAMED_LIKE_A_GRIPPER, workflows={})
     assert (await empty_client.post("/api/runtime/mount-package", json=_MOUNT)).status_code == 400
 
     resp = await empty_client.get("/api/topology", params={"source": True})
@@ -204,8 +205,8 @@ async def test_a_workflow_of_the_wrong_shape_fails_the_mount(empty_client: Async
 async def test_a_topology_that_fails_to_build_returns_400_with_the_reason(
     empty_client: AsyncClient,
 ) -> None:
-    """The builder names the bad teachpoint, and that has to reach the operator."""
-    write_package(topology=_UNKNOWN_TEACHPOINT, workflows={})
+    """The build names what it refused, and that has to reach the operator."""
+    write_package(topology=_PAD_NAMED_LIKE_A_GRIPPER, workflows={})
 
     resp = await empty_client.post("/api/runtime/mount-package", json=_MOUNT)
 
@@ -213,7 +214,7 @@ async def test_a_topology_that_fails_to_build_returns_400_with_the_reason(
     err = resp.json()["detail"]
     assert err["code"] == "package_load_failed"
     assert "failed to build" in err["message"]
-    assert "'nowhere'" in err["message"]
+    assert "'robot1/gripper'" in err["message"]
 
 
 async def test_a_topology_that_fails_to_start_returns_400_and_is_shut_down(
@@ -243,7 +244,7 @@ async def test_a_failed_mount_leaves_the_daemon_ready_for_the_fixed_files(
     empty_client: AsyncClient,
 ) -> None:
     root = default_package_root()
-    for broken in (_UNKNOWN_TEACHPOINT, _FAILS_AT_START):
+    for broken in (_PAD_NAMED_LIKE_A_GRIPPER, _FAILS_AT_START):
         write_package(root, topology=broken, workflows={})
         resp = await empty_client.post("/api/runtime/mount-package", json=_MOUNT)
         assert resp.status_code == 400, broken
@@ -284,7 +285,7 @@ async def test_mount_can_be_repeated_after_unload(empty_client: AsyncClient) -> 
 
 
 async def test_a_mount_still_in_progress_refuses_a_second_mount_and_an_unload(
-    empty_client: AsyncClient, monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A CLI whose mount timed out is told to check status before retrying.
 
@@ -293,69 +294,71 @@ async def test_a_mount_still_in_progress_refuses_a_second_mount_and_an_unload(
     """
     started = asyncio.Event()
     release = asyncio.Event()
-    real_build = runtime_holder.build_system_from_package
+    real_build = app_module.build_system_from_package
 
     async def slow_build(*args, **kwargs):
         started.set()
         await release.wait()
         return await real_build(*args, **kwargs)
 
-    monkeypatch.setattr(runtime_holder, "build_system_from_package", slow_build)
-    write_package()
-    first = asyncio.create_task(empty_client.post("/api/runtime/mount-package", json=_MOUNT))
-    await asyncio.wait_for(started.wait(), timeout=10.0)
+    monkeypatch.setattr(app_module, "build_system_from_package", slow_build)
+    async with started_daemon(create_app()) as empty_client:
+        write_package()
+        first = asyncio.create_task(empty_client.post("/api/runtime/mount-package", json=_MOUNT))
+        await asyncio.wait_for(started.wait(), timeout=10.0)
 
-    health = await _health(empty_client)
-    assert health.mounting is True
-    assert health.system_loaded is False
-    for path, body in (("/api/runtime/mount-package", _MOUNT), ("/api/runtime/unload", None)):
-        refused = await empty_client.post(path, json=body)
-        assert refused.status_code == 409, path
-        assert "still in progress" in refused.json()["detail"]["message"]
+        health = await _health(empty_client)
+        assert health.mounting is True
+        assert health.system_loaded is False
+        for path, body in (("/api/runtime/mount-package", _MOUNT), ("/api/runtime/unload", None)):
+            refused = await empty_client.post(path, json=body)
+            assert refused.status_code == 409, path
+            assert "still in progress" in refused.json()["detail"]["message"]
 
-    release.set()
-    assert (await first).status_code == 200
-    health = await _health(empty_client)
-    assert health.mounting is False
-    assert health.system_loaded is True
-    await empty_client.post("/api/runtime/unload")
+        release.set()
+        assert (await first).status_code == 200
+        health = await _health(empty_client)
+        assert health.mounting is False
+        assert health.system_loaded is True
+        await empty_client.post("/api/runtime/unload")
 
 
 async def test_a_package_build_that_never_returns_fails_the_mount_under_the_start_limit(
-    empty_client: AsyncClient, monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     async def stalled_build(*_args, **_kwargs):
         await asyncio.sleep(30)
 
-    real_start = runtime_holder.start_runtime
+    real_start = app_module.start_runtime
 
     async def start_with_a_short_limit(build_step, **kwargs):
         kwargs["settings"] = dataclasses.replace(kwargs["settings"], start_timeout=0.05)
         return await real_start(build_step, **kwargs)
 
-    monkeypatch.setattr(runtime_holder, "build_system_from_package", stalled_build)
-    monkeypatch.setattr(runtime_holder, "start_runtime", start_with_a_short_limit)
-    write_package()
+    monkeypatch.setattr(app_module, "build_system_from_package", stalled_build)
+    monkeypatch.setattr(app_module, "start_runtime", start_with_a_short_limit)
+    async with started_daemon(create_app()) as empty_client:
+        write_package()
 
-    resp = await asyncio.wait_for(empty_client.post("/api/runtime/mount-package", json=_MOUNT), timeout=5.0)
+        resp = await asyncio.wait_for(empty_client.post("/api/runtime/mount-package", json=_MOUNT), timeout=5.0)
 
-    assert resp.status_code == 400
-    assert "did not build and start within" in resp.json()["detail"]["message"]
-    health = await _health(empty_client)
-    assert (health.mounting, health.system_loaded) == (False, False)
+        assert resp.status_code == 400
+        assert "did not build and start within" in resp.json()["detail"]["message"]
+        health = await _health(empty_client)
+        assert (health.mounting, health.system_loaded) == (False, False)
 
 
 async def test_the_status_read_says_why_the_last_mount_failed_until_a_mount_succeeds(
     empty_client: AsyncClient,
 ) -> None:
-    write_package(topology=_UNKNOWN_TEACHPOINT, workflows={})
+    write_package(topology=_PAD_NAMED_LIKE_A_GRIPPER, workflows={})
     assert (await empty_client.post("/api/runtime/mount-package", json=_MOUNT)).status_code == 400
 
     failed = (await empty_client.get("/api/runtime/status")).json()
 
     assert failed["built"] is False
     assert failed["last_build_error"]["type"] == "ValueError"
-    assert "'nowhere'" in failed["last_build_error"]["message"]
+    assert "'robot1/gripper'" in failed["last_build_error"]["message"]
 
     write_package()
     assert (await empty_client.post("/api/runtime/mount-package", json=_MOUNT)).status_code == 200
@@ -397,9 +400,9 @@ async def test_the_event_stream_is_registered_before_the_runtime_starts(
         calls.append(type(sink).__name__)
         register_sink(self, sink)
 
-    async def recording_start(self: SystemRuntime, *, after_reload: bool = False) -> None:
+    async def recording_start(self: SystemRuntime, *, last_stop: LastStop = LastStop.RESTART) -> None:
         calls.append("start")
-        await start(self, after_reload=after_reload)
+        await start(self, last_stop=last_stop)
 
     monkeypatch.setattr(SystemRuntime, "register_sink", recording_register_sink)
     monkeypatch.setattr(SystemRuntime, "start", recording_start)

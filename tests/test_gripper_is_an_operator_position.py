@@ -11,6 +11,7 @@ The jaws stay off the routing graph. Routing answers "which arm carries this
 from A to B", which a node every move passes through cannot help with.
 """
 import pytest
+from cheshire_drivers.plate_side import PlateSide
 
 from orca.resource_models.device_error import SlotOccupiedError
 from orca.resource_models.labware import LabwareInstance
@@ -20,6 +21,8 @@ from orca.resource_models.transporter_base import TransporterBase
 from orca.runtime.facades.registry import RegistryFacade
 from orca.resource_models.resource_registry import ResourceRegistry
 from orca.system.system_map import SystemMap
+from orca.resource_models.arm_paths import ReachPath
+from tests.arm_reach import pick_by_its_own_path, place_by_its_own_path
 
 
 class _FakeMover(TransporterBase):
@@ -29,7 +32,7 @@ class _FakeMover(TransporterBase):
     def is_initialized(self) -> bool:
         return True
 
-    async def _do_pick(self, location: Location) -> None:
+    async def _do_pick(self, location: Location, through: PlateSide | None, path: ReachPath) -> None:
         # Stand in for the placement chokepoint, which is what records the
         # plate in the jaws; the mover only reads that record.
         labware = location.labware
@@ -37,7 +40,7 @@ class _FakeMover(TransporterBase):
         await location.dispose_labware(labware)
         await self.gripper_location.place_labware(labware)
 
-    async def _do_place(self, location: Location) -> None:
+    async def _do_place(self, location: Location, through: PlateSide | None, path: ReachPath) -> None:
         held = self.labware
         assert held is not None
         await self.gripper_location.dispose_labware(held)
@@ -71,7 +74,7 @@ class TestTheJawsAreOneRecord:
         _, mover = await _map_with_mover()
         source, rack = _occupied("pad_1", "tiprack_1")
 
-        await mover.pick(source)
+        await pick_by_its_own_path(mover, source)
 
         assert mover.labware is rack
         assert mover.gripper_location.labware is rack
@@ -80,9 +83,9 @@ class TestTheJawsAreOneRecord:
         _, mover = await _map_with_mover()
         source, rack = _occupied("pad_1", "tiprack_1")
         target = Location("pad_2", resource=PlatePad("pad_2"))
-        await mover.pick(source)
+        await pick_by_its_own_path(mover, source)
 
-        await mover.place(target)
+        await place_by_its_own_path(mover, target)
 
         assert mover.labware is None
         assert mover.gripper_location.labware is None
@@ -92,11 +95,11 @@ class TestTheJawsAreOneRecord:
         so the gripper refuses it the way any single-occupant slot does."""
         _, mover = await _map_with_mover()
         source, _ = _occupied("pad_1", "tiprack_1")
-        await mover.pick(source)
+        await pick_by_its_own_path(mover, source)
         other, _ = _occupied("pad_2", "tiprack_2")
 
         with pytest.raises(SlotOccupiedError):
-            await mover.pick(other)
+            await pick_by_its_own_path(mover, other)
 
 
 class TestAnOperatorCanNameTheJaws:
@@ -141,11 +144,11 @@ class TestTheOperatorCanSeeTheJaws:
     async def test_the_snapshot_names_what_the_gripper_holds(self) -> None:
         """`current_labware_id` read an attribute that no longer existed, so it
         answered None with a plate physically in the jaws."""
-        _, mover = await _map_with_mover()
+        system_map, mover = await _map_with_mover()
         source, rack = _occupied("pad_1", "tiprack_1")
-        await mover.pick(source)
+        await pick_by_its_own_path(mover, source)
 
-        snapshot = RegistryFacade._transporter_snapshot(mover)
+        snapshot = RegistryFacade._transporter_snapshot(mover, system_map.positions_served_by(mover))
 
         assert snapshot.current_labware_id == rack.id
 
@@ -157,11 +160,11 @@ class TestEveryGripperIsListed:
         all. `list_movers` is the one that answers for every gripper."""
         from orca.runtime.facades.registry import RegistryFacade
 
-        _, mover = await _map_with_mover()
+        system_map, mover = await _map_with_mover()
         source, rack = _occupied("pad_1", "tiprack_1")
-        await mover.pick(source)
+        await pick_by_its_own_path(mover, source)
 
-        snapshot = RegistryFacade._mover_snapshot(mover)
+        snapshot = RegistryFacade._mover_snapshot(mover, system_map.positions_served_by(mover))
 
         assert snapshot.name == "pf400_1"
         assert snapshot.gripper_position_id == "pf400_1/gripper"

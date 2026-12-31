@@ -15,6 +15,8 @@ restart, which a template injected into the live system alone would not.
 
 from typing import Callable
 
+from orca.operator_error import ErrorCode, InvalidRequestError
+
 from orca.resource_models.labware import (
     LabwareTemplate,
     PlateTemplate,
@@ -31,15 +33,17 @@ characters because the template name becomes the PLR object's name and the
 driver-world deck key."""
 
 
-class UnplaceableLabwareCategory(ValueError):
+class UnplaceableLabwareCategory(InvalidRequestError, ValueError):
     """The catalog knows this labware type, but nothing can hold an instance of it.
 
     A carrier is deck furniture the layout declares, not something an operator
     registers, so there is no template class for it and no instance to mint.
     """
 
+    code = ErrorCode.VALIDATION_ERROR
 
-class LabwareHasNoModel(ValueError):
+
+class LabwareHasNoModel(InvalidRequestError, ValueError):
     """The catalog knows this labware type, but nothing can build one.
 
     A catalog row carries geometry; making an instance needs a PLR factory that
@@ -47,6 +51,8 @@ class LabwareHasNoModel(ValueError):
     none. Raised before anything is registered or placed, so the operator gets
     a named refusal rather than a 500 with the reason thrown away.
     """
+
+    code = ErrorCode.VALIDATION_ERROR
 
 
 # A hand-placed tip rack is a fresh full one, the same assumption the contents

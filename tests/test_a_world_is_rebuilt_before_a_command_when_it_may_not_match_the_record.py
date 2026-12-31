@@ -11,8 +11,8 @@ from cheshire_drivers.liquid_handler_models import GetDeckStateRequest
 
 from orca.devices.deck_gripper_transporter import DeckGripperTransporter
 from orca.devices.devices import LiquidHandler
-from orca.gateway.controller.command_pipeline import DeviceCommandPipeline
-from orca.gateway.controller.exceptions import CommandNotSavedError
+from orca.device_commands.pipeline import DeviceCommandPipeline
+from orca.device_commands.exceptions import CommandNotSavedError
 from orca.modes.run_modes import WorkflowRunMode, mode_scope
 from orca.resource_models.resource_registry import ResourceRegistry
 from orca.resource_models.transporter import Transporter

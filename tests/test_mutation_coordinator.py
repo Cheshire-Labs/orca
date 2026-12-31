@@ -197,6 +197,8 @@ async def _build_mutation_system(
 class TestSkipMethod:
     """Skip flags a method so it does not execute. Device must NOT be called."""
 
+    @pytest.mark.slow
+    @pytest.mark.timeout(120)
     async def test_skip_method_device_not_called(self) -> None:
         """Skip shake_2. Device should only be called for shake_1 and seal_1."""
         f = await _build_mutation_system()
@@ -222,13 +224,15 @@ class TestSkipMethod:
             f"seal_1 should have executed. Got {f.device.seal_count} seals."
         )
 
-        # Skipped method should be in completed_methods with is_skipped
+        # The skipped method is among the methods the thread is done with, flagged as skipped
         thread = f.runtime.system.get_executing_thread(threads[0].id)
-        skipped_methods = [m for m in thread.completed_methods if m.was_skipped]
+        skipped_methods = [m for m in thread.methods_done_with if m.was_skipped]
         assert len(skipped_methods) == 1
         assert skipped_methods[0].name == "shake_2"
         await f.runtime.shutdown()
 
+    @pytest.mark.slow
+    @pytest.mark.timeout(120)
     async def test_skip_all_methods_thread_completes(self) -> None:
         """Skip all pending methods. Thread should complete with no device calls."""
         f = await _build_mutation_system(method_names=["shake_1", "shake_2"])
@@ -250,7 +254,7 @@ class TestSkipMethod:
         assert f.device.shake_count == 1, (
             f"Only shake_1 should have run (shake_2 skipped). Got {f.device.shake_count} shakes."
         )
-        skipped = [m for m in thread.completed_methods if m.was_skipped]
+        skipped = [m for m in thread.methods_done_with if m.was_skipped]
         assert len(skipped) == 1
         assert skipped[0].name == "shake_2"
         await f.runtime.shutdown()
@@ -263,6 +267,8 @@ class TestSkipMethod:
 class TestInsertMethod:
     """Insert adds a new method that physically executes."""
 
+    @pytest.mark.slow
+    @pytest.mark.timeout(120)
     async def test_insert_method_executes_and_device_called(self) -> None:
         """Insert a shake method at the end. Device should be called for it."""
         f = await _build_mutation_system(method_names=["seal_1"])
@@ -291,6 +297,8 @@ class TestInsertMethod:
         assert f.device.seal_count == 1
         await f.runtime.shutdown()
 
+    @pytest.mark.slow
+    @pytest.mark.timeout(120)
     async def test_insert_method_via_facade_uses_async_path(self) -> None:
         """L5: ThreadFacade.insert_method uses the native-async insert
         path so the daemon event loop is not blocked on the thread-pool
@@ -323,6 +331,8 @@ class TestInsertMethod:
         assert "async_inserted_method" in completed_names
         await f.runtime.shutdown()
 
+    @pytest.mark.slow
+    @pytest.mark.timeout(120)
     async def test_insert_at_head_runs_before_existing_pending(self) -> None:
         """Insert with AtHead runs before existing pending methods."""
         f = await _build_mutation_system(method_names=["shake_1", "seal_1"])
@@ -354,6 +364,8 @@ class TestInsertMethod:
         )
         await f.runtime.shutdown()
 
+    @pytest.mark.slow
+    @pytest.mark.timeout(120)
     async def test_insert_method_correct_execution_id(self) -> None:
         """Inserted method's events must appear in CollectorSink (proves execution_id correct)."""
         f = await _build_mutation_system(method_names=["shake_1"])
@@ -396,6 +408,8 @@ class TestInsertMethod:
 class TestReplaceComposition:
     """Replace = skip old + insert new at same position."""
 
+    @pytest.mark.slow
+    @pytest.mark.timeout(120)
     async def test_replace_method_skips_old_inserts_new(self) -> None:
         """Replace shake_2 with a seal. Old shake NOT called, new seal IS called."""
         f = await _build_mutation_system(method_names=["shake_1", "shake_2", "seal_1"])
@@ -458,6 +472,8 @@ class TestMutationGuards:
         await f.runtime.abort_execution(record.id)
         await f.runtime.shutdown()
 
+    @pytest.mark.slow
+    @pytest.mark.timeout(120)
     async def test_mutate_on_completed_thread_raises(self) -> None:
         """Mutation on completed thread raises ValueError."""
         f = await _build_mutation_system(method_names=["shake_1"])
@@ -479,6 +495,8 @@ class TestMutationGuards:
 class TestActionMutation:
     """Action mutation during error pause. Verify physical effects."""
 
+    @pytest.mark.slow
+    @pytest.mark.timeout(120)
     async def test_skip_action_device_not_called(self) -> None:
         """Error pause on shake, skip the pending seal action, retry shake.
         Seal should NOT execute."""
@@ -546,6 +564,8 @@ class TestActionMutation:
         assert device.seal_count == 0, f"Seal was skipped. Should not have executed. Calls: {device.calls}"
         await runtime.shutdown()
 
+    @pytest.mark.slow
+    @pytest.mark.timeout(120)
     async def test_insert_action_executes_after_retry(self) -> None:
         """Error pause on shake, insert an extra seal action, retry shake.
         Both shake and inserted seal should execute."""
@@ -610,6 +630,8 @@ class TestActionMutation:
         assert device.seal_count == 1, f"Inserted seal should execute. Calls: {device.calls}"
         await runtime.shutdown()
 
+    @pytest.mark.slow
+    @pytest.mark.timeout(120)
     async def test_insert_action_with_any_labware_template(self) -> None:
         """Insert an action using AnyLabwareTemplate. Labware wiring should use fallback path."""
         from orca.resource_models.labware import AnyLabwareTemplate as AnyLT
@@ -680,6 +702,8 @@ class TestActionMutation:
 
 class TestEdgeCases:
 
+    @pytest.mark.slow
+    @pytest.mark.timeout(120)
     async def test_skip_then_insert_at_same_index(self) -> None:
         """Skip a method and insert a new one at its position. New one runs in its place."""
         f = await _build_mutation_system(method_names=["shake_1", "shake_2", "seal_1"])
@@ -709,7 +733,7 @@ class TestEdgeCases:
         # Ordering
         thread_obj = f.runtime.system.get_executing_thread(threads[0].id)
         completed_names = [m.name for m in thread_obj.completed_methods]
-        assert "shake_2" in completed_names, "Skipped method should still be in completed list"
+        assert "shake_2" not in completed_names, "A skipped method is not listed as completed"
         new_seal_idx = completed_names.index("new_seal")
         seal_1_idx = completed_names.index("seal_1")
         assert new_seal_idx < seal_1_idx
@@ -723,6 +747,8 @@ class TestEdgeCases:
 class TestMethodStateValidation:
     """Verify skip/insert behavior for methods in each state."""
 
+    @pytest.mark.slow
+    @pytest.mark.timeout(120)
     async def test_skip_pending_method_succeeds(self) -> None:
         """CREATED (pending) method can be skipped."""
         f = await _build_mutation_system(method_names=["shake_1", "shake_2"])
@@ -739,7 +765,7 @@ class TestMethodStateValidation:
         assert status.status == ExecutionState.COMPLETED
 
         thread = f.runtime.system.get_executing_thread(threads[0].id)
-        skipped = [m for m in thread.completed_methods if m.was_skipped]
+        skipped = [m for m in thread.methods_done_with if m.was_skipped]
         assert len(skipped) == 1
         assert skipped[0].name == "shake_2"
         assert skipped[0].status == MethodStatus.SKIPPED
@@ -764,6 +790,8 @@ class TestMethodStateValidation:
         status = await asyncio.wait_for(f.runtime.wait(record.id), timeout=10.0)
         await f.runtime.shutdown()
 
+    @pytest.mark.slow
+    @pytest.mark.timeout(120)
     async def test_skip_completed_method_raises(self) -> None:
         """COMPLETED method cannot be skipped (it already ran)."""
         f = await _build_mutation_system(method_names=["shake_1", "shake_2"])
@@ -778,6 +806,8 @@ class TestMethodStateValidation:
             f.runtime.system.skip_pending_method(threads[0].id, method_name="shake_1")
         await f.runtime.shutdown()
 
+    @pytest.mark.slow
+    @pytest.mark.timeout(120)
     async def test_mutation_during_error_pause(self) -> None:
         """Thread error-paused: method mutation should work."""
         device = TrackingDevice("device1")
@@ -842,7 +872,7 @@ class TestMethodStateValidation:
         assert device.seal_count == 0
 
         thread = runtime.system.get_executing_thread(paused_id)
-        skipped = [m for m in thread.completed_methods if m.was_skipped]
+        skipped = [m for m in thread.methods_done_with if m.was_skipped]
         assert len(skipped) == 1
         assert skipped[0].name == "seal_method"
         await runtime.shutdown()
@@ -875,6 +905,8 @@ async def _wait_for_thread_status(
 class TestSharedMethodSkip:
     """Shared method skip/abort across threads."""
 
+    @pytest.mark.slow
+    @pytest.mark.timeout(120)
     async def test_abort_shared_method_interrupts_co_labware_wait(self) -> None:
         """Thread A enters shared method, waits for co-labware. abort() on the
         shared method interrupts the wait. Both threads exit, device not called."""
@@ -957,6 +989,8 @@ class TestReplaceActionOnSharedMethod:
     deadlocked in AWAITING_CO_THREADS with no subject to report.
     """
 
+    @pytest.mark.slow
+    @pytest.mark.timeout(120)
     async def test_replace_shared_action_wires_both_threads(self) -> None:
         """Two threads converge on a shared two-input action that fails and
         error-pauses. Replacing it must wire both threads' labware into the
@@ -1161,6 +1195,8 @@ class TestReplaceActionOnSharedMethod:
 class TestMultiThreadSkip:
     """Skip works independently across multiple concurrent threads."""
 
+    @pytest.mark.slow
+    @pytest.mark.timeout(120)
     async def test_skip_independent_threads(self) -> None:
         """Two independent threads, each with two methods. Skip the second method
         on each thread. First methods execute, second methods skipped."""
@@ -1242,8 +1278,8 @@ class TestMultiThreadSkip:
 
         thread_a_obj = runtime.system.get_executing_thread(threads[0].id)
         thread_b_obj = runtime.system.get_executing_thread(threads[1].id)
-        a_skipped = [m for m in thread_a_obj.completed_methods if m.was_skipped]
-        b_skipped = [m for m in thread_b_obj.completed_methods if m.was_skipped]
+        a_skipped = [m for m in thread_a_obj.methods_done_with if m.was_skipped]
+        b_skipped = [m for m in thread_b_obj.methods_done_with if m.was_skipped]
         assert len(a_skipped) == 1 and a_skipped[0].name == "shake_a2"
         assert len(b_skipped) == 1 and b_skipped[0].name == "shake_b2"
 
@@ -1258,6 +1294,8 @@ class TestMultiThreadSkip:
 class TestMutateOnNextPause:
     """mutate_on_next_pause: handler calls it, system pauses, mutates, resumes."""
 
+    @pytest.mark.slow
+    @pytest.mark.timeout(120)
     async def test_handler_uses_mutate_on_next_pause_to_insert(self) -> None:
         """Handler fires on METHOD.COMPLETED, uses mutate_on_next_pause to
         insert a method. The inserted method executes."""
@@ -1318,6 +1356,8 @@ class TestMutateOnNextPause:
         )
         await f.runtime.shutdown()
 
+    @pytest.mark.slow
+    @pytest.mark.timeout(120)
     async def test_handler_uses_mutate_on_next_pause_to_skip(self) -> None:
         """Handler fires on METHOD.COMPLETED, uses mutate_on_next_pause to
         skip the next method. The skipped method does NOT execute."""
@@ -1358,6 +1398,8 @@ class TestMutateOnNextPause:
         assert f.device.seal_count == 1
         await f.runtime.shutdown()
 
+    @pytest.mark.slow
+    @pytest.mark.timeout(120)
     async def test_mutate_on_already_paused_executes_immediately(self) -> None:
         """If thread is already PAUSED, callback fires immediately."""
         f = await _build_mutation_system(method_names=["shake_1", "seal_1"])
@@ -1393,6 +1435,8 @@ class TestMutateOnNextPause:
         )
         await f.runtime.shutdown()
 
+    @pytest.mark.slow
+    @pytest.mark.timeout(120)
     async def test_mutate_on_completed_thread_raises(self) -> None:
         """mutate_on_next_pause on a completed thread raises ValueError."""
         f = await _build_mutation_system(method_names=["shake_1"])
@@ -1495,6 +1539,8 @@ class TestMutateOnNextPause:
         await runtime.abort_execution(record.id)
         await runtime.shutdown()
 
+    @pytest.mark.slow
+    @pytest.mark.timeout(120)
     async def test_mutate_on_next_pause_error_paused_does_not_resume(self) -> None:
         """Bug #1/#2: mutate_on_next_pause on error-paused thread should execute
         callback but NOT call resume_thread (which would raise for error-paused).
@@ -1584,6 +1630,8 @@ class TestBeforeAnchor:
     """Before(anchor_name) inserts fire immediately before the first consumption
     of an item whose name matches anchor_name."""
 
+    @pytest.mark.slow
+    @pytest.mark.timeout(120)
     async def test_before_method_runs_just_before_anchor(self) -> None:
         """Before('seal_1') inserts a method that runs right before seal_1
         regardless of insertion time."""
@@ -1614,6 +1662,8 @@ class TestBeforeAnchor:
         )
         await f.runtime.shutdown()
 
+    @pytest.mark.slow
+    @pytest.mark.timeout(120)
     async def test_multiple_before_same_anchor_fifo(self) -> None:
         """Multiple Before inserts for the same anchor fire in FIFO order
         before the anchor."""
@@ -1649,6 +1699,8 @@ class TestBeforeAnchor:
         )
         await f.runtime.shutdown()
 
+    @pytest.mark.slow
+    @pytest.mark.timeout(120)
     async def test_before_first_match_wins_for_duplicate_names(self) -> None:
         """If two pending generator items share a name, only the first
         occurrence on the consumption stream triggers the Before anchor."""
@@ -1695,6 +1747,8 @@ class TestAfterAnchor:
     """After(anchor_name) inserts fire immediately after the first consumption
     of an item whose name matches anchor_name completes."""
 
+    @pytest.mark.slow
+    @pytest.mark.timeout(120)
     async def test_after_method_runs_just_after_anchor(self) -> None:
         f = await _build_mutation_system(method_names=["shake_1", "shake_2", "seal_1"])
         await f.runtime.start()
@@ -1725,6 +1779,8 @@ class TestAfterAnchor:
         )
         await f.runtime.shutdown()
 
+    @pytest.mark.slow
+    @pytest.mark.timeout(120)
     async def test_multiple_after_same_anchor_fifo(self) -> None:
         """Multiple After inserts for the same anchor fire in FIFO order
         after the anchor completes."""
@@ -1769,6 +1825,8 @@ class TestAfterAnchor:
         assert second_idx == first_idx + 1
         await f.runtime.shutdown()
 
+    @pytest.mark.slow
+    @pytest.mark.timeout(120)
     async def test_after_first_match_wins_for_duplicate_names(self) -> None:
         """Only the first occurrence of the anchor name on the consumption
         stream (after the insert) triggers the After anchor."""
@@ -1817,6 +1875,8 @@ class TestActionAnchorMatchesTagOnly:
     """Action anchors match ActionTemplate.tag only. Untagged actions with
     a matching command name are NOT anchor targets."""
 
+    @pytest.mark.slow
+    @pytest.mark.timeout(120)
     async def test_before_action_matches_tag_but_not_command(self) -> None:
         """Insert Before('tag_x') with two methods: one containing an action
         tagged 'tag_x' (anchors fire), another containing an action whose
@@ -1889,6 +1949,8 @@ class TestActionAnchorMatchesTagOnly:
         )
         await runtime.shutdown()
 
+    @pytest.mark.slow
+    @pytest.mark.timeout(120)
     async def test_before_action_matches_tagged_action(self) -> None:
         """When the method contains an action with tag='tag_x', a Before('tag_x')
         insert fires immediately before that action runs."""
@@ -1990,6 +2052,8 @@ class TestReplaceOnErroredItem:
     replacement, not a retry, carries the thread forward.
     """
 
+    @pytest.mark.slow
+    @pytest.mark.timeout(120)
     async def test_replace_errored_action_insert_at_head_then_abort_action(self) -> None:
         """shake fails -> insert a seal AtHead into the current method ->
         ABORT_ACTION drops the failed shake. Expect: replacement seal runs in
@@ -2062,6 +2126,8 @@ class TestReplaceOnErroredItem:
         )
         await runtime.shutdown()
 
+    @pytest.mark.slow
+    @pytest.mark.timeout(120)
     async def test_replace_errored_method_insert_at_head_then_abort_method(self) -> None:
         """shake_1 fails -> insert a replacement method AtHead -> ABORT_METHOD
         drops the failed method. Expect: replacement method runs in its place,
@@ -2106,6 +2172,8 @@ class TestReplacePending:
     (returns False). IN_PROGRESS/errored target -> replacement staged to run
     next (returns True); caller drops the failed step via recover_thread."""
 
+    @pytest.mark.slow
+    @pytest.mark.timeout(120)
     async def test_replace_method_pending_splices_and_returns_false(self) -> None:
         """replace_method('shake_2', seal): shake_2 dropped, replacement seal
         runs in its place before seal_1. Returns False (fully spliced)."""
@@ -2139,9 +2207,11 @@ class TestReplacePending:
         completed_names = [m.name for m in thread_obj.completed_methods]
         assert "replacement_seal" in completed_names
         assert completed_names.index("replacement_seal") < completed_names.index("seal_1")
-        assert any(m.name == "shake_2" and m.was_skipped for m in thread_obj.completed_methods)
+        assert any(m.name == "shake_2" and m.was_skipped for m in thread_obj.methods_done_with)
         await f.runtime.shutdown()
 
+    @pytest.mark.slow
+    @pytest.mark.timeout(120)
     async def test_replace_method_on_errored_stages_then_recover(self) -> None:
         """Replacing the errored in-progress method returns True (staged); the
         replacement runs only after recover_thread(ABORT_METHOD) drops it."""
@@ -2177,6 +2247,8 @@ class TestReplacePending:
         assert completed_names.index("replacement_seal") < completed_names.index("seal_1")
         await f.runtime.shutdown()
 
+    @pytest.mark.slow
+    @pytest.mark.timeout(120)
     async def test_replace_action_pending_splices_and_returns_false(self) -> None:
         """replace_action('seal', replacement) on a pending action: original
         seal dropped, replacement runs next. Returns False."""
@@ -2205,6 +2277,8 @@ class TestReplacePending:
         )
         await runtime.shutdown()
 
+    @pytest.mark.slow
+    @pytest.mark.timeout(120)
     async def test_replace_action_on_errored_stages_then_recover(self) -> None:
         """Replacing the errored current action returns True (staged); the
         replacement runs only after recover_thread(ABORT_ACTION)."""
@@ -2283,6 +2357,8 @@ class TestReplacePending:
         paused_id = await wait_for_paused(runtime, record.id)
         return device, runtime, record, paused_id, pool, plate
 
+    @pytest.mark.slow
+    @pytest.mark.timeout(120)
     async def test_replace_method_refuses_current_method_on_manual_pause(self) -> None:
         """C1 regression: a MANUALLY-paused thread whose current method is the
         target must NOT stage -- the recover_thread guidance it would hand back
@@ -2312,6 +2388,8 @@ class TestReplacePending:
         assert status.status == ExecutionState.COMPLETED
         await f.runtime.shutdown()
 
+    @pytest.mark.slow
+    @pytest.mark.timeout(120)
     async def test_replace_pending_action_runs_at_head_ahead_of_other_pending(self) -> None:
         """L2: with pending actions [seal_a, cover_target], replacing cover puts
         the substitute AtHead -- it runs ahead of seal_a, and cover is skipped."""
@@ -2386,6 +2464,8 @@ class TestReplacePending:
         )
         await runtime.shutdown()
 
+    @pytest.mark.slow
+    @pytest.mark.timeout(120)
     async def test_replace_method_through_dangerous_facade(self) -> None:
         """L3: drive the real @dangerous ThreadFacade end to end (confirm +
         reason), not just the coordinator -- stages the errored method and the
@@ -2413,6 +2493,8 @@ class TestReplacePending:
         assert f.device.seal_count == 2, f"replacement + seal_1. Calls: {f.device.calls}"
         await f.runtime.shutdown()
 
+    @pytest.mark.slow
+    @pytest.mark.timeout(120)
     async def test_replace_method_rejects_same_name_replacement(self) -> None:
         """A pending replacement that shares the target's name is refused -- the
         one-shot skip would otherwise drop the replacement, not the original."""

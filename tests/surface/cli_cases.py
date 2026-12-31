@@ -26,6 +26,7 @@ class CliCase:
     world: str = "lab"
     before: Callable[[Context], None] | None = None
     after: Hook | None = None
+    standalone: bool = False
 
     def resolved(self, c: Context) -> list[str]:
         words = [Template(a).safe_substitute(c.notes) for a in self.argv]
@@ -37,8 +38,8 @@ class CliCase:
 
 
 def V(verb: str, *argv: str, exit_code: int = 0, expect: str = "", yes: bool = False, world: str = "lab",
-      before: Callable[[Context], None] | None = None, after: Hook | None = None) -> CliCase:
-    return CliCase(verb, argv, exit_code, expect, yes, world, before, after)
+      before: Callable[[Context], None] | None = None, after: Hook | None = None, standalone: bool = False) -> CliCase:
+    return CliCase(verb, argv, exit_code, expect, yes, world, before, after, standalone)
 
 
 def _register_noting(key: str) -> Hook:
@@ -104,6 +105,7 @@ CLI_CASES: list[CliCase] = [
     V("location list", expect="pad_1"),
     V("topology get", expect="devices"),
     V("runtime status", expect="runtime built"),
+    V("runtime sim-speedup", "off", expect="sim_speedup=off"),
     V("device list", expect="shaker_1"),
     V("device info", "shaker_1", expect="shaker_1"),
     V("device capabilities", "shaker_1", expect="IShaker"),
@@ -159,8 +161,9 @@ CLI_CASES: list[CliCase] = [
       yes=True, before=_files, expect="replace"),
     V("execution thread skip-action", "$e2", "$t2", "--action-command", "read_plate", "--reason", S, yes=True, expect="skip"),
     V("execution thread insert-action", "$e2", "$t2", "$files/action.py", "--where", "tail", "--reason", S, yes=True,
-      exit_code=2, expect="validation_error"),
-    V("execution thread replace-action", "$e2", "$t2", "shake", "$files/action.py", "--reason", S, yes=True, exit_code=2, expect="validation_error"),
+      exit_code=2, before=_files, standalone=True, expect="No available slot for input"),
+    V("execution thread replace-action", "$e2", "$t2", "shake", "$files/action.py", "--reason", S, yes=True,
+      exit_code=2, before=_files, standalone=True, expect="No available slot for input"),
     V("execution thread recover", "$e2", "$t2", "abort-method", "--reason", S, yes=True, expect="abort-method"),
     V("execution thread spawn", "$e2", "tips", "--reason", S, yes=True, expect="spawn"),
     V("execution thread recover", "$e2", "$t2", "retry", yes=True, exit_code=2, expect="validation_error"),
@@ -168,6 +171,7 @@ CLI_CASES: list[CliCase] = [
     V("execution resume", "$e2", "--reason", S, expect="resume"),
     V("execution thread pause", "$e2", "$t2", "--reason", S, yes=True, expect="pause"),
     V("execution thread resume", "$e2", "$t2", "--reason", S, expect="resumed"),
+    V("execution thread resume", "$eid", "$tid", "--reason", S, exit_code=30, expect="finished"),
     V("execution close", "$e2", "--reason", S, yes=True, expect="phase"),
     V("execution stop", "$e2", "--reason", S, yes=True, expect="stop"),
     V("execution stop", "$e2", "--confirm", "--reason", S, yes=True, expect="aborted"),
@@ -179,7 +183,7 @@ CLI_CASES: list[CliCase] = [
     V("access-configs show", "cli_cfg", expect="vertical"),
     V("access-configs update", "cli_cfg", "--access-type", "horizontal", "--horizontal-clearance", "55", "--reason", S, expect="updated"),
     V("access-configs delete", "cli_cfg", "--reason", S, expect="deleted"),
-    V("grip-profiles set", "cli_type", "--speed", "40", "--z-offset", "1.5", "--reason", S, expect="grip profile"),
+    V("grip-profiles set", "cli_type", "--speed", "40", "--grip-distance-from-top", "1.5", "--reason", S, expect="grip profile"),
     V("grip-profiles list", expect="cli_type"),
     V("grip-profiles show", "cli_type", expect="speed"),
     V("grip-profiles reset", "cli_type", "--reason", S, expect="reset"),
@@ -215,7 +219,7 @@ CLI_CASES: list[CliCase] = [
     V("device take-control", "shaker_1", "--reason", S, expect="held"),
     V("device release-control", "shaker_1", "--reason", S, expect="released"),
     V("device clear-fault", "shaker_1", "--reason", S, expect="fault"),
-    V("device disconnect", "shaker_1", "--reason", S, expect="disconnected"),
+    V("device disconnect", "shaker_1", "--reason", S, exit_code=2, expect="simulated"),
     V("device connect", "shaker_1", "--reason", S, expect="connected"),
     V("device initialize", "shaker_1", "--reason", S, expect="initialized"),
     V("device mode", "shaker_1", "SIM", "--confirm", expect="SIM"),
@@ -240,6 +244,7 @@ CLI_CASES: list[CliCase] = [
     V("device release-hold", ARM, "--to", "pad_1", "--reason", S, expect="released"),
     V("device pick-plate", ARM, "pad_1", expect="picked"),
     V("device place-plate", ARM, "pad_2", expect="placed"),
+    V("labware move", "$lw", "liquid_handler/carrier-7-2", "--reason", S, expect="moved along"),
     V("labware edit-location", "$lw", "liquid_handler/carrier-7-2", "--reason", S, expect="location"),
     V("labware reset-location", "$lw", "liquid_handler/carrier-7-2", "--reason", S, expect="reset"),
     V("labware register", "tips", "--location", "liquid_handler/carrier-15-1", "--reason", S,
@@ -256,6 +261,7 @@ CLI_CASES: list[CliCase] = [
     # runs
     V("labware clear-all", "--yes", "--reason", S, yes=True, before=Context.clear_every_fault, expect="cleared"),
     V("run", "learn_orca", "--run-mode", "SIM", "--wait", expect="submitted"),
+    V("submission plan", "learn_orca", "--run-mode", "SIM", expect="STAYS"),
     V("submission submit", "learn_orca", "--run-mode", "SIM", yes=True, expect="accepted"),
     V("method execute", "learn_orca", "shake_step", "--labware-start", '{"dest_plate": "pad_1"}',
       "--labware-end", '{"dest_plate": "pad_2"}', "--run-mode", "SIM", expect="started"),
@@ -265,7 +271,8 @@ CLI_CASES: list[CliCase] = [
 ]
 
 CLI_REFUSAL_ONLY: dict[str, str] = {
+    "device disconnect": "every device in the examples is simulated, and a simulated device refuses disconnect; tests/gateway/test_disconnect_refuses_only_a_simulated_device.py covers a live one",
     "workflow load": "loading a workflow file is cloud only; the local daemon builds its package folder",
-    "execution thread insert-action": "the action needs a free slot on a device the paused thread is not at",
-    "execution thread replace-action": "the action needs a free slot on a device the paused thread is not at",
+    "execution thread insert-action": "the paused thread's method is shared with other labware threads, and the one-input shake action has no slot for their labware",
+    "execution thread replace-action": "the paused thread's method is shared with other labware threads, and the one-input shake action has no slot for their labware",
 }

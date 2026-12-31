@@ -8,7 +8,7 @@ from tests.sdk_features.device_world import shake_once
 from tests.sdk_features.kit import build_world, close_world, new_lab
 from tests.sdk_features.settings_world import at, coordinates, run_once
 
-pytestmark = [pytest.mark.asyncio, pytest.mark.timeout(120)]
+pytestmark = [pytest.mark.asyncio, pytest.mark.timeout(120), pytest.mark.slow]
 
 
 async def test_the_pick_carries_the_taught_coordinates_and_follows_an_edit() -> None:

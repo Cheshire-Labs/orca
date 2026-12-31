@@ -1,5 +1,3 @@
-from orca.operations.binding import RestBinding, Route
-from orca.operations.route_tags import RouteTag
 """Wire models for the submission operations.
 
 Apart from `submission.py` because the Operation classes there take
@@ -7,13 +5,16 @@ Apart from `submission.py` because the Operation classes there take
 ever wanting the engine.
 """
 
-from orca.modes.sim_pacing import SIM_SPEEDUP_RANGE
+from orca.operations.binding import RestBinding, Route
+from orca.operations.route_tags import RouteTag
+from orca.operations.sim_speedup_field import SimSpeedup
 from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field
 from typing_extensions import Self
 from orca.operations.wire_models import LabwareGroupDTO, RunModeStr, SubmissionDTO
 from orca.modes.run_modes import WorkflowRunMode
 from orca.operations.state_models import UnsettledSubjectDTO
+from orca.runtime.start_plan_lines import NotUsableReason, SpotVerdict, StartPlan, StartPlanLine
 from orca.runtime.status_models import SubmissionSnapshot
 from orca.variables.errors import OptionValue
 
@@ -81,11 +82,8 @@ class SubmitExecutionRequest(BaseModel):
             "CHECK_RUN / SIM / LIVE."
         ),
     )
-    sim_speedup: float | None = Field(
+    sim_speedup: SimSpeedup | None = Field(
         default=None,
-        ge=SIM_SPEEDUP_RANGE[0], le=SIM_SPEEDUP_RANGE[1],
-        allow_inf_nan=False,
-        strict=True,
         description=(
             "How many times faster than real time this simulated run goes, "
             "0.1 to 1000: 1 is real time, 100 a hundred times faster. Omit for "
@@ -146,17 +144,6 @@ class SubmitExecutionResponse(BaseModel):
             sim_speedup=sim_speedup,
             unsettled=list(unsettled or []),
         )
-
-
-class _OccupiedSlotExtra(BaseModel):
-    """One ``extras.occupied[]`` row on the
-    ``START_LOCATION_OCCUPIED`` envelope."""
-    model_config = ConfigDict(frozen=True, extra="forbid")
-    position_id: str
-    existing_labware_id: str
-    existing_labware_name: str | None
-    existing_template_name: str | None
-    source: str
 
 
 class ListSubmissionsRequest(BaseModel):
@@ -223,11 +210,8 @@ class MethodExecutionRequest(BaseModel):
             "runs as its own sim or live setting. No deployment-level fallback."
         ),
     )
-    sim_speedup: float | None = Field(
+    sim_speedup: SimSpeedup | None = Field(
         default=None,
-        ge=SIM_SPEEDUP_RANGE[0], le=SIM_SPEEDUP_RANGE[1],
-        allow_inf_nan=False,
-        strict=True,
         description=(
             "How many times faster than real time this simulated run goes, as for a workflow "
             "submission. Only for SIM."
@@ -250,6 +234,66 @@ SUBMIT_EXECUTION_ROUTE = Route(
         method="POST", path="/executions", tag=RouteTag.EXECUTIONS,
         drives_device=True,
     ),
+)
+
+
+class StartPlanLabwareDTO(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+    id: str
+    name: str
+    template_name: str
+
+
+class StartPlanLineDTO(BaseModel):
+    """One spot: what stands there, whether this submission can use it, and which group starts there."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+    position_id: str
+    thread_template_name: str | None = Field(
+        description="The thread that starts on this spot; null for labware left on a device that no run will move.",
+    )
+    verdict: Literal["EMPTY", "USABLE", "STAYS", "NOT_USABLE"] = Field(
+        description=(
+            "EMPTY: nothing there, the run makes or asks for a plate. USABLE: an unused plate of the right "
+            "labware, which the run takes. STAYS: labware that serves every run (tips, reagents). NOT_USABLE: "
+            "the operator removes it, or waits for the run that holds it."
+        ),
+    )
+    reason: Literal["USED_BY_A_RUN", "WRONG_LABWARE", "HELD_BY_A_RUN", "NO_RUN_WILL_MOVE_IT"] | None = None
+    labware: StartPlanLabwareDTO | None = None
+    group_id: str | None = Field(default=None, description="The group this submission starts on this spot.")
+
+    @classmethod
+    def from_line(cls, line: StartPlanLine) -> Self:
+        labware = line.labware
+        return cls(
+            position_id=line.position_id,
+            thread_template_name=line.thread_template_name,
+            verdict=SpotVerdict(line.verdict).value,
+            reason=NotUsableReason(line.reason).value if line.reason is not None else None,
+            labware=StartPlanLabwareDTO(id=labware.id, name=labware.name, template_name=labware.template_name)
+            if labware is not None else None,
+            group_id=line.group_id,
+        )
+
+
+class PlanStartsResponse(BaseModel):
+    """What a submission with this body would do with the start spots. Nothing is started or claimed."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+    lines: list[StartPlanLineDTO]
+    refusal: str | None = Field(default=None, description="Why submit would refuse over spots; null when it fits.")
+    fits: int | None = Field(default=None, description="How many plates fit, when the refusal is a count.")
+
+    @classmethod
+    def from_plan(cls, plan: StartPlan) -> Self:
+        return cls(lines=[StartPlanLineDTO.from_line(line) for line in plan.lines], refusal=plan.refusal, fits=plan.fits)
+
+
+PLAN_STARTS_ROUTE = Route(
+    SubmitExecutionRequest,
+    PlanStartsResponse,
+    RestBinding(method="POST", path="/executions/plan", tag=RouteTag.EXECUTIONS),
 )
 
 

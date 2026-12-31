@@ -193,6 +193,7 @@ def _topology_entry(
         interfaces=interfaces,
         position_ids=position_ids,
         interfaces_are_class_defaults=interfaces_are_class_defaults,
+        allows_turned=False,
     )
 
 

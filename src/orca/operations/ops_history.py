@@ -1,5 +1,3 @@
-from orca.operations.binding import RestBinding, Route
-from orca.operations.route_tags import RouteTag
 """Ops history read Operation.
 
 `SearchOpsHistoryOperation` filters the archive across every execution, or
@@ -9,13 +7,14 @@ an execution that finished before a restart still reads back. Records come
 back in chronological order; ``limit`` keeps the newest.
 """
 
-from orca.operations.route_tags import RouteTag
-from orca.operations.binding import RestBinding
 from typing import ClassVar, Protocol, runtime_checkable
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from orca.operations.error_codes import ErrorCode
+from orca.operations.binding import RestBinding, Route
+from orca.operations.route_tags import RouteTag
+from orca.runtime.errors import ExecutionNotFoundError
+from orca.operator_error import ErrorCode
 from orca.operations.protocol import OperationError
 from orca.state.records import (
     DeviceOperation,
@@ -140,7 +139,7 @@ class SearchOpsHistoryOperation:
     async def _refuse_an_unknown_execution(self, execution_id: str) -> None:
         try:
             self._runtime.get_execution(execution_id)
-        except KeyError as exc:
+        except ExecutionNotFoundError as exc:
             # A restart empties the live registry but not the archive.
             if not await self._runtime.execution_records.contains(execution_id):
                 raise OperationError.of(

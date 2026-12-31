@@ -34,7 +34,7 @@ from tests.sdk_features.kit import (
     wells_named,
 )
 
-pytestmark = [pytest.mark.asyncio, pytest.mark.timeout(180)]
+pytestmark = [pytest.mark.asyncio, pytest.mark.timeout(180), pytest.mark.slow]
 
 Work = tuple[list[tuple[str, str]], dict[str, float], list[tuple[str, str]]]
 """The commands sent, the plate's changed wells, and the saved operations (device, operation or command)."""

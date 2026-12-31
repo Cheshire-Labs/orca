@@ -18,13 +18,14 @@ from cheshire_drivers.interfaces import BaseDriver
 from cheshire_drivers.sims import SimShakerDriver
 
 from orca.devices.shaker import Shaker
-from orca.gateway.gateway_backed_driver import GatewayBackedDriver
+from orca.device_commands.gateway_backed_driver import GatewayBackedDriver
 from tests.memory_activity import memory_labware_service
 from tests.memory_activity import memory_unsaved_positions
 from tests.real_device_path import the_real_device_path
 from orca.driver_management.device_factory_protocol import DeviceDriver
 from orca.runtime.startup import PackageSetupStoreFactory
-from orca.sdk.build import SystemBuild
+from orca.runtime.system_build import SystemBuild
+from orca.runtime.package_import import PackageFileError
 from orca.sdk.package import build_system_from_package, build_topology_from_module
 from tests.setup_package import package_stores, write_teachpoints
 from tests.memory_activity import memory_ops_store
@@ -166,8 +167,23 @@ async def test_a_workflow_module_that_fails_to_import_is_not_read_as_no_workflow
         "broken": "import no_such_module_for_this_test\n",
     })
 
-    with pytest.raises(ModuleNotFoundError, match="no_such_module_for_this_test"):
+    with pytest.raises(PackageFileError) as excinfo:
         await build_system_from_package("pkg_broken_import", _stores_of("pkg_broken_import"), memory_ops_store(), the_real_device_path().device_factory, event_bus=EventBus(), labware_service=memory_labware_service(), unsaved_positions=memory_unsaved_positions())
+    assert excinfo.value.file == "workflows/broken.py"
+    assert isinstance(excinfo.value.root, ModuleNotFoundError)
+    assert "no_such_module_for_this_test" in str(excinfo.value.root)
+
+
+async def test_a_topology_that_fails_to_import_names_the_topology_file_first(
+    package_root: pathlib.Path,
+) -> None:
+    _write_package(package_root, "pkg_broken_topology", header="raise RuntimeError('boom in topology')")
+
+    with pytest.raises(PackageFileError) as excinfo:
+        await build_system_from_package("pkg_broken_topology", _stores_of("pkg_broken_topology"), memory_ops_store(), the_real_device_path().device_factory, event_bus=EventBus(), labware_service=memory_labware_service(), unsaved_positions=memory_unsaved_positions())
+    assert excinfo.value.file == "topology.py"
+    assert str(excinfo.value).startswith("topology.py: RuntimeError: boom in topology")
+    assert isinstance(excinfo.value.root, RuntimeError)
 
 
 async def test_reservoirs_declared_on_a_workflow_module_become_system_labware(

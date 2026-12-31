@@ -11,6 +11,7 @@ call that failed was the one call the retry would not make again, so the device
 never learned about a plate sitting on it and no later attempt ever told it.
 """
 
+import pytest
 from orca.config import OrcaConfig
 import asyncio
 from collections.abc import AsyncGenerator
@@ -44,6 +45,9 @@ from tests.test_helpers import (
 )
 from tests.labware_catalog import bundled_labware_catalog
 from tests.memory_activity import memory_labware_service
+
+
+pytestmark = [pytest.mark.slow, pytest.mark.timeout(120)]
 
 
 class _DeviceThatRefusesTheFirstArrival(UniversalMockDevice):

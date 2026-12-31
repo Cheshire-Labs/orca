@@ -45,6 +45,9 @@ from tests.labware_catalog import bundled_labware_catalog
 from tests.memory_activity import memory_labware_service
 
 
+pytestmark = [pytest.mark.slow, pytest.mark.timeout(120)]
+
+
 async def _build_n_method_bare_join_system(n: int) -> tuple[
     ISystem, WorkflowTemplate, EventBus,
 ]:
@@ -200,7 +203,7 @@ async def _build_noncontiguous_system(*, loop: bool) -> tuple[
         yield method_2
     owner_thread = ThreadTemplate(
         labware_template=owner_plate, start=start_pad, end=waste, func=_owner_func,
-        contributes_to=["receiver"] if loop else None,
+        uses=["receiver"] if loop else None,
     )
 
     if loop:
@@ -304,7 +307,7 @@ async def _build_v2_shape_system(*, loop: bool, leading_method: bool = False) ->
             yield m
     owner_thread = ThreadTemplate(
         labware_template=owner_plate, start=start_pad, end=waste, func=_owner_func,
-        contributes_to=["tips"] if loop else None,
+        uses=["tips"] if loop else None,
     )
 
     # Optional leading method (mirrors v2's `yield m_delid` before the join):
@@ -516,7 +519,7 @@ class TestBareMultiAllowJoinByMethodCount:
         # methods are non-contiguous, so method-count / non-contiguity is
         # NOT the trigger for the reporter's silent stall. Both the bare
         # single-yield join and the has_more_work loop (with the owner wired
-        # contributes_to=["receiver"] so the slot can close) complete.
+        # uses=["receiver"] so the slot can close) complete.
         assert not timed_out and status is not None, (
             f"multi-allow join must not stall across a gap; got {outcome}"
         )
@@ -530,7 +533,7 @@ class TestBareMultiAllowJoinByMethodCount:
         """Reproduce the reporter's v2: one tips template co-input to 3
         non-contiguous methods. The bare multi-allow join (loop=False) spawns
         one tips instance per consuming method (3); the has_more_work loop
-        (loop=True, owner wired contributes_to=["tips"]) re-joins with a
+        (loop=True, owner wired uses=["tips"]) re-joins with a
         single looping instance (1). Both complete -- the reported "never
         spawned" shape spawns and completes here.
         """

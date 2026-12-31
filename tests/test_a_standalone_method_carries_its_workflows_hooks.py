@@ -26,17 +26,23 @@ async def _run_the_method(event_hooks: list[str] | None) -> Heard:
         await runtime.shutdown(confirm=True)
 
 
+@pytest.mark.slow
+@pytest.mark.timeout(120)
 async def test_with_no_choice_every_handler_of_the_workflow_fires() -> None:
     heard = await _run_the_method(event_hooks=None)
     assert heard.read_done == [READ_DONE]
     assert heard.action_completed
 
 
+@pytest.mark.slow
+@pytest.mark.timeout(120)
 async def test_an_empty_list_fires_no_handler() -> None:
     heard = await _run_the_method(event_hooks=[])
     assert heard == Heard()
 
 
+@pytest.mark.slow
+@pytest.mark.timeout(120)
 async def test_naming_events_fires_only_their_handlers() -> None:
     heard = await _run_the_method(event_hooks=[READ_DONE])
     assert heard.read_done == [READ_DONE]
@@ -55,6 +61,8 @@ async def test_naming_an_event_the_workflow_has_no_handler_for_is_refused_with_t
         await runtime.shutdown(confirm=True)
 
 
+@pytest.mark.slow
+@pytest.mark.timeout(120)
 async def test_a_run_with_no_handlers_hears_nothing_after_a_run_that_had_them() -> None:
     heard = Heard()
     build = await a_built_reading_workflow(heard)
@@ -72,6 +80,8 @@ async def test_a_run_with_no_handlers_hears_nothing_after_a_run_that_had_them() 
         await runtime.shutdown(confirm=True)
 
 
+@pytest.mark.slow
+@pytest.mark.timeout(120)
 async def test_each_run_fires_its_handlers_once() -> None:
     heard = Heard()
     build = await a_built_reading_workflow(heard)

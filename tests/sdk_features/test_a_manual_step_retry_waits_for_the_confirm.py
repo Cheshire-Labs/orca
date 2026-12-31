@@ -23,7 +23,7 @@ from tests.sdk_features.test_a_manual_step_holds_the_action_until_confirmed impo
 )
 from tests.test_helpers import wait_until
 
-pytestmark = [pytest.mark.asyncio, pytest.mark.timeout(120)]
+pytestmark = [pytest.mark.asyncio, pytest.mark.timeout(120), pytest.mark.slow]
 
 Wait = Callable[[EventChannel, int, float | None], Awaitable[tuple[int, str | None, dict[str, JsonValue]]]]
 LONGER_THAN_THE_TEST = 600.0

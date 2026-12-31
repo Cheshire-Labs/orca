@@ -4,7 +4,8 @@ import pytest
 from cheshire_drivers.transporter_models import PickAtCoordsRequest, PlaceAtCoordsRequest
 
 from orca.events.execution_context import DeviceCommandContext
-from orca.gateway.operator_commands import OperatorDeviceCommands
+from orca.runtime.operator.commands import OperatorDeviceCommands
+from orca.operations.error_mapping import error_label
 from orca.modes.run_modes import WorkflowRunMode, current_run_mode
 from orca.operations.operator_device import TransporterPickPlateOperation, TransporterPlacePlateOperation
 from orca.operations.operator_device_models import PickPlateRequest, PlacePlateRequest
@@ -30,7 +31,7 @@ async def test_an_operator_pick_and_place_by_position_carry_the_request_the_arm_
         sink = CollectorSink()
         path = the_real_device_path()
         path.events.add_sink(sink)
-        runner = OperatorDeviceCommands(path.gateway, lambda: bench.runtime)
+        runner = OperatorDeviceCommands(path.gateway, lambda: bench.runtime, error_label)
         token = current_run_mode.set(WorkflowRunMode.LIVE)
         try:
             await TransporterPickPlateOperation(devices=runner).run(PickPlateRequest(device_id="arm", position_id="pad"))
@@ -56,7 +57,7 @@ async def test_a_pick_refused_before_the_arm_takes_it_still_names_the_site_the_o
         sink = CollectorSink()
         path = the_real_device_path()
         path.events.add_sink(sink)
-        runner = OperatorDeviceCommands(path.gateway, lambda: bench.runtime)
+        runner = OperatorDeviceCommands(path.gateway, lambda: bench.runtime, error_label)
         arm = next(m for m in bench.runtime.system.movers if m.name == "arm")
         token = current_run_mode.set(WorkflowRunMode.LIVE)
         try:

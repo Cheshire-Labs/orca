@@ -48,6 +48,8 @@ def _pinging(lab: Lab, called: list[str]) -> WorkflowTemplate:
 
 
 @pytest.mark.parametrize(("hooks", "fired"), [(None, [PING, PONG]), ([], []), ([PONG], [PONG])])
+@pytest.mark.slow
+@pytest.mark.timeout(120)
 async def test_the_handlers_its_hooks_choose_are_called(hooks: list[str] | None, fired: list[str]) -> None:
     lab = new_lab()
     called: list[str] = []

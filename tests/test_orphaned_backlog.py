@@ -136,7 +136,7 @@ async def _build_system(
         start=scaffold.feeder_pad,
         end=scaffold.waste,
         func=_feeder_thread,
-        contributes_to=["mid"],
+        uses=["mid"],
     )
 
     mid_claims = {"count": 0}
@@ -151,7 +151,7 @@ async def _build_system(
         start=scaffold.mid_pad,
         end=scaffold.waste,
         func=_mid_thread,
-        contributes_to=[],
+        uses=[],
     )
 
     async def _pool_thread(ctx: ThreadContext) -> AsyncGenerator[IMethodTemplate, None]:
@@ -266,18 +266,18 @@ async def test_dead_receiver_quarantines_then_resume_accepts_partial() -> None:
         # Never-rebind extends to a thread the operator spawns by hand.
         with pytest.raises(RuntimeError, match="orphaned backlog"):
             await runtime.spawn_thread_in_execution(eid, "pool")
-        # JOIN_EXISTING refused while quarantined; checked once the feeders
-        # have cleared feeder_pad so the occupancy guard cannot fire first.
+        # JOIN_EXISTING refused while quarantined; checked once both feeders have
+        # settled off feeder_pad, finished or paused, so the occupancy guard cannot fire first.
         from orca.runtime.errors import (
             SubmissionBlockedByOrphanedBacklogError,
         )
         await wait_until(
             lambda: sum(
                 1 for t in runtime.list_threads(eid)
-                if t.name.startswith("feeder") and t.status in TERMINAL_STATUSES
+                if t.name.startswith("feeder") and (t.status in TERMINAL_STATUSES or t.status == "PAUSED")
             ) == 2,
             timeout=40.0,
-            message="feeders never reached terminal",
+            message="the feeders never settled",
         )
         with pytest.raises(SubmissionBlockedByOrphanedBacklogError):
             await runtime.submit(
@@ -569,12 +569,12 @@ class TestOrphanedBacklogWireShapes:
         ) == context
 
     def test_join_refusal_wire_code(self) -> None:
-        from orca.operations.submission import submit_refusal
+        from orca.operations.error_mapping import operator_answer
         from orca.runtime.errors import (
             SubmissionBlockedByOrphanedBacklogError,
         )
 
-        err = submit_refusal(
+        err = operator_answer(
             SubmissionBlockedByOrphanedBacklogError(
                 blocking_execution_id="e-1", blocking_workflow_name="wf",
             )

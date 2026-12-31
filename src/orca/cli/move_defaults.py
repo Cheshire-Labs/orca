@@ -71,10 +71,14 @@ def show_move_defaults(
 def set_move_defaults(
     transporter_name: str = typer.Argument(..., help="Transporter name."),
     resource_width: Optional[float] = typer.Option(None, "--resource-width"),
+    resource_length: Optional[float] = typer.Option(None, "--resource-length"),
     resource_height: Optional[float] = typer.Option(None, "--resource-height"),
     travel_margin: Optional[float] = typer.Option(None, "--travel-margin"),
     jaw_opening: Optional[float] = typer.Option(None, "--jaw-opening"),
-    z_offset: Optional[float] = typer.Option(None, "--z-offset"),
+    z_offset: Optional[float] = typer.Option(
+        None, "--z-offset",
+        help="Grip height for a move carrying nothing. A move carrying labware works its own out from the teaching plate.",
+    ),
     speed: Optional[float] = typer.Option(
         None, "--speed", help="Percent of full speed.",
     ),
@@ -83,7 +87,7 @@ def set_move_defaults(
         "--clear",
         help=(
             "Field to hand back to the built-in seed (repeatable): "
-            "resource-width, resource-height, travel-margin, jaw-opening, "
+            "resource-width, resource-length, resource-height, travel-margin, jaw-opening, "
             "z-offset, speed."
         ),
     ),
@@ -100,6 +104,7 @@ def set_move_defaults(
     try:
         patch = MoveParameterPatch.model_validate({
             "resource_width": resource_width,
+            "resource_length": resource_length,
             "resource_height": resource_height,
             "travel_margin": travel_margin,
             "jaw_opening": jaw_opening,

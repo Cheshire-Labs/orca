@@ -11,6 +11,7 @@ from orca.runtime.errors import RunModeMismatchError, StartLocationsOccupiedErro
 from orca.workflow_models.submission import ResolvedAcquisition
 from orca.runtime.system_runtime import SystemRuntime
 from orca.workflow_models.workflow_templates import WorkflowTemplate
+from orca.workflow_models.start_candidates import StartSpotsTakenError
 from tests.memory_activity import memory_runtime
 from tests.no_devices import NullGatewayRegistry
 from tests.runtime.manual_place_fixtures import _build_manual_place_system, _live_connection_source
@@ -30,6 +31,8 @@ async def _runtime(leave_in_place: bool = False) -> SystemRuntime:
     return runtime
 
 
+@pytest.mark.slow
+@pytest.mark.timeout(120)
 async def test_a_submission_with_no_groups_runs_on_the_plate_the_operator_loaded() -> None:
     runtime = await _runtime()
     try:
@@ -49,7 +52,7 @@ async def test_a_plate_a_run_has_used_is_still_refused() -> None:
         await runtime.labware.register(TEMPLATE, location="pad1", confirm=True)
         await runtime.submit_workflow(WORKFLOW, mode=WorkflowRunMode.LIVE)
 
-        with pytest.raises(StartLocationsOccupiedError):
+        with pytest.raises(StartSpotsTakenError):
             await runtime.submit_workflow(WORKFLOW, mode=WorkflowRunMode.LIVE)
     finally:
         await runtime.shutdown()
@@ -60,12 +63,14 @@ async def test_a_plate_of_another_template_on_the_start_location_is_still_refuse
     try:
         await runtime.labware.register(labware_type=OTHER_TYPE, location="pad1", confirm=True)
 
-        with pytest.raises(StartLocationsOccupiedError):
+        with pytest.raises(StartLocationsOccupiedError, match="pad1"):
             await runtime.submit_workflow(WORKFLOW, mode=WorkflowRunMode.LIVE)
     finally:
         await runtime.shutdown()
 
 
+@pytest.mark.slow
+@pytest.mark.timeout(120)
 async def test_a_plate_a_removed_run_made_and_used_is_still_refused() -> None:
     runtime = await _runtime(leave_in_place=True)
     try:
@@ -79,17 +84,19 @@ async def test_a_plate_a_removed_run_made_and_used_is_still_refused() -> None:
         if pad.labware is None:
             pad.initialize_labware(plate)
 
-        with pytest.raises(StartLocationsOccupiedError):
+        with pytest.raises(StartLocationsOccupiedError, match="pad1"):
             await runtime.submit_workflow(WORKFLOW, mode=WorkflowRunMode.CHECK_RUN)
     finally:
         await runtime.shutdown()
 
 
+@pytest.mark.slow
+@pytest.mark.timeout(120)
 async def test_a_refused_submission_leaves_the_loaded_plate_free_for_the_retry(monkeypatch: pytest.MonkeyPatch) -> None:
     runtime = await _runtime()
     try:
         loaded = await runtime.labware.register(TEMPLATE, location="pad1", confirm=True)
-        real = runtime._validate_start_locations
+        real = runtime._admission.validate_start_locations
         calls = 0
 
         def refuse_once(
@@ -104,7 +111,7 @@ async def test_a_refused_submission_leaves_the_loaded_plate_free_for_the_retry(m
                 raise StartLocationsOccupiedError([])
             real(workflow, groups, resolved, join_target)
 
-        monkeypatch.setattr(runtime, "_validate_start_locations", refuse_once)
+        monkeypatch.setattr(runtime._admission, "validate_start_locations", refuse_once)
         with pytest.raises(StartLocationsOccupiedError):
             await runtime.submit_workflow(WORKFLOW, mode=WorkflowRunMode.CHECK_RUN)
 
@@ -115,6 +122,8 @@ async def test_a_refused_submission_leaves_the_loaded_plate_free_for_the_retry(m
         await runtime.shutdown()
 
 
+@pytest.mark.slow
+@pytest.mark.timeout(120)
 async def test_a_group_that_names_the_thread_by_its_template_name_still_runs_on_the_loaded_plate() -> None:
     runtime = await _runtime()
     try:
@@ -131,6 +140,8 @@ async def test_a_group_that_names_the_thread_by_its_template_name_still_runs_on_
         await runtime.shutdown()
 
 
+@pytest.mark.slow
+@pytest.mark.timeout(120)
 async def test_a_submission_refused_after_its_start_locations_pass_leaves_the_loaded_plate_free(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -171,5 +182,23 @@ async def test_a_groupless_run_on_a_loaded_plate_is_not_one_a_later_submission_c
         await runtime.submit_workflow(WORKFLOW, mode=WorkflowRunMode.LIVE)
 
         assert WORKFLOW not in runtime._active_executions
+    finally:
+        await runtime.shutdown()
+
+
+@pytest.mark.slow
+@pytest.mark.timeout(120)
+async def test_the_record_names_the_run_whose_thread_took_the_loaded_plate() -> None:
+    runtime = await _runtime()
+    try:
+        loaded = await runtime.labware.register(TEMPLATE, location="pad1", confirm=True)
+        assert loaded.used_by_execution_id is None
+
+        record = await runtime.submit_workflow(WORKFLOW, mode=WorkflowRunMode.CHECK_RUN)
+        await run_to_quiescence(runtime, record.id)
+
+        stored = await runtime.system.labware_service.get_by_id(loaded.id)
+        assert stored is not None and stored.used_by_execution_id == record.id
+        assert (await runtime.labware.get_by_id(loaded.id)).used_by_execution_id == record.id
     finally:
         await runtime.shutdown()

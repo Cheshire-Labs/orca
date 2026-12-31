@@ -16,11 +16,12 @@ class Shaker(Device[IShakerDriver], IShaker):
     def __init__(
         self,
         name: str,
+        allows_turned: bool = False,
     ) -> None:
         driver = resolve_driver(
             self.KIND, name, IShakerDriver,
         )
-        super().__init__(name, driver)
+        super().__init__(name, driver, allows_turned=allows_turned)
 
     async def shake(self, duration: int, speed: int) -> None:
         await self.driver.shake(ShakeRequest(speed=float(speed), duration=float(duration)))

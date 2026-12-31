@@ -6,7 +6,7 @@ from pydantic import BaseModel
 
 from orca.operations.binding import RestBinding
 from orca.operations.catalog_models import EmptyRequest, NoContent
-from orca.operations.error_codes import ErrorCode
+from orca.operator_error import ErrorCode
 from orca.operations.protocol import OperationError
 from orca.runtime.deployment_registries import IDeploymentRegistries
 from orca.runtime.move_parameter_models import LabwareGripProfile

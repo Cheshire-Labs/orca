@@ -7,11 +7,22 @@ its registration-time position, hours stale on a long campaign.
 """
 
 import pytest
+from cheshire_drivers.plate_side import PlateOrientation, PlateSide
+from tests.operation_answers import answered
 from orca.config import OrcaConfig
 from collections.abc import AsyncGenerator
 
+from orca.operations.labware import (
+    EditLabwareLocationOperation, RegisterLabwareOperation, ResetLabwareLocationOperation,
+)
+from orca.operations.labware_models import (
+    EditLabwareLocationRequest, RegisterLabwareRequest, ResetLabwareLocationRequest,
+)
+from orca.resource_models.device_error import OrientationNotAllowedError
 from orca.resource_models.labware import LabwareInstance
-from orca.resource_models.labware_placement import Arrival, Relocation
+from orca.resource_models.labware_placement import (
+    Arrival, OrientationStatedForTheOtherKindOfPlaceError, Relocation,
+)
 from orca.resource_models.resource_pool import ResourcePool
 from orca.runtime.labware_service import LabwareService
 from orca.runtime.labware_store import InMemoryLabwareStore
@@ -151,7 +162,7 @@ class TestMovePersistsToStore:
         system, runtime = await _started_runtime(store)
 
         transporter = system.transporters[0]
-        await system.labware_placer.picked_up(_held(system, plate), transporter.gripper_location)
+        await system.labware_placer.picked_up(_held(system, plate), transporter.gripper_location, orientation=PlateOrientation.in_a_gripper(PlateSide.COLUMN_1))
 
         assert store.get_location(plate.id) == transporter.gripper_location.position_id
         await runtime.shutdown()
@@ -166,7 +177,7 @@ class TestMovePersistsToStore:
 
         system_a, runtime_a = await _started_runtime(store)
         transporter_a = system_a.transporters[0]
-        await system_a.labware_placer.picked_up(_held(system_a, plate), transporter_a.gripper_location)
+        await system_a.labware_placer.picked_up(_held(system_a, plate), transporter_a.gripper_location, orientation=PlateOrientation.in_a_gripper(PlateSide.COLUMN_1))
         await runtime_a.shutdown()
 
         system_b, runtime_b = await _started_runtime(store)
@@ -299,4 +310,320 @@ class TestMovePersistsToStore:
 
         history = await store.get_location_history(plate.id)
         assert len(history) == 1
+        await runtime.shutdown()
+
+
+class TestPlateOrientationIsSavedWithThePosition:
+    async def test_a_pick_saves_the_grip_with_the_gripper_position(self) -> None:
+        store = InMemoryLabwareStore()
+        plate = LabwareInstance("plate_1", "96_well")
+        await store.register(plate)
+        await store.update_location(plate.id, "pad1")
+        system, runtime = await _started_runtime(store)
+        transporter = system.transporters[0]
+
+        held_by_column_last = PlateOrientation.in_a_gripper(PlateSide.COLUMN_LAST)
+        await system.labware_placer.picked_up(
+            _held(system, plate), transporter.gripper_location, orientation=held_by_column_last,
+        )
+
+        assert system.labware_location_service.orientation_of(_held(system, plate)) == held_by_column_last
+        assert await store.get_orientation(plate.id) == held_by_column_last
+        await runtime.shutdown()
+
+    async def test_a_restart_mid_carry_knows_the_grip(self) -> None:
+        store = InMemoryLabwareStore()
+        plate = LabwareInstance("plate_1", "96_well")
+        await store.register(plate)
+        await store.update_location(plate.id, "pad1")
+        system_a, runtime_a = await _started_runtime(store)
+        await system_a.labware_placer.picked_up(
+            _held(system_a, plate), system_a.transporters[0].gripper_location,
+            orientation=PlateOrientation.in_a_gripper(PlateSide.ROW_LAST),
+        )
+        await runtime_a.shutdown()
+
+        system_b, runtime_b = await _started_runtime(store)
+
+        held = system_b.transporters[0].labware
+        assert held is not None and held.id == plate.id
+        assert system_b.labware_location_service.orientation_of(held) == PlateOrientation.in_a_gripper(PlateSide.ROW_LAST)
+        await runtime_b.shutdown()
+
+    async def test_a_set_down_saves_the_orientation_the_plate_landed_at(self) -> None:
+        store = InMemoryLabwareStore()
+        plate = LabwareInstance("plate_1", "96_well")
+        await store.register(plate)
+        await store.update_location(plate.id, "pad1")
+        system, runtime = await _started_runtime(store)
+        jaws = system.transporters[0].gripper_location
+        held = _held(system, plate)
+        await system.labware_placer.picked_up(held, jaws, orientation=PlateOrientation.in_a_gripper(PlateSide.COLUMN_LAST))
+
+        await system.labware_placer.set_down(
+            held, system.system_map.get_location("pad2"), jaws, orientation=PlateOrientation(turned=True),
+        )
+
+        assert system.labware_location_service.orientation_of(held) == PlateOrientation(turned=True)
+        assert store.get_location(plate.id) == "pad2"
+        assert await store.get_orientation(plate.id) == PlateOrientation(turned=True)
+        await runtime.shutdown()
+
+    async def test_a_plate_at_rest_comes_back_from_a_restart_at_its_orientation(self) -> None:
+        store = InMemoryLabwareStore()
+        plate = LabwareInstance("plate_1", "96_well")
+        await store.register(plate)
+        await store.update_location(plate.id, "pad1", PlateOrientation(turned=True))
+
+        system, runtime = await _started_runtime(store)
+
+        assert system.labware_location_service.orientation_of(_held(system, plate)) == PlateOrientation(turned=True)
+        await runtime.shutdown()
+
+    async def test_a_device_move_keeps_the_orientation(self) -> None:
+        store = InMemoryLabwareStore()
+        plate = LabwareInstance("plate_1", "96_well")
+        await store.register(plate)
+        await store.update_location(plate.id, "pad1", PlateOrientation(turned=True))
+        system, runtime = await _started_runtime(store)
+
+        await system.labware_placer.relocate(
+            _held(system, plate), system.system_map.get_location("pad1"), system.system_map.get_location("pad2"),
+            Relocation.BY_THE_DEVICE,
+        )
+
+        assert await store.get_orientation(plate.id) == PlateOrientation(turned=True)
+        await runtime.shutdown()
+
+    async def test_an_operator_stating_an_orientation_where_the_plate_already_is_saves_it(self) -> None:
+        store = InMemoryLabwareStore()
+        plate = LabwareInstance("plate_1", "96_well")
+        await store.register(plate)
+        await store.update_location(plate.id, "pad1")
+        system, runtime = await _started_runtime(store)
+
+        await system.labware_placer.arrived(
+            _held(system, plate), system.system_map.get_location("pad1"), Arrival.STATED,
+            orientation=PlateOrientation(turned=True),
+        )
+
+        assert await store.get_orientation(plate.id) == PlateOrientation(turned=True)
+        await runtime.shutdown()
+
+
+class TestAnOperatorStatesThePlateOrientation:
+    async def test_a_plate_stated_in_a_movers_gripper_is_held_by_column_1(self) -> None:
+        """A gripper holds a plate by a side; a person who names the gripper says nothing about which one."""
+        store = InMemoryLabwareStore()
+        plate = LabwareInstance("plate_1", "96_well")
+        await store.register(plate)
+        await store.update_location(plate.id, "pad1")
+        system, runtime = await _started_runtime(store)
+        gripper = system.transporters[0].gripper_location
+
+        await runtime.labware.edit_location(plate.id, gripper.position_id, reason="in the jaws", confirm=True)
+
+        assert store.get_location(plate.id) == gripper.position_id
+        assert await store.get_orientation(plate.id) == PlateOrientation.in_a_gripper(PlateSide.COLUMN_1)
+        await runtime.shutdown()
+
+    async def test_a_plate_registered_into_a_movers_gripper_is_held_by_column_1(self) -> None:
+        system, runtime = await _started_runtime(InMemoryLabwareStore())
+        gripper = system.transporters[0].gripper_location
+
+        registered = await runtime.labware.register(
+            "plate_96", location=gripper.position_id, confirm=True,
+        )
+
+        assert registered.orientation == PlateOrientation.in_a_gripper(PlateSide.COLUMN_1)
+        await runtime.shutdown()
+
+    async def test_stating_a_plate_turned_in_a_movers_gripper_is_refused_and_nothing_is_written(self) -> None:
+        store = InMemoryLabwareStore()
+        plate = LabwareInstance("plate_1", "96_well")
+        await store.register(plate)
+        await store.update_location(plate.id, "pad1")
+        system, runtime = await _started_runtime(store)
+        gripper = system.transporters[0].gripper_location.position_id
+
+        with answered() as refused:
+            await EditLabwareLocationOperation(runtime).run(EditLabwareLocationRequest(
+                labware_id=plate.id, location=gripper, turned=True, reason="in the jaws",
+            ))
+
+        assert (refused.value.http_status, refused.value.surface_code()) == (422, "validation_error")
+        assert "Leave turned out, and name the side with held_by" in str(refused.value)
+        assert store.get_location(plate.id) == "pad1"
+        await runtime.shutdown()
+
+    async def test_registering_a_plate_turned_into_a_movers_gripper_is_refused(self) -> None:
+        system, runtime = await _started_runtime(InMemoryLabwareStore())
+        gripper = system.transporters[0].gripper_location.position_id
+
+        with answered() as refused:
+            await RegisterLabwareOperation(runtime).run(RegisterLabwareRequest(
+                template_name="plate_96", location=gripper, turned=True,
+            ))
+
+        assert (refused.value.http_status, refused.value.surface_code()) == (422, "validation_error")
+        assert "Leave turned out, and name the side with held_by" in str(refused.value)
+        await runtime.shutdown()
+
+    async def test_stating_a_plate_not_turned_in_a_movers_gripper_is_refused(self) -> None:
+        """In a gripper the statement is the side held; turned has no meaning there, either value."""
+        store = InMemoryLabwareStore()
+        plate = LabwareInstance("plate_1", "96_well")
+        await store.register(plate)
+        await store.update_location(plate.id, "pad1")
+        system, runtime = await _started_runtime(store)
+        gripper = system.transporters[0].gripper_location.position_id
+
+        with answered() as refused:
+            await EditLabwareLocationOperation(runtime).run(EditLabwareLocationRequest(
+                labware_id=plate.id, location=gripper, turned=False, reason="in the jaws",
+            ))
+
+        assert (refused.value.http_status, refused.value.surface_code()) == (422, "validation_error")
+        assert store.get_location(plate.id) == "pad1"
+        await runtime.shutdown()
+
+    async def test_a_placement_stated_with_no_orientation_is_the_reference_way(self) -> None:
+        store = InMemoryLabwareStore()
+        plate = LabwareInstance("plate_1", "96_well")
+        await store.register(plate)
+        await store.update_location(plate.id, "pad1", PlateOrientation(turned=True))
+        system, runtime = await _started_runtime(store)
+
+        await runtime.labware.edit_location(plate.id, "pad2", reason="moved by hand", confirm=True)
+
+        assert await store.get_orientation(plate.id) == PlateOrientation()
+        assert (await runtime.labware.get_by_id(plate.id)).orientation == PlateOrientation()
+        await runtime.shutdown()
+
+    async def test_a_placement_stated_turned_is_recorded_turned(self) -> None:
+        store = InMemoryLabwareStore()
+        plate = LabwareInstance("plate_1", "96_well")
+        await store.register(plate)
+        await store.update_location(plate.id, "pad1")
+        system, runtime = await _started_runtime(store)
+
+        await runtime.labware.edit_location(
+            plate.id, "pad2", turned=True, reason="moved by hand", confirm=True,
+        )
+
+        assert (await runtime.labware.get_by_id(plate.id)).orientation == PlateOrientation(turned=True)
+        assert await store.get_orientation(plate.id) == PlateOrientation(turned=True)
+        await runtime.shutdown()
+
+    async def test_stating_a_new_orientation_where_the_plate_already_is_records_it(self) -> None:
+        store = InMemoryLabwareStore()
+        plate = LabwareInstance("plate_1", "96_well")
+        await store.register(plate)
+        await store.update_location(plate.id, "pad1")
+        system, runtime = await _started_runtime(store)
+
+        await runtime.labware.edit_location(
+            plate.id, "pad1", turned=True, reason="turned by hand", confirm=True,
+        )
+
+        assert await store.get_orientation(plate.id) == PlateOrientation(turned=True)
+        await runtime.shutdown()
+
+    async def test_a_device_position_refuses_a_plate_stated_turned_and_nothing_is_written(self) -> None:
+        store = InMemoryLabwareStore()
+        plate = LabwareInstance("plate_1", "96_well")
+        await store.register(plate)
+        await store.update_location(plate.id, "pad1")
+        system, runtime = await _started_runtime(store)
+
+        with pytest.raises(OrientationNotAllowedError, match="would sit turned at shaker1.*which does not allow that"):
+            await runtime.labware.edit_location(
+                plate.id, "shaker1", turned=True, reason="moved by hand", confirm=True,
+            )
+
+        assert store.get_location(plate.id) == "pad1"
+        assert await store.get_orientation(plate.id) == PlateOrientation()
+        await runtime.shutdown()
+
+    async def test_a_pad_refuses_a_plate_stated_as_held_by_a_side(self) -> None:
+        """A site takes a plate the reference way or turned; a side held is a gripper's orientation."""
+        store = InMemoryLabwareStore()
+        plate = LabwareInstance("plate_1", "96_well")
+        await store.register(plate)
+        await store.update_location(plate.id, "pad1")
+        system, runtime = await _started_runtime(store)
+
+        with pytest.raises(OrientationStatedForTheOtherKindOfPlaceError, match="Leave held_by out, and say turned"):
+            await runtime.labware.edit_location(
+                plate.id, "pad2", held_by=PlateSide.ROW_LAST, reason="moved by hand", confirm=True,
+            )
+
+        assert store.get_location(plate.id) == "pad1"
+        await runtime.shutdown()
+
+    async def test_a_plate_stated_in_a_movers_gripper_by_a_side_is_held_by_it(self) -> None:
+        store = InMemoryLabwareStore()
+        plate = LabwareInstance("plate_1", "96_well")
+        await store.register(plate)
+        await store.update_location(plate.id, "pad1")
+        system, runtime = await _started_runtime(store)
+        gripper = system.transporters[0].gripper_location.position_id
+
+        await runtime.labware.edit_location(plate.id, gripper, held_by=PlateSide.ROW_A, reason="in the jaws", confirm=True)
+
+        assert await store.get_orientation(plate.id) == PlateOrientation.in_a_gripper(PlateSide.ROW_A)
+        await runtime.shutdown()
+
+    async def test_held_by_stated_over_rest_for_a_site_is_refused_with_422(self) -> None:
+        store = InMemoryLabwareStore()
+        plate = LabwareInstance("plate_1", "96_well")
+        await store.register(plate)
+        await store.update_location(plate.id, "pad1")
+        system, runtime = await _started_runtime(store)
+
+        with answered() as refused:
+            await ResetLabwareLocationOperation(runtime).run(ResetLabwareLocationRequest(
+                labware_id=plate.id, location="pad2", held_by=PlateSide.COLUMN_1, reason="moved by hand",
+            ))
+
+        assert (refused.value.http_status, refused.value.surface_code()) == (422, "validation_error")
+        assert store.get_location(plate.id) == "pad1"
+        await runtime.shutdown()
+
+    async def test_a_plate_registered_over_rest_into_a_gripper_is_held_by_the_side_stated(self) -> None:
+        system, runtime = await _started_runtime(InMemoryLabwareStore())
+        gripper = system.transporters[0].gripper_location.position_id
+
+        registered = await RegisterLabwareOperation(runtime).run(RegisterLabwareRequest(
+            template_name="plate_96", location=gripper, held_by=PlateSide.COLUMN_LAST,
+        ))
+
+        assert (registered.labware.turned, registered.labware.held_by) == (None, PlateSide.COLUMN_LAST)
+        await runtime.shutdown()
+
+    async def test_confirming_a_plate_where_it_is_with_no_orientation_records_it_not_turned(self) -> None:
+        """A statement that leaves turned out says not turned, even where the record has the plate already."""
+        store = InMemoryLabwareStore()
+        plate = LabwareInstance("plate_1", "96_well")
+        await store.register(plate)
+        await store.update_location(plate.id, "pad1", PlateOrientation(turned=True))
+        system, runtime = await _started_runtime(store)
+
+        await runtime.labware.edit_location(plate.id, "pad1", reason="still there", confirm=True)
+
+        assert (await runtime.labware.get_by_id(plate.id)).orientation == PlateOrientation()
+        assert await store.get_orientation(plate.id) == PlateOrientation()
+        await runtime.shutdown()
+
+    async def test_restating_a_plate_where_it_is_with_no_orientation_records_it_not_turned(self) -> None:
+        store = InMemoryLabwareStore()
+        plate = LabwareInstance("plate_1", "96_well")
+        await store.register(plate)
+        await store.update_location(plate.id, "pad1", PlateOrientation(turned=True))
+        system, runtime = await _started_runtime(store)
+
+        await runtime.labware.reset_location(plate.id, "pad1", reason="still there", confirm=True)
+
+        assert (await runtime.labware.get_by_id(plate.id)).orientation == PlateOrientation()
+        assert await store.get_orientation(plate.id) == PlateOrientation()
         await runtime.shutdown()

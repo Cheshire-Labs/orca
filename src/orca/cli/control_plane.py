@@ -9,6 +9,7 @@ file, submitting the topology) are `ICloudControlPlaneClient`, implemented in
 from collections.abc import Mapping, Sequence
 from typing import Protocol, runtime_checkable
 
+from cheshire_drivers.plate_side import PlateSide
 from cheshire_drivers.device_setup import DeviceSetup
 from cheshire_drivers.move_parameters import MoveParameterField, MoveParameterPatch
 from cheshire_drivers.liquid_handler_models import DeckLayoutConfig
@@ -63,7 +64,7 @@ from orca.operations.variable_models import (
     VariableSetResponse,
     VariableValue,
 )
-from orca.operations.submission_models import SubmitExecutionRequest
+from orca.operations.submission_models import PlanStartsResponse, SubmitExecutionRequest
 
 from orca.operations.device_setup_models import DeviceSetupResponse
 from orca.operations.device_models import (
@@ -78,9 +79,11 @@ from orca.operations.labware_models import (
     GetLabwareJourneyResponse,
     LabwareSnapshotModel,
     MarkTipsUsedResponse,
+    MoveLabwareResponse,
     ReleaseMoverHoldResponse,
     ResolveContentsResponse,
 )
+from orca.operations.default_sim_speedup_models import DefaultSimSpeedupResponse
 from orca.operations.execution_models import (
     CloseExecutionResponse,
     ExecutionRecordModel,
@@ -395,10 +398,10 @@ class IControlPlaneClient(Protocol):
         update_access_config: bool,
         update_gateway: bool,
         update_orientation: bool,
-        taught_with: str | None = None,
-        update_taught_with: bool = False,
-        *, reason: str | None = None,
-    ) -> TeachpointDTO: ...
+        *, gripper_at: PlateSide | None = None, site: str | None = None, reason: str | None = None,
+    ) -> TeachpointDTO:
+        """``gripper_at`` and ``site`` change only when given."""
+        ...
 
     def teachpoints_set_labware_override(
         self, device_id: str, position_id: str, labware_type: str,
@@ -560,8 +563,13 @@ class IControlPlaneClient(Protocol):
     ) -> LabwareSnapshotModel | None: ...
 
     def labware_edit_location(
-        self, labware_id: str, location: str, reason: str,
+        self, labware_id: str, location: str, reason: str, turned: bool | None = None,
+        held_by: PlateSide | None = None,
     ) -> None: ...
+
+    def labware_move(
+        self, labware_id: str, location: str, reason: str | None = None, turned: bool | None = None,
+    ) -> MoveLabwareResponse: ...
 
     def labware_edit_barcode(
         self, labware_id: str, barcode: str, *, reason: str | None = None,
@@ -577,7 +585,8 @@ class IControlPlaneClient(Protocol):
     ) -> None: ...
 
     def labware_reset_location(
-        self, labware_id: str, location: str, reason: str,
+        self, labware_id: str, location: str, reason: str, turned: bool | None = None,
+        held_by: PlateSide | None = None,
     ) -> None: ...
 
     def labware_register(
@@ -586,6 +595,8 @@ class IControlPlaneClient(Protocol):
         barcode: str | None = None,
         location: str | None = None,
         reason: str | None = None,
+        turned: bool | None = None,
+        held_by: PlateSide | None = None,
     ) -> LabwareSnapshotModel: ...
 
     def check_run_labware(self, execution_id: str) -> GetCheckRunLabwareResponse:
@@ -614,7 +625,7 @@ class IControlPlaneClient(Protocol):
 
     def release_mover_hold(
         self, device_id: str, reason: str,
-        to_location: str | None = None, force: bool = False,
+        to_location: str | None = None, force: bool = False, turned: bool | None = None,
     ) -> ReleaseMoverHoldResponse: ...
 
     def labware_confirm_well_volumes(
@@ -626,6 +637,8 @@ class IControlPlaneClient(Protocol):
     def submission_submit(
         self, request: SubmitExecutionRequest,
     ) -> SubmitExecutionResponse: ...
+
+    def submission_plan(self, request: SubmitExecutionRequest) -> PlanStartsResponse: ...
 
     def submissions_list(
         self, execution_id: str | None = None,
@@ -657,6 +670,12 @@ class IControlPlaneClient(Protocol):
 
     def runtime_reload(self, reason: str = "") -> ReloadResponse:
         """Rebuild the runtime from the package files on disk."""
+        ...
+
+    def default_sim_speedup(self) -> DefaultSimSpeedupResponse: ...
+
+    def set_default_sim_speedup(self, sim_speedup: float | None) -> DefaultSimSpeedupResponse:
+        """None sets the default to no waiting."""
         ...
 
     # -- Recoverable-timeout operator decisions ---------------------------

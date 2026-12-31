@@ -11,7 +11,9 @@ from contextlib import asynccontextmanager
 from unittest.mock import AsyncMock, Mock
 
 import pytest
+from cheshire_drivers.plate_side import PlateOrientation, PlateSide
 
+from orca.resource_models.arm_paths import NO_WAYPOINTS, ReachPath
 from orca.resource_models.command_effects import Sender, arm_pick, pick_with_the_arm
 from orca.resource_models.device_deck_site import DeviceDeckSite
 from orca.resource_models.devices import Device
@@ -49,7 +51,9 @@ async def test_a_mover_granted_the_freed_site_reaches_in_only_after_the_device_i
         async with device.lock.held_for("gripper place"):
             order.append("gripper reaches in")
 
-    async def record_frees_the_site(_labware: LabwareInstance, _jaws: Location) -> None:
+    async def record_frees_the_site(
+        _labware: LabwareInstance, _jaws: Location, *, orientation: PlateOrientation | None = None,
+    ) -> None:
         order.append("record frees the site")
         reaches.append(asyncio.create_task(gripper_reaches_in()))
         for _ in range(5):
@@ -63,7 +67,7 @@ async def test_a_mover_granted_the_freed_site_reaches_in_only_after_the_device_i
     arm.pick_moves_the_plate = False
 
     await command_pipeline_over(placer).run(
-        "arm", "pick_at_coords", _send, _record, statement=arm_pick(arm, site, plate),
+        "arm", "pick_at_coords", _send, _record, statement=arm_pick(arm, site, plate, held_at=PlateOrientation.in_a_gripper(PlateSide.COLUMN_1)),
         checks=(), params=None, execution_id=None, events=None, carries_out=None,
     )
     await asyncio.gather(*reaches)
@@ -86,7 +90,9 @@ async def test_a_pick_a_person_marks_complete_holds_the_device_across_its_record
         async with device.lock.held_for("gripper place"):
             order.append("gripper reaches in")
 
-    async def record_frees_the_site(_labware: LabwareInstance, _jaws: Location) -> None:
+    async def record_frees_the_site(
+        _labware: LabwareInstance, _jaws: Location, *, orientation: PlateOrientation | None = None,
+    ) -> None:
         order.append("record frees the site")
         reaches.append(asyncio.create_task(gripper_reaches_in()))
         for _ in range(5):
@@ -98,7 +104,7 @@ async def test_a_pick_a_person_marks_complete_holds_the_device_across_its_record
     arm.name = "arm"
     arm.gripper_location = Mock(spec=Location)
 
-    await command_pipeline_over(placer).apply_completed(arm_pick(arm, site, plate))
+    await command_pipeline_over(placer).apply_completed(arm_pick(arm, site, plate, held_at=PlateOrientation.in_a_gripper(PlateSide.COLUMN_1)))
     await asyncio.gather(*reaches)
 
     assert order == ["record frees the site", "device told the plate left", "gripper reaches in"]
@@ -144,27 +150,33 @@ async def test_a_command_queued_on_the_device_during_the_pick_runs_only_after_it
         async with device.lock.held_for("pick lease"):
             yield
 
-    async def pick(_site: Location) -> None:
+    async def pick(_site: Location, _through: PlateOrientation | None = None, *, path: ReachPath) -> None:
         async with the_lease(site, "pick"):
             queued.append(asyncio.create_task(a_long_method()))
             await asyncio.sleep(0)
             order.append("arm picked")
 
-    async def record_frees_the_site(_labware: LabwareInstance, _jaws: Location) -> None:
+    async def record_frees_the_site(
+        _labware: LabwareInstance, _jaws: Location, *, orientation: PlateOrientation | None = None,
+    ) -> None:
         order.append("record frees the site")
 
     placer = Mock(spec=LabwarePlacer)
     placer.picked_up = AsyncMock(side_effect=record_frees_the_site)
+    placer.orientation_of = Mock(return_value=PlateOrientation())
     arm = Mock(spec=TransporterBase)
     arm.name = "arm"
     arm.gripper_location = Mock(spec=Location)
+    arm.gripper_location.allows_turned = False
+    arm.gripper_location.is_a_gripper = True
+    arm.gripper_sides_at = AsyncMock(return_value=(PlateSide.COLUMN_1,))
     arm.pick_moves_the_plate = False
     arm.pick = AsyncMock(side_effect=pick)
     arm.holding_the_site_through_its_records = the_lease
 
     await pick_with_the_arm(
         command_pipeline_over(placer), arm, site, plate,
-        Sender(record=_record, checks=(), execution_id=None, events=None),
+        Sender(record=_record, checks=(), execution_id=None, events=None), NO_WAYPOINTS,
     )
     await asyncio.gather(*queued)
 

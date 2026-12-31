@@ -8,9 +8,9 @@ developer machine.
 
 import pytest
 
-from tests.test_helpers import execution_outcome, state_every_liquid_handler_head_empty
+from tests.test_helpers import execution_outcome
 
-from tests.example_builds import build_smc
+from tests.example_builds import package_setup_stores, build_smc
 from orca.modes.run_modes import WorkflowRunMode
 from tests.memory_activity import memory_runtime
 
@@ -22,9 +22,8 @@ async def test_smc_check_run_demo_runs_end_to_end() -> None:
     """Sim still writes ops records."""
     smc = await build_smc()
     assert smc.workflow is not None
-    runtime = await memory_runtime(smc.system, event_bus=smc.event_bus)
+    runtime = await memory_runtime(smc.system, event_bus=smc.event_bus, package_setup=package_setup_stores("examples.smc_assay"))
     await runtime.start()
-    await state_every_liquid_handler_head_empty(runtime)
     try:
         submission = await runtime.submit(smc.workflow, mode=WorkflowRunMode.CHECK_RUN)
         final_status = await execution_outcome(runtime, submission, timeout=150.0)

@@ -8,9 +8,9 @@ import pytest
 from pydantic import JsonValue
 
 from cheshire_drivers.gateway_protocol import CommandMessage, MessageEnvelope
-from orca.gateway.operator_commands import OperatorControl
+from orca.runtime.operator.commands import OperatorControl
 from orca.gateway.controller.controller import DeviceController
-from orca.gateway.controller.exceptions import CommandNotSavedError
+from orca.device_commands.exceptions import CommandNotSavedError
 from orca.modes.run_modes import WorkflowRunMode
 from tests.gateway._control_scope import empty_runtime
 from tests.gateway_parts import new_controller

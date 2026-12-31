@@ -32,7 +32,7 @@ from orca.resource_models.sharing import GroupSharing, SubmissionBatching
 from orca.workflow_models.labware_group import LabwareGroup, LabwareGroupMember
 from orca.sdk.events import EventBus
 from orca.sdk.system import ResourceRegistry, SystemMap
-from orca.sdk.workflow import MethodTemplate, ThreadTemplate, WorkflowTemplate
+from orca.sdk.workflow import BACK_TO_START, MethodTemplate, ThreadTemplate, WorkflowTemplate
 from orca.system.SdkToSystemBuilder import SdkToSystemBuilder
 from orca.system.system_interface import ISystem
 from orca.modes.run_modes import WorkflowRunMode
@@ -56,7 +56,7 @@ async def _build_multi_lineage_system(
 ) -> tuple[ISystem, WorkflowTemplate, EventBus]:
     """Two-template workflow: PER_GROUP sample + SHARED_ACROSS_GROUPS reservoir.
 
-    Sample declares contributes_to=["reservoir"] so the reservoir's slot
+    Sample declares uses=["reservoir"] so the reservoir's slot
     closes after every sample has exhausted its contributions. The reservoir
     receiver uses ``while ctx.has_more_work(): yield orca.join(...)`` so it
     accepts N mix contributions and exits after the close signal.
@@ -65,7 +65,7 @@ async def _build_multi_lineage_system(
     reservoir_station = create_test_device("reservoir_station")
     transporter = create_test_transporter(
         "robot1",
-        ["start_pad", "station", "reservoir_pad", "reservoir_station", "waste", *extra_pads],
+        ["start_pad", "station", "reservoir_pad", "reservoir_pad_2", "reservoir_station", "waste", *extra_pads],
     )
 
     sample = PlateTemplate("sample", labware_type="Cor_Falcon_96_wellplate_340ul_Fb_Black")
@@ -89,7 +89,7 @@ async def _build_multi_lineage_system(
     await wire_system_map(
         system_map,
         devices={"station": station, "reservoir_station": reservoir_station},
-        pads=["start_pad", "reservoir_pad", "waste", *extra_pads],
+        pads=["start_pad", "reservoir_pad", "reservoir_pad_2", "waste", *extra_pads],
     )
 
     @orca.action(device=station_pool, inputs=[sample, reservoir])
@@ -111,7 +111,7 @@ async def _build_multi_lineage_system(
     reservoir_method = MethodTemplate("reservoir_method", func=_reservoir_method)
 
     start_pad = system_map.get_location("start_pad")
-    reservoir_pad = system_map.get_location("reservoir_pad")
+    reservoir_pads = [system_map.get_location("reservoir_pad"), system_map.get_location("reservoir_pad_2")]
     waste = system_map.get_location("waste")
 
     async def _sample_thread(ctx: object) -> AsyncGenerator[MethodTemplate, None]:
@@ -121,19 +121,19 @@ async def _build_multi_lineage_system(
         start=start_pad,
         end=waste,
         func=_sample_thread,
-        contributes_to=["reservoir"],
+        uses=["reservoir"],
     )
 
     async def _reservoir_thread(ctx: ThreadContext) -> AsyncGenerator[IMethodTemplate, None]:
         while ctx.has_more_work():
             yield orca.join(allows=[sample_method])
             if ctx.has_more_work():
-                yield orca.park("reservoir_pad")
+                yield orca.park(["reservoir_pad", "reservoir_pad_2"])
         yield reservoir_method
     reservoir_thread = ThreadTemplate(
         labware_template=reservoir,
-        start=reservoir_pad,
-        end=reservoir_pad,
+        start=reservoir_pads,
+        end=BACK_TO_START,
         func=_reservoir_thread,
     )
 

@@ -7,10 +7,11 @@ from pydantic import BaseModel
 
 from orca.operations.binding import RestBinding
 from orca.operations.catalog_models import EmptyRequest, NoContent
-from orca.operations.error_codes import ErrorCode
+from orca.operator_error import ErrorCode
 from orca.operations.protocol import OperationError
 from orca.runtime.access_config_store import AccessConfigInUseError
 from orca.runtime.deployment_registries import IDeploymentRegistries
+from orca.runtime.setup_files import SetupEntryExistsError, SetupEntryMissingError
 from orca.operations.access_config_models import (
     CREATE_ACCESS_CONFIG_ROUTE,
     DELETE_ACCESS_CONFIG_ROUTE,
@@ -51,7 +52,7 @@ class CreateAccessConfigOperation:
         )
         try:
             await self._access_configs.add(config, reason=req.reason, confirm=True)
-        except ValueError as exc:
+        except SetupEntryExistsError as exc:
             raise OperationError.of(
                 ErrorCode.ALREADY_EXISTS, str(exc), name=config.name,
             ) from exc
@@ -125,7 +126,7 @@ class UpdateAccessConfigOperation:
         )
         try:
             await self._access_configs.update(merged, reason=req.reason, confirm=True)
-        except KeyError as exc:
+        except SetupEntryMissingError as exc:
             raise _not_found(req.name) from exc
         return AccessConfigResponse.from_value(merged)
 

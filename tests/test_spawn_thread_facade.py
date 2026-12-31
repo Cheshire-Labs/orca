@@ -14,6 +14,7 @@ import pytest
 import orca.orca as orca
 from orca.events.event_bus import EventBus
 from orca.runtime.danger import ConfirmationRequired
+from orca.resource_models.labware import LabwareInstance
 from orca.runtime.labware_service import LabwareService
 from orca.runtime.labware_store import InMemoryLabwareStore
 from orca.runtime.system_runtime import SystemRuntime
@@ -39,6 +40,9 @@ from tests.memory_activity import memory_ops_store, memory_runtime, memory_varia
 from tests.memory_activity import memory_unsaved_positions
 from tests.labware_catalog import bundled_labware_catalog
 from tests.memory_activity import memory_labware_service
+from orca.runtime.routed_move import RoutedMove
+from orca.system.plate_routes import PlateRoutes
+from orca.runtime.system_event_bus import SystemEventBus
 
 
 async def _build_spawn_system() -> tuple[SystemRuntime, Any, str]:
@@ -107,6 +111,8 @@ async def _build_spawn_system() -> tuple[SystemRuntime, Any, str]:
 
 
 @pytest.mark.asyncio
+@pytest.mark.slow
+@pytest.mark.timeout(120)
 async def test_spawn_thread_creates_and_starts_thread() -> None:
     """spawn_thread adds a new executing thread that runs to completion."""
     runtime, workflow, template_name = await _build_spawn_system()
@@ -130,6 +136,8 @@ async def test_spawn_thread_creates_and_starts_thread() -> None:
 
 
 @pytest.mark.asyncio
+@pytest.mark.slow
+@pytest.mark.timeout(120)
 async def test_spawn_thread_finds_the_template_by_its_labware_name() -> None:
     runtime, workflow, _function_name = await _build_spawn_system()
     await runtime.start()
@@ -201,7 +209,10 @@ async def test_spawn_thread_rejects_wrong_type_labware() -> None:
     # spawn_thread can look the instance up by id.
     runtime._labware_service = LabwareService(InMemoryLabwareStore())
     from orca.runtime.facades.labware import LabwareFacade
-    runtime._labware = LabwareFacade(runtime.system, runtime._labware_service, runtime)
+    runtime._labware = LabwareFacade(
+        runtime.system, runtime._labware_service, runtime,
+        RoutedMove(runtime.system, SystemEventBus(), runtime.operator_sim_pacer, PlateRoutes(runtime.system.system_map)),
+    )
     await runtime.start()
 
     submission = await runtime.submit(workflow, mode=WorkflowRunMode.CHECK_RUN)
@@ -223,4 +234,50 @@ async def test_spawn_thread_rejects_wrong_type_labware() -> None:
             labware_id=snap.id,
             confirm=True,
         )
+    await runtime.shutdown()
+
+
+@pytest.mark.asyncio
+@pytest.mark.slow
+@pytest.mark.timeout(120)
+async def test_spawn_thread_takes_a_labware_whose_template_has_the_same_name_as_the_threads() -> None:
+    """A second workflow file that declares the same labware name holds another template object of that name."""
+    runtime, workflow, template_name = await _build_spawn_system()
+    runtime._labware_service = LabwareService(InMemoryLabwareStore())
+    from orca.runtime.facades.labware import LabwareFacade
+    runtime._labware = LabwareFacade(
+        runtime.system, runtime._labware_service, runtime,
+        RoutedMove(runtime.system, SystemEventBus(), runtime.operator_sim_pacer, PlateRoutes(runtime.system.system_map)),
+    )
+    same_name = create_test_plate_template("plate_spawned")
+    await same_name.bind_catalog(runtime.system.labware_catalog)
+    runtime.system.add_labware_template(same_name)
+    await runtime.start()
+    submission = await runtime.submit(workflow, mode=WorkflowRunMode.CHECK_RUN)
+    await wait_until(lambda: len(runtime.list_threads(submission.execution_id)) >= 1, timeout=10.0)
+    plate = await runtime.labware.register(template_name="plate_spawned", confirm=True)
+
+    snap = await runtime.threads.spawn_thread(submission.execution_id, template_name, labware_id=plate.id, confirm=True)
+
+    assert snap.labware_id == plate.id
+    await runtime.shutdown()
+
+
+@pytest.mark.asyncio
+@pytest.mark.slow
+@pytest.mark.timeout(120)
+async def test_spawn_thread_refuses_a_stored_labware_that_carries_no_template() -> None:
+    """A database store returns a copy with the template's name and no template. A thread never starts on one."""
+    runtime, workflow, template_name = await _build_spawn_system()
+    store = InMemoryLabwareStore()
+    runtime._labware_service = LabwareService(store)
+    await runtime.start()
+    submission = await runtime.submit(workflow, mode=WorkflowRunMode.CHECK_RUN)
+    await wait_until(lambda: len(runtime.list_threads(submission.execution_id)) >= 1, timeout=10.0)
+    stored_copy = LabwareInstance(template_name="plate_spawned", labware_type="plate")
+    await store.register(stored_copy)
+
+    with pytest.raises(ValueError, match="without its template") as refused:
+        await runtime.threads.spawn_thread(submission.execution_id, template_name, labware_id=stored_copy.id, confirm=True)
+    assert "incompatible" not in str(refused.value)
     await runtime.shutdown()

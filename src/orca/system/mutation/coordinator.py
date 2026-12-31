@@ -11,6 +11,8 @@ from concurrent.futures import ThreadPoolExecutor
 from orca.system.interfaces import IThreadTemplateRegistry
 from orca.workflow_models.workflows.registry_interfaces import IMethodRegistry
 from orca.system.mutation.errors import (
+    MethodBodyRaisedError,
+    MutationRefusedError,
     ActionAlreadyExecutingError,
     CannotReplaceCurrentMethodError,
     MethodAlreadyInProgressError,
@@ -64,7 +66,7 @@ class MutationCoordinator:
         for t in self._thread_manager.executing_threads:
             if t.id == thread_id:
                 return t
-        raise ValueError(f"No executing thread with id '{thread_id}'")
+        raise MutationRefusedError(f"No executing thread with id '{thread_id}'")
 
     def _validate_paused(self, thread: ExecutingLabwareThread) -> None:
         status = thread.status
@@ -100,11 +102,11 @@ class MutationCoordinator:
         self._validate_paused(thread)
         method = thread.assigned_method
         if method is None:
-            raise ValueError(
+            raise MutationRefusedError(
                 f"Thread {thread.name} has no assigned method to abort."
             )
         if method.name != method_name:
-            raise ValueError(
+            raise MutationRefusedError(
                 f"Thread {thread.name}'s current method is '{method.name}', "
                 f"not '{method_name}'."
             )
@@ -274,11 +276,14 @@ class MutationCoordinator:
             execution_id="mutation-insert",
         )
         actions: list[ActionTemplate] = []
-        async for item in template.func(dummy_ctx):
-            if isinstance(item, list):
-                actions.extend(item)
-            elif isinstance(item, ActionTemplate):
-                actions.append(item)
+        try:
+            async for item in template.func(dummy_ctx):
+                if isinstance(item, list):
+                    actions.extend(item)
+                elif isinstance(item, ActionTemplate):
+                    actions.append(item)
+        except Exception as exc:
+            raise MethodBodyRaisedError(template.name, exc) from exc
         return actions
 
     # --- Action mutation: skip + insert ---
@@ -290,7 +295,7 @@ class MutationCoordinator:
         action_command: str | None = None,
     ) -> None:
         if action_id is None and action_command is None:
-            raise ValueError("Must provide action_id or action_command")
+            raise MutationRefusedError("Must provide action_id or action_command")
         thread = self._get_thread(thread_id)
         self._validate_paused(thread)
         method = thread.assigned_method

@@ -31,7 +31,7 @@ from tests.sdk_features.kit import (
 from tests.test_helpers import wait_until
 
 # Above the sum of the waits one test makes in turn, so a slow wait fails with its own message.
-pytestmark = [pytest.mark.asyncio, pytest.mark.timeout(360)]
+pytestmark = [pytest.mark.asyncio, pytest.mark.timeout(360), pytest.mark.slow]
 
 
 def _overflows(world: FeatureWorld, execution_id: str) -> int:
@@ -44,7 +44,7 @@ async def three_contributors_one_stashed() -> tuple[FeatureWorld, Transfers, str
     transfers = Transfers()
     receiver_full = asyncio.Event()
     workflow = capacity_workflow(
-        lab, transfers, capacity=CapacityPolicy(max_contributions=1), overflow_strategy=SequentialStashStrategy(),
+        lab, transfers, capacity=CapacityPolicy(max_uses=1), overflow_strategy=SequentialStashStrategy(),
         hold_transfer=(0, receiver_full), on_either_handler=True,
     )
     world = await build_world(lab, workflow)

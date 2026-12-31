@@ -18,6 +18,7 @@ from orca.cli import output
 from orca.cli.backend import get_client, resolve_backend
 from orca.cli.client import OrcaClient
 from orca.cli.control_plane import BackendNotResolvedError, ControlPlaneError
+from orca.cli.shared import STATE
 from orca.daemon.lifecycle import DaemonInfo, detect_live_daemon
 from orca.operations.blocker_models import RemedyDTO
 from orca.operations.wire_models import HealthResponse, RuntimeStatusResponse
@@ -111,10 +112,6 @@ def _cloud_status() -> None:
 
 def status() -> None:
     """Show backend health: daemon snapshot (local) or runtime status (cloud)."""
-    # Imported here, not at module scope: `app` registers this very function,
-    # so a top-level import is a cycle that only resolves in one order.
-    from orca.cli.app import STATE
-
     try:
         backend = resolve_backend(STATE.backend)
     except BackendNotResolvedError:

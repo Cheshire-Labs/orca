@@ -10,7 +10,9 @@ from typing import List, Optional
 
 from pydantic import ValidationError
 
-from orca.runtime.setup_files import SetupFileError, file_in, read_setup_text, replace_file
+from orca.runtime.setup_files import (
+    SetupEntryExistsError, SetupEntryMissingError, SetupFileError, file_in, read_setup_text, replace_file,
+)
 from orca.variables.deployment_profile import DeploymentProfile
 
 
@@ -59,8 +61,8 @@ class FileDeploymentProfileStore:
         path = self._path_for(profile.name)
         if path.is_file() != exists:
             if exists:
-                raise KeyError(f"DeploymentProfile {profile.name!r} not found")
-            raise ValueError(f"DeploymentProfile {profile.name!r} already registered")
+                raise SetupEntryMissingError(f"DeploymentProfile {profile.name!r} not found")
+            raise SetupEntryExistsError(f"DeploymentProfile {profile.name!r} already registered")
         text = json.dumps(profile.model_dump(mode="json"), indent=2, sort_keys=True) + "\n"
         await asyncio.to_thread(replace_file, path, text)
 

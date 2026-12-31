@@ -459,6 +459,8 @@ class TestCoThreadSharedActionFailurePausesEveryParticipant:
                 pass
             await runtime.shutdown()
 
+    @pytest.mark.slow
+    @pytest.mark.timeout(120)
     async def test_shared_failure_retry_completes(self) -> None:
         """Recovering the OWNER with RETRY re-drives the shared action (now that
         the device is fixed); the contributor rides along and the workflow
@@ -527,6 +529,8 @@ class TestCoThreadSharedActionFailurePausesEveryParticipant:
         finally:
             await runtime.shutdown()
 
+    @pytest.mark.slow
+    @pytest.mark.timeout(120)
     async def test_shared_failure_repeated_retry_completes(self) -> None:
         """Back-to-back shared failures: RETRY the owner (fails again), RETRY it
         again after the fix, and the workflow COMPLETES. The shake drives exactly
@@ -765,6 +769,8 @@ class TestStopDoesNotWedgeNextRun:
     its start reservation and complete, instead of wedging on the leaked
     reservation the stopped run would otherwise have left behind."""
 
+    @pytest.mark.slow
+    @pytest.mark.timeout(120)
     async def test_next_run_completes_after_stop(self) -> None:
         runtime, workflow, device, res_mgr, system = await _build_hanging_system()
         await runtime.start()

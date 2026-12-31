@@ -11,6 +11,7 @@ from cheshire_drivers import AccessConfig, CartesianCoordinates, Teachpoint
 from cheshire_drivers.liquid_handler_models import TROUGH_WELL_ID
 from httpx import ASGITransport, AsyncClient
 
+from orca.operator_error import INTERNAL_MESSAGE
 from orca.daemon.app import create_app
 from orca.devices.shaker import Shaker
 from orca.events.event_bus import EventBus
@@ -21,11 +22,13 @@ from orca.operations.run_loading import _labware_at
 from orca.operations.run_loading_models import LoadRunLabwareRequest, LoadRunLabwareResponse, RunLabwareItem
 from orca.resource_models.plate_pad import PlatePad
 from orca.resource_models.transporter import Transporter
-from orca.sdk.build import Topology, build_system_over
+from orca.sdk.build import build_system_over
+from orca.runtime.system_build import Topology
 from orca.sdk.package import build_system
 from orca.sdk.labware import LabwareInitialState, PlateTemplate, TipRackTemplate, TroughTemplate, TubeTemplate
 from orca.sdk.workflow import MethodTemplate
-from orca.spawn import REUSE_EXISTING
+from orca.spawn import BACK_TO_START, LEAVE_IN_PLACE, REUSE_EXISTING
+from orca.workflow_models.thread_template import StartArg
 from orca.workflow_models.action_context import ActionContext
 from orca.workflow_models.action_template import ActionTemplate
 from orca.workflow_models.method_context import MethodContext
@@ -54,11 +57,14 @@ def _topology() -> Topology:
     write_access_configs(stores, [access])
     points = [
         Teachpoint(name, CartesianCoordinates(x, 0, 0, 0, 90, 180), orientation="right", access=access)
-        for x, name in ((0, "shaker_1"), (100, "pad_1"), (200, "pad_2"))
+        for x, name in ((0, "shaker_1"), (100, "pad_1"), (200, "pad_2"), (300, "pad_3"))
     ]
     arm = with_teachpoints(Transporter("arm"), write_teachpoints(stores, "arm", points))
     return Topology(
-        locations={"shaker_1": Shaker("shaker_1"), "pad_1": PlatePad("pad_1"), "pad_2": PlatePad("pad_2")},
+        locations={
+            "shaker_1": Shaker("shaker_1"), "pad_1": PlatePad("pad_1"), "pad_2": PlatePad("pad_2"),
+            "pad_3": PlatePad("pad_3"),
+        },
         transporters=[arm],
     )
 
@@ -75,8 +81,15 @@ async def client(labware_seen: CollectorSink) -> AsyncIterator[AsyncClient]:
         yield c
 
 
+@pytest_asyncio.fixture
+async def listed_client(labware_seen: CollectorSink) -> AsyncIterator[AsyncClient]:
+    """The same workflow with the sample thread starting from a list of two pads."""
+    async with _serving(labware_seen, ["pad_1", "pad_3"]) as c:
+        yield c
+
+
 @asynccontextmanager
-async def _serving(labware_seen: CollectorSink, sample_start: str) -> AsyncIterator[AsyncClient]:
+async def _serving(labware_seen: CollectorSink, sample_start: StartArg) -> AsyncIterator[AsyncClient]:
     topology = _topology()
     sample = PlateTemplate("sample", labware_type=PLATE, initial_state=LabwareInitialState(uniform_volume=150.0))
     tips = TipRackTemplate("tips", labware_type=TIPS, with_tips=True)
@@ -91,7 +104,7 @@ async def _serving(labware_seen: CollectorSink, sample_start: str) -> AsyncItera
     async def shake_step(ctx: MethodContext) -> AsyncGenerator[ActionTemplate, None]:
         yield shake
 
-    @orca.thread(labware=sample, start=sample_start, end="pad_1")
+    @orca.thread(labware=sample, start=sample_start, end=(BACK_TO_START, LEAVE_IN_PLACE))
     async def sample_journey(ctx: ThreadContext) -> AsyncGenerator[MethodTemplate, None]:
         yield shake_step
 
@@ -161,6 +174,13 @@ async def test_with_no_items_every_thread_put_down_before_the_run_is_loaded(clie
     assert {name: where[i] for name, i in loaded.items()} == {"sample": "pad_1", "tips": "pad_2"}
 
 
+async def test_a_thread_with_a_start_list_gets_a_labware_on_each_listed_spot(listed_client: AsyncClient) -> None:
+    result = await _load(listed_client, [SAMPLE])
+
+    where = await _where(listed_client)
+    assert sorted(where[item.labware_id] or "" for item in result.loaded) == ["pad_1", "pad_3"]
+
+
 async def test_reused_labware_already_in_place_is_kept_as_it_is(client: AsyncClient) -> None:
     tips = _loaded(await _load(client, [TIP_RACK]))["tips"]
 
@@ -192,18 +212,32 @@ async def test_a_spot_holding_another_kind_of_labware_is_named_as_one_to_remove(
     assert await _where(client) == {other: "pad_1"}
 
 
-async def test_loading_never_takes_labware_off_the_record(client: AsyncClient) -> None:
-    await _load(client, [])
-    before = await _where(client)
+async def test_loading_never_takes_labware_off_the_record(listed_client: AsyncClient) -> None:
+    await _load(listed_client, [])
+    before = await _where(listed_client)
 
-    again = await _load(client, [])
-    each = await _load(client, [SAMPLE, TIP_RACK])
+    again = await _load(listed_client, [])
+    each = await _load(listed_client, [SAMPLE, TIP_RACK])
 
-    assert await _where(client) == before
+    assert await _where(listed_client) == before
     assert again.cleared == [] and each.cleared == []
     assert again.loaded == [] and each.loaded == []
-    assert [o.position_id for o in again.occupied] == ["pad_1"]
+    assert sorted(o.position_id for o in again.occupied) == ["pad_1", "pad_3"]
     assert [k.position_id for k in again.kept] == ["pad_2"]
+
+
+async def test_one_spot_of_a_start_list_is_loaded_when_the_item_names_it(listed_client: AsyncClient) -> None:
+    result = await _load(listed_client, [RunLabwareItem(thread_template_name="sample", position_id="pad_3")])
+
+    assert [(item.thread_template_name, item.position_id) for item in result.loaded] == [("sample", "pad_3")]
+    assert list((await _where(listed_client)).values()) == ["pad_3"]
+
+
+async def test_a_spot_the_thread_does_not_start_on_is_refused(listed_client: AsyncClient) -> None:
+    result = await _load(listed_client, [RunLabwareItem(thread_template_name="sample", position_id="pad_2")])
+
+    assert _failed(result) == [("sample", "validation_error")]
+    assert await _where(listed_client) == {}
 
 
 async def test_a_thread_not_put_down_before_the_run_is_refused(client: AsyncClient) -> None:
@@ -234,7 +268,10 @@ async def test_an_item_that_fails_does_not_stop_the_others(client: AsyncClient) 
     assert _failed(result) == [("tips", "validation_error"), ("nope", "thread_template_not_found")]
 
 
-async def test_an_unexpected_error_answers_that_item_and_the_rest_go_on(client: AsyncClient) -> None:
+async def test_an_unexpected_error_answers_that_item_and_the_rest_go_on(
+    client: AsyncClient, caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Its own text is an internal detail: the operator reads the generic message, and the log keeps the cause."""
     register = RegisterLabwareOperation.run
 
     async def broken_for_the_sample(op: RegisterLabwareOperation, req: RegisterLabwareRequest) -> RegisterLabwareResponse:
@@ -246,8 +283,9 @@ async def test_an_unexpected_error_answers_that_item_and_the_rest_go_on(client: 
         result = await _load(client, [])
 
     assert [(i.thread_template_name, i.code, i.message) for i in result.not_loaded] == [
-        ("sample", "internal_error", "the store went away"),
+        ("sample", "internal_error", INTERNAL_MESSAGE),
     ]
+    assert "the store went away" in caplog.text
     assert list(_loaded(result)) == ["tips"]
 
 

@@ -2,7 +2,7 @@
 
 When a device-bridge WebSocket disconnects with a command in flight, the
 controller holds the pending future and arms a disconnect timer. A
-reconnect within the grace fails the command with ``DeviceOfflineError``
+reconnect within the grace fails the command with ``CommandLostError``
 and nothing is sent again; so does the grace running out. Every device
 gets the same grace.
 """

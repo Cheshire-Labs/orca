@@ -15,18 +15,19 @@ from orca.modes.device_modes import DeviceMode
 
 import pytest
 
-from orca.gateway.controller.command_kind import CommandKind
-from orca.gateway import operator_commands
+from orca.device_commands.command_kind import CommandKind
+from orca.runtime.operator import commands as operator_commands
 from orca.gateway.controller.controller import DeviceController
-from orca.gateway.device_fault import FAULTED_STATUS, DeviceFaultOutcome
-from orca.gateway.controller.exceptions import (
+from orca.device_commands.device_fault import FAULTED_STATUS, DeviceFaultOutcome
+from orca.device_commands.exceptions import (
     CommandExecutionError,
+    CommandLostError,
     CommandTimeoutError,
     DeviceFaultedError,
     DeviceOfflineError,
     InvalidCommandError,
 )
-from orca.gateway.registry.snapshot import DeviceSnapshot
+from orca.device_commands.snapshot import DeviceSnapshot
 from orca.operations.wire_models import DeviceRegistryEntryResponse
 from orca.operations.wire_models import (
     DeviceRegistryEntryResponse as CliDeviceRegistryEntryDTO,
@@ -125,6 +126,14 @@ class TestACommandThatFailsLatchesAFault:
         assert fault.may_still_be_moving is False
         assert "Stall or Collision Detected" in fault.error
 
+    async def test_a_driver_failure_latches_a_fault_under_the_drivers_own_class(
+        self, controller: DeviceController,
+    ) -> None:
+        await _run_and_fail(controller, CommandExecutionError("Stall or Collision Detected", "StallError"))
+
+        fault = controller.fault("flex_1")
+        assert fault is not None and fault.error_type == "StallError"
+
     async def test_a_timeout_latches_an_unknown_fault(
         self, controller: DeviceController,
     ) -> None:
@@ -138,7 +147,7 @@ class TestACommandThatFailsLatchesAFault:
     async def test_a_device_that_drops_and_stays_away_latches_an_unknown_fault(
         self, controller: DeviceController,
     ) -> None:
-        await _run_and_fail(controller, DeviceOfflineError("flex_1 disconnected"))
+        await _run_and_fail(controller, CommandLostError("flex_1 disconnected"))
 
         fault = controller.fault("flex_1")
         assert fault is not None
@@ -734,7 +743,7 @@ class TestTheFailureSaysWhetherTheDeviceMayHaveMoved:
 
     async def test_a_command_lost_when_the_device_dropped_may_have_moved(self, controller: DeviceController) -> None:
         """The device took the command and then went away, so nobody knows whether it ran."""
-        error = DeviceOfflineError("Command lost during reconnect")
+        error = CommandLostError("Command lost during reconnect")
 
         await _run_and_fail(controller, error, command="aspirate")
 

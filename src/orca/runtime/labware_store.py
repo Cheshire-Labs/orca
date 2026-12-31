@@ -5,6 +5,7 @@ Tests use it; a server passes a database store.
 
 import time
 
+from cheshire_drivers.plate_side import PlateOrientation
 from orca.resource_models.labware import LabwareInstance
 from orca.runtime.errors import LabwareNotFoundError
 
@@ -16,12 +17,23 @@ class InMemoryLabwareStore:
         self._by_id: dict[str, LabwareInstance] = {}
         self._by_barcode: dict[str, str] = {}
         self._locations: dict[str, str] = {}
+        self._allows_turned: dict[str, PlateOrientation] = {}
         self._location_history: dict[str, list[tuple[str, str | None, float]]] = {}
+        self._used_by: dict[str, str] = {}
 
     async def register(self, instance: LabwareInstance, execution_id: str | None = None) -> None:
+        if instance.id in self._used_by:
+            instance.used_by_execution_id = self._used_by[instance.id]
         self._by_id[instance.id] = instance
         if instance.barcode is not None:
             self._by_barcode[instance.barcode] = instance.id
+
+    async def mark_used_by(self, labware_id: str, execution_id: str) -> None:
+        instance = self._by_id.get(labware_id)
+        if instance is None:
+            return
+        self._used_by[labware_id] = execution_id
+        instance.used_by_execution_id = execution_id
 
     async def get_by_id(self, labware_id: str) -> LabwareInstance | None:
         return self._by_id.get(labware_id)
@@ -32,17 +44,23 @@ class InMemoryLabwareStore:
             return None
         return self._by_id.get(labware_id)
 
-    async def update_location(self, labware_id: str, position_id: str) -> None:
+    async def update_location(
+        self, labware_id: str, position_id: str, orientation: PlateOrientation = PlateOrientation(),
+    ) -> None:
         if labware_id not in self._by_id:
             raise LabwareNotFoundError(labware_id)
         previous = self._locations.get(labware_id)
         self._locations[labware_id] = position_id
+        self._allows_turned[labware_id] = orientation
         self._location_history.setdefault(labware_id, []).append(
             (position_id, previous, time.time()),
         )
 
     async def clear_location(self, labware_id: str) -> None:
         self._locations.pop(labware_id, None)
+
+    async def get_orientation(self, labware_id: str) -> PlateOrientation:
+        return self._allows_turned.get(labware_id, PlateOrientation())
 
     def get_location(self, labware_id: str) -> str | None:
         return self._locations.get(labware_id)

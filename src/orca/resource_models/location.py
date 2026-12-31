@@ -45,9 +45,17 @@ class ILabwareLocationObserver(ABC):
         """
         pass
 
+class ICarriage(ABC):
+    """One pad that slides between stations, such as a translator's."""
+
+    async def bring_carriage_to(self, position_id: str) -> None:
+        """Slide the pad to ``position_id`` unless Orca's record already has it there."""
+
+
 class Location(ILabwarePlaceable):
     def __init__(self, position_id: str, resource: Optional[ILabwarePlaceable] = None) -> None:
         self._position_id = position_id
+        self._carriage: ICarriage | None = None
         self._resource: ILabwarePlaceable = resource if resource else PlatePad(position_id)
         self._options: Dict[str, Any] = {}
         self._resource_observers: List[IResourceLocationObserver] = []
@@ -184,6 +192,14 @@ class Location(ILabwarePlaceable):
     def supports_deadlock_resolution(self) -> bool:
         """Delegate to the underlying resource."""
         return self._resource.supports_deadlock_resolution
+
+    @property
+    def allows_turned(self) -> bool:
+        return self._resource.allows_turned
+
+    @property
+    def is_a_gripper(self) -> bool:
+        return self._resource.is_a_gripper
     
     def set_options(self, options: Dict[str, Any]) -> None:
         self._options = options
@@ -235,7 +251,13 @@ class Location(ILabwarePlaceable):
                 labware.name if labware is not None else None,
             )
 
+    def is_a_station_of(self, carriage: ICarriage) -> None:
+        self._carriage = carriage
+
     async def prepare_for_place(self, labware: LabwareInstance | None, mover: IPlateMover) -> None:
+        # The pad's own carry boards at another station; sliding it here first would carry the plate both ways.
+        if self._carriage is not None and mover is not self._carriage:
+            await self._carriage.bring_carriage_to(self._position_id)
         await self._resource.prepare_for_place(labware, mover)
 
     async def prepare_for_pick(self, labware: LabwareInstance | None, mover: IPlateMover) -> None:

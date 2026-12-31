@@ -115,8 +115,8 @@ def describe_thread(name: str = typer.Argument(..., help="Thread template name."
     output.emit_json(match.model_dump(mode="json"))
     output.emit_kv(f"thread {match.name}", [
         ("labware", match.labware_template_name),
-        ("start", match.start_position_id),
-        ("end", ", ".join(match.end_position_ids)),
+        ("start", ", ".join(match.start_position_ids)),
+        ("end", "back to its start" if match.ends_back_to_start else ", ".join(match.end_position_ids)),
         ("put down before the run", "yes" if match.placed_before_run else "no"),
         ("starts holding", "not declared" if match.initial_state is None else match.initial_state.model_dump_json(exclude_defaults=True)),
     ])

@@ -26,8 +26,8 @@ from orca.runtime.runtime_interface import ISystemRuntime
 from orca.runtime.runtime_state import RuntimeState
 from orca.runtime.sinks import CollectorSink
 from orca.runtime.system_runtime import SystemRuntime
-from orca.sdk.build import Topology
-from orca.spawn import LEAVE_IN_PLACE
+from orca.runtime.system_build import Topology
+from orca.spawn import BACK_TO_START, LEAVE_IN_PLACE
 from orca.state.ops_store import OpsHistorySearchQuery
 from orca.workflow_models.action_context import ActionContext
 from orca.workflow_models.action_template import ActionTemplate
@@ -50,6 +50,7 @@ _WORKFLOWS = {
     "left_on_system": f"{_HERE}:build_workflow",
     "fails_on_the_shaker": f"{_HERE}:build_failing_workflow",
     "slow_left_on_system": f"{_HERE}:build_slow_workflow",
+    "two_spots": f"{_HERE}:build_two_spot_workflow",
 }
 _RESIDENT_VOLUMES = {"A1": 50.0, "B2": 75.0}
 
@@ -118,6 +119,28 @@ def build_slow_workflow(topology: Topology) -> WorkflowTemplate:
         wf.start(plate_journey)
 
     return slow_left_on_system
+
+
+def build_two_spot_workflow(topology: Topology) -> WorkflowTemplate:
+    """Shakes a plate and takes it home; its two start spots let two runs go at once."""
+    plate = create_test_plate_template("plate_96")
+
+    @orca.action(device=topology.pool("shaker1"), inputs=[plate])
+    async def shake_action(ctx: ActionContext) -> None:
+        await ctx.device().shake(duration=1, speed=500)
+
+    @orca.method
+    async def shake_method(ctx: MethodContext) -> AsyncGenerator[ActionTemplate, None]:
+        yield shake_action
+
+    @orca.thread(labware=plate, start=["pad1", "pad2"], end=BACK_TO_START)
+    async def plate_journey(ctx: ThreadContext) -> AsyncGenerator[IMethodTemplate, None]:
+        yield shake_method
+
+    @orca.workflow(name="two_spots")
+    def two_spots(wf: WorkflowContext) -> None:
+        wf.start(plate_journey)
+    return two_spots
 
 
 def build_failing_workflow(topology: Topology) -> WorkflowTemplate:
@@ -214,6 +237,7 @@ async def _run_id_of(daemon: _Daemon, execution_id: str) -> str:
 
 
 @pytest.mark.timeout(120)
+@pytest.mark.slow
 async def test_a_check_run_leaves_the_real_plates_and_volumes_unchanged() -> None:
     async with _daemon() as daemon:
         resident = await _resident_plate(daemon)
@@ -231,6 +255,7 @@ async def test_a_check_run_leaves_the_real_plates_and_volumes_unchanged() -> Non
 
 
 @pytest.mark.timeout(120)
+@pytest.mark.slow
 async def test_a_check_runs_store_is_kept_with_the_copy_and_what_the_run_did() -> None:
     async with _daemon() as daemon:
         resident = await _resident_plate(daemon)
@@ -251,6 +276,7 @@ async def test_a_check_runs_store_is_kept_with_the_copy_and_what_the_run_did() -
 
 
 @pytest.mark.timeout(120)
+@pytest.mark.slow
 async def test_a_plate_added_after_a_check_run_is_not_in_its_store() -> None:
     async with _daemon() as daemon:
         execution_id = await _check_run(daemon)
@@ -266,6 +292,7 @@ async def test_a_plate_added_after_a_check_run_is_not_in_its_store() -> None:
 
 
 @pytest.mark.timeout(180)
+@pytest.mark.slow
 async def test_back_to_back_check_runs_each_start_from_the_real_record() -> None:
     async with _daemon() as daemon:
         first = await _check_run(daemon)
@@ -286,6 +313,7 @@ async def test_back_to_back_check_runs_each_start_from_the_real_record() -> None
 
 
 @pytest.mark.timeout(120)
+@pytest.mark.slow
 async def test_a_check_run_is_in_the_run_list_after_it_ends() -> None:
     async with _daemon() as daemon:
         execution_id = await _check_run(daemon)
@@ -295,6 +323,7 @@ async def test_a_check_run_is_in_the_run_list_after_it_ends() -> None:
 
 
 @pytest.mark.timeout(120)
+@pytest.mark.slow
 async def test_a_check_runs_events_are_stored_and_read_by_its_execution() -> None:
     """Its log goes in the normal run list, so `GET /api/events` reads it as Orca AI's does."""
     async with _daemon() as daemon:
@@ -315,6 +344,7 @@ async def test_a_check_runs_events_are_stored_and_read_by_its_execution() -> Non
 
 
 @pytest.mark.timeout(120)
+@pytest.mark.slow
 async def test_a_check_run_is_recorded_ended_only_after_its_events_are_saved(monkeypatch: pytest.MonkeyPatch) -> None:
     async with _daemon() as daemon:
         gate = asyncio.Event()
@@ -350,6 +380,7 @@ async def test_a_check_run_is_recorded_ended_only_after_its_events_are_saved(mon
 
 
 @pytest.mark.timeout(240)
+@pytest.mark.slow
 async def test_only_the_newest_check_runs_are_kept(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr("orca.runtime.runtime_holder.CHECK_RUNS_KEPT", 2)
     async with _daemon() as daemon:
@@ -441,6 +472,7 @@ async def test_a_check_runs_incident_is_read_by_its_execution_stays_in_its_store
 
 
 @pytest.mark.timeout(120)
+@pytest.mark.slow
 async def test_a_finished_check_runs_plates_and_volumes_are_read_by_its_execution() -> None:
     async with _daemon() as daemon:
         resident = await _resident_plate(daemon)
@@ -464,11 +496,12 @@ async def test_a_check_run_that_is_not_kept_is_not_found() -> None:
 
 
 @pytest.mark.timeout(120)
+@pytest.mark.slow
 async def test_a_check_run_submitted_while_one_runs_joins_its_runtime_and_store() -> None:
     async with _daemon() as daemon:
-        simple = {"workflow_name": "simple_workflow", "run_mode": "CHECK_RUN"}
-        first = await daemon.client.post("/api/executions", json=simple)
-        second = await daemon.client.post("/api/executions", json=simple)
+        two_spots = {"workflow_name": "two_spots", "run_mode": "CHECK_RUN"}
+        first = await daemon.client.post("/api/executions", json=two_spots)
+        second = await daemon.client.post("/api/executions", json=two_spots)
         assert first.status_code == 200, first.text
         assert second.status_code == 200, second.text
         executions = (first.json()["execution_id"], second.json()["execution_id"])
@@ -482,6 +515,7 @@ async def test_a_check_run_submitted_while_one_runs_joins_its_runtime_and_store(
 
 
 @pytest.mark.timeout(120)
+@pytest.mark.slow
 async def test_a_plate_the_check_run_disposed_is_read_where_the_run_left_it() -> None:
     async with _daemon() as daemon:
         submitted = await daemon.client.post(
@@ -506,6 +540,7 @@ async def test_a_plate_the_check_run_disposed_is_read_where_the_run_left_it() ->
 
 
 @pytest.mark.timeout(120)
+@pytest.mark.slow
 async def test_a_check_run_never_registers_on_the_real_device_gateway(monkeypatch: pytest.MonkeyPatch) -> None:
     async with _daemon() as daemon:
         controller = daemon.state.connections.gateway.controller
@@ -519,6 +554,7 @@ async def test_a_check_run_never_registers_on_the_real_device_gateway(monkeypatc
 
 
 @pytest.mark.timeout(120)
+@pytest.mark.slow
 async def test_a_plate_an_operator_registers_during_a_check_run_goes_to_the_real_record() -> None:
     HOLD["released"] = False
     async with _daemon() as daemon:
@@ -542,6 +578,7 @@ async def test_a_plate_an_operator_registers_during_a_check_run_goes_to_the_real
 
 
 @pytest.mark.timeout(240)
+@pytest.mark.slow
 async def test_pruning_deletes_only_check_run_records(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr("orca.runtime.runtime_holder.CHECK_RUNS_KEPT", 1)
     async with _daemon() as daemon:
@@ -557,6 +594,7 @@ async def test_pruning_deletes_only_check_run_records(monkeypatch: pytest.Monkey
 
 
 @pytest.mark.timeout(120)
+@pytest.mark.slow
 async def test_the_run_list_marks_a_check_run() -> None:
     async with _daemon() as daemon:
         execution_id = await _check_run(daemon)
@@ -569,6 +607,7 @@ async def test_the_run_list_marks_a_check_run() -> None:
 
 
 @pytest.mark.timeout(120)
+@pytest.mark.slow
 async def test_a_check_run_whose_executions_have_finished_does_not_hold_up_an_unload(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -600,6 +639,7 @@ async def test_a_check_run_whose_executions_have_finished_does_not_hold_up_an_un
 
 
 @pytest.mark.timeout(120)
+@pytest.mark.slow
 async def test_an_unload_waits_for_a_check_run_that_is_still_shutting_down(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -637,6 +677,7 @@ async def test_an_unload_waits_for_a_check_run_that_is_still_shutting_down(
 
 
 @pytest.mark.timeout(120)
+@pytest.mark.slow
 async def test_a_check_run_sends_none_of_its_commands_or_labware_writes_to_the_daemons_sinks() -> None:
     """A check run's commands and record writes stay in the check run."""
     async with _daemon() as daemon:
@@ -670,6 +711,7 @@ async def _ended_check_run_submission(daemon: _Daemon) -> tuple[str, str]:
 
 
 @pytest.mark.timeout(120)
+@pytest.mark.slow
 async def test_a_finished_check_runs_submission_is_still_listed_and_read() -> None:
     async with _daemon() as daemon:
         submission_id, execution_id = await _ended_check_run_submission(daemon)
@@ -687,6 +729,7 @@ async def test_a_finished_check_runs_submission_is_still_listed_and_read() -> No
 
 
 @pytest.mark.timeout(240)
+@pytest.mark.slow
 async def test_a_pruned_check_runs_submission_is_gone(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr("orca.runtime.runtime_holder.CHECK_RUNS_KEPT", 1)
     async with _daemon() as daemon:

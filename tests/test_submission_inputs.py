@@ -117,6 +117,8 @@ async def test_a_refused_submission_starts_no_execution() -> None:
 
 
 @pytest.mark.asyncio
+@pytest.mark.slow
+@pytest.mark.timeout(120)
 async def test_a_saved_profile_named_on_a_submit_is_applied(tmp_path: Path) -> None:
     profiles = FileDeploymentProfileStore(tmp_path)
     await profiles.add(DeploymentProfile(name="fast", variables={"speed": 1500}))

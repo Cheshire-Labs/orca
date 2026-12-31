@@ -81,6 +81,21 @@ def test_a_transporter_is_assigned_like_any_device(tmp_path: Path) -> None:
     assert [(device.name, device.kind, device.setup.client) for device in assigned] == [("pf400_1", "transporter", "lab_pc")]
 
 
+def test_an_arms_travel_width_reaches_its_driver_unchanged(tmp_path: Path) -> None:
+    pf400 = '{"client": "lab_pc", "arm": {"closed_gripper_position": 76.5, "travel_gripper_position": 92.0}}'
+
+    assigned = assign_devices([Transporter("pf400_1")], _store(tmp_path, pf400_1=pf400))
+
+    assert assigned[0].setup.arm == {"closed_gripper_position": 76.5, "travel_gripper_position": 92.0}
+
+
+def test_an_arm_block_whose_travel_width_is_not_a_number_is_refused_when_the_package_loads(tmp_path: Path) -> None:
+    pf400 = '{"client": "lab_pc", "arm": {"travel_gripper_position": "wide"}}'
+
+    with pytest.raises(ValueError, match="travel_gripper_position"):
+        assign_devices([Transporter("pf400_1")], _store(tmp_path, pf400_1=pf400))
+
+
 def test_a_setup_file_names_the_client_that_runs_the_device(tmp_path: Path) -> None:
     assigned = assign_devices([Sealer("sealer_1")], _store(tmp_path, sealer_1=_LAB_PC_SEALER))
 

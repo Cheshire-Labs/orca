@@ -25,14 +25,12 @@ from contextlib import contextmanager
 from typing import ClassVar
 from orca.modes.run_modes import current_run_mode, mode_scope
 from pydantic import BaseModel
-from orca.operations.error_codes import ErrorCode
-from orca.operations.protocol import OperationError, confirm_refused
-from orca.gateway.controller.exceptions import DeviceError, DeviceLockedError, DeviceUnknownError
-from orca.gateway.device_command_runner import IDeviceCommandRunner
-from orca.operations.device_commands import device_error, device_not_found
+from orca.operations.protocol import confirm_refused
+from orca.runtime.operator.runner import IOperatorDeviceCommands
 from orca.state.confirm_refusals import ConfirmRefusedError
+from orca.state.records import Head
 from orca.runtime.runtime_interface import ISystemRuntime
-from orca.system.system_interface import DeckComparison
+from orca.system.deck_reconcile import DeckComparison
 from orca.operations.device_models import (
     ClearDeviceFaultRequest,
     ClearDeviceFaultResponse,
@@ -61,10 +59,6 @@ from orca.operations.device_models import (
     TakeDeviceControlRequest,
     TakeDeviceControlResponse,
 )
-from orca.runtime.facades.device_modes import (
-    DeviceHasNoRealDriverError,
-    ModeSwitchDuringRunError,
-)
 
 
 # -- InitializeDevice -------------------------------------------------------
@@ -78,19 +72,12 @@ def _one_mode(runtime: ISystemRuntime) -> Iterator[None]:
 
 
 async def _lifecycle(
-    runtime: ISystemRuntime, devices: IDeviceCommandRunner, device_name: str, command: str, reason: str | None,
+    runtime: ISystemRuntime, devices: IOperatorDeviceCommands, device_name: str, command: str, reason: str | None,
 ) -> None:
     """An operator's initialize, connect or disconnect: through the runner, then the deck brought in line."""
-    try:
-        with _one_mode(runtime):
-            await devices.run_named(device_name, command, {}, reason=reason)
-            await runtime.devices.after_lifecycle(device_name, command)
-    except (DeviceUnknownError, KeyError) as exc:
-        raise device_not_found(device_name) from exc
-    except DeviceError as exc:
-        raise device_error(exc, device_name) from exc
-    except RuntimeError as exc:
-        raise OperationError.of(ErrorCode.CONFLICT, str(exc)) from exc
+    with _one_mode(runtime):
+        await devices.run_named(device_name, command, {}, reason=reason)
+        await runtime.devices.after_lifecycle(device_name, command)
 
 
 class InitializeDeviceOperation:
@@ -98,7 +85,7 @@ class InitializeDeviceOperation:
     Response: ClassVar[type[BaseModel]] = INITIALIZE_DEVICE_ROUTE.response
     binding: ClassVar[RestBinding] = INITIALIZE_DEVICE_ROUTE.binding
 
-    def __init__(self, *, runtime: ISystemRuntime, devices: IDeviceCommandRunner) -> None:
+    def __init__(self, *, runtime: ISystemRuntime, devices: IOperatorDeviceCommands) -> None:
         self._runtime = runtime
         self._devices = devices
 
@@ -116,7 +103,7 @@ class ConnectDeviceOperation:
     Response: ClassVar[type[BaseModel]] = CONNECT_DEVICE_ROUTE.response
     binding: ClassVar[RestBinding] = CONNECT_DEVICE_ROUTE.binding
 
-    def __init__(self, *, runtime: ISystemRuntime, devices: IDeviceCommandRunner) -> None:
+    def __init__(self, *, runtime: ISystemRuntime, devices: IOperatorDeviceCommands) -> None:
         self._runtime = runtime
         self._devices = devices
 
@@ -131,7 +118,7 @@ class DisconnectDeviceOperation:
     Response: ClassVar[type[BaseModel]] = DISCONNECT_DEVICE_ROUTE.response
     binding: ClassVar[RestBinding] = DISCONNECT_DEVICE_ROUTE.binding
 
-    def __init__(self, *, runtime: ISystemRuntime, devices: IDeviceCommandRunner) -> None:
+    def __init__(self, *, runtime: ISystemRuntime, devices: IOperatorDeviceCommands) -> None:
         self._runtime = runtime
         self._devices = devices
 
@@ -154,26 +141,17 @@ class ReconcileDeckOperation:
     Response: ClassVar[type[BaseModel]] = RECONCILE_DECK_ROUTE.response
     binding: ClassVar[RestBinding] = RECONCILE_DECK_ROUTE.binding
 
-    def __init__(self, *, runtime: ISystemRuntime, devices: IDeviceCommandRunner) -> None:
+    def __init__(self, *, runtime: ISystemRuntime, devices: IOperatorDeviceCommands) -> None:
         self._runtime = runtime
         self._devices = devices
 
     async def run(self, req: ReconcileDeckRequest) -> ReconcileDeckResponse:
-        try:
-            # Held as every operator command is, so the engine cannot take the deck while it is pushed.
-            with _one_mode(self._runtime):
-                async with self._devices.hold(req.device_id):
-                    comparison = await self._runtime.devices.reconcile_deck(
-                        req.device_id, reason=req.reason, confirm=True,
-                    )
-        except DeviceUnknownError as exc:
-            raise device_not_found(req.device_id) from exc
-        except DeviceError as exc:
-            raise device_error(exc, req.device_id) from exc
-        except KeyError as exc:
-            raise device_not_found(req.device_id) from exc
-        except ValueError as exc:
-            raise OperationError.validation_error(str(exc)) from exc
+        # Held as every operator command is, so the engine cannot take the deck while it is pushed.
+        with _one_mode(self._runtime):
+            async with self._devices.hold(req.device_id):
+                comparison = await self._runtime.devices.reconcile_deck(
+                    req.device_id, reason=req.reason, confirm=True,
+                )
         if comparison is None:
             return ReconcileDeckResponse(device_name=req.device_id)
         return ReconcileDeckResponse(
@@ -216,12 +194,9 @@ class TakeDeviceControlOperation:
     async def run(
         self, req: TakeDeviceControlRequest,
     ) -> TakeDeviceControlResponse:
-        try:
-            await self._runtime.devices.take_external_control(
-                req.device_id, reason=req.reason, confirm=True,
-            )
-        except KeyError as exc:
-            raise device_not_found(req.device_id) from exc
+        await self._runtime.devices.take_external_control(
+            req.device_id, reason=req.reason, confirm=True,
+        )
         return TakeDeviceControlResponse(device_name=req.device_id)
 
 
@@ -237,12 +212,9 @@ class ReleaseDeviceControlOperation:
     async def run(
         self, req: ReleaseDeviceControlRequest,
     ) -> ReleaseDeviceControlResponse:
-        try:
-            await self._runtime.devices.release_external_control(
-                req.device_id, reason=req.reason, confirm=True,
-            )
-        except KeyError as exc:
-            raise device_not_found(req.device_id) from exc
+        await self._runtime.devices.release_external_control(
+            req.device_id, reason=req.reason, confirm=True,
+        )
         return ReleaseDeviceControlResponse(device_name=req.device_id)
 
 
@@ -265,12 +237,9 @@ class ClearDeviceFaultOperation:
     async def run(
         self, req: ClearDeviceFaultRequest,
     ) -> ClearDeviceFaultResponse:
-        try:
-            cleared = await self._runtime.devices.clear_fault(
-                req.device_id, reason=req.reason, confirm=True,
-            )
-        except KeyError as exc:
-            raise device_not_found(req.device_id) from exc
+        cleared = await self._runtime.devices.clear_fault(
+            req.device_id, reason=req.reason, confirm=True,
+        )
         if cleared is None:
             return ClearDeviceFaultResponse(
                 status="no_fault", device_name=req.device_id,
@@ -299,14 +268,9 @@ class CompareDeckOperation:
         self._runtime = runtime
 
     async def run(self, req: CompareDeckRequest) -> CompareDeckResponse:
-        try:
-            comparison = await self._runtime.devices.compare_deck(
-                req.device_id,
-            )
-        except KeyError as exc:
-            raise device_not_found(req.device_id) from exc
-        except ValueError as exc:
-            raise OperationError.validation_error(str(exc)) from exc
+        comparison = await self._runtime.devices.compare_deck(
+            req.device_id,
+        )
         return CompareDeckResponse(
             device_name=comparison.device_name,
             agrees=comparison.agrees,
@@ -325,15 +289,12 @@ class GetMountedTipsOperation:
         self._runtime = runtime
 
     async def run(self, req: GetMountedTipsRequest) -> GetMountedTipsResponse:
-        try:
-            mounted = await self._runtime.devices.get_mounted_tips(req.device_id)
-        except KeyError as exc:
-            raise device_not_found(req.device_id) from exc
+        mounted = await self._runtime.devices.get_mounted_tips(req.device_id)
         return GetMountedTipsResponse(
             device_name=req.device_id,
             mounted=[
                 MountedTipReadDTO(
-                    channel=channel, tip_rack=tip.tip_rack, position=tip.position, head=tip.head.value,
+                    channel=channel, tip_rack=tip.tip_rack, position=tip.position, head=tip.head,
                     channel_is_inferred=tip.channel_is_inferred,
                 )
                 for carried in (mounted.by_channel, mounted.head96)
@@ -352,17 +313,12 @@ class SetMountedTipsOperation:
         self._runtime = runtime
 
     async def run(self, req: SetMountedTipsRequest) -> MountedTipsMutationResponse:
-        try:
-            await self._runtime.devices.set_mounted_tips(
-                req.device_id,
-                {m.channel: (m.tip_rack, m.position) for m in req.mounted if m.head == "channels"},
-                head96={m.channel: (m.tip_rack, m.position) for m in req.mounted if m.head == "head96"},
-                reason=req.reason, confirm=True,
-            )
-        except KeyError as exc:
-            raise device_not_found(req.device_id) from exc
-        except ValueError as exc:
-            raise OperationError.validation_error(str(exc)) from exc
+        await self._runtime.devices.set_mounted_tips(
+            req.device_id,
+            {m.channel: (m.tip_rack, m.position) for m in req.mounted if m.head is Head.CHANNELS},
+            head96={m.channel: (m.tip_rack, m.position) for m in req.mounted if m.head is Head.HEAD96},
+            reason=req.reason, confirm=True,
+        )
         return MountedTipsMutationResponse(device_name=req.device_id)
 
 
@@ -379,12 +335,8 @@ class ConfirmMountedTipsOperation:
             await self._runtime.devices.confirm_mounted_tips(
                 req.device_id, reason=req.reason, confirm=True,
             )
-        except KeyError as exc:
-            raise device_not_found(req.device_id) from exc
         except ConfirmRefusedError as exc:
             raise confirm_refused(exc, device_name=req.device_id) from exc
-        except ValueError as exc:
-            raise OperationError.validation_error(str(exc)) from exc
         return MountedTipsMutationResponse(device_name=req.device_id)
 
 
@@ -398,25 +350,7 @@ class SetDeviceModeOperation:
         self._runtime = runtime
 
     async def run(self, req: SetDeviceModeRequest) -> SetDeviceModeResponse:
-        try:
-            switch = await self._runtime.switch_device_mode(req.device_id, req.mode, confirm=req.confirm)
-        except KeyError as exc:
-            raise device_not_found(req.device_id) from exc
-        except DeviceHasNoRealDriverError as exc:
-            raise OperationError.of(
-                ErrorCode.DEVICE_HAS_NO_REAL_DRIVER,
-                str(exc),
-                device_name=req.device_id,
-            ) from exc
-        except ModeSwitchDuringRunError as exc:
-            raise OperationError.of(
-                ErrorCode.MODE_SWITCH_DURING_RUN,
-                str(exc),
-                device_name=req.device_id,
-                execution_ids=[run.execution_id for run in exc.runs],
-            ) from exc
-        except DeviceLockedError as exc:
-            raise device_error(exc, req.device_id) from exc
+        switch = await self._runtime.switch_device_mode(req.device_id, req.mode, confirm=req.confirm)
         return SetDeviceModeResponse(
             device_name=req.device_id,
             mode=req.mode,

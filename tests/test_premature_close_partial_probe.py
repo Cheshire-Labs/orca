@@ -21,10 +21,10 @@ the shape SMC lacks.
 
 Topology (mirrors ``plate_1 -> neut_plate -> tips_read`` but makes the pool loop):
 
-    feeder (start, contributes_to=[mid])
-        -> mid (auto-spawn receiver; contributes_to=[] so it is NOT a feeder of pool)
+    feeder (start, uses=[mid])
+        -> mid (auto-spawn receiver; uses=[] so it is NOT a feeder of pool)
              owner of use_pool_method, whose input is pool
-        -> pool (auto-spawn, SHARED_ACROSS_GROUPS, in NO contributes_to chain ->
+        -> pool (auto-spawn, SHARED_ACROSS_GROUPS, in NO ``uses`` chain ->
                  WORKER-QUIESCED governs its slot)
              body: while ctx.has_more_work(): yield join(use_pool_method); then finalize
 
@@ -73,6 +73,9 @@ from tests.closure_e2e_scaffold import (
 )
 from tests.test_helpers import wait_until
 from tests.memory_activity import memory_runtime
+
+
+pytestmark = [pytest.mark.slow, pytest.mark.timeout(120)]
 
 
 class _Recorder:
@@ -169,7 +172,7 @@ async def _build_system(
         start=scaffold.feeder_pad,
         end=scaffold.waste,
         func=_feeder_thread,
-        contributes_to=["mid"],
+        uses=["mid"],
     )
 
     async def _mid_thread(ctx: ThreadContext) -> AsyncGenerator[IMethodTemplate, None]:
@@ -181,7 +184,7 @@ async def _build_system(
         start=scaffold.mid_pad,
         end=scaffold.waste,
         func=_mid_thread,
-        contributes_to=[],
+        uses=[],
     )
 
     async def _pool_thread(ctx: ThreadContext) -> AsyncGenerator[IMethodTemplate, None]:

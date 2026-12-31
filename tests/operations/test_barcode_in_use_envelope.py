@@ -8,6 +8,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
+from tests.operation_answers import answered
 from orca.operations.protocol import OperationError
 from orca.operations.labware import EditLabwareBarcodeOperation, RegisterLabwareOperation
 from orca.operations.labware_models import EditLabwareBarcodeRequest, RegisterLabwareRequest
@@ -31,7 +32,7 @@ def _assert_typed_409(raised: OperationError) -> None:
 
 @pytest.mark.asyncio
 async def test_register_with_a_barcode_in_use_answers_409_naming_the_holder() -> None:
-    with pytest.raises(OperationError) as exc_info:
+    with answered() as exc_info:
         await RegisterLabwareOperation(_runtime_refusing("register")).run(
             RegisterLabwareRequest(template_name="plate_1", barcode="BC-1"),
         )
@@ -40,7 +41,7 @@ async def test_register_with_a_barcode_in_use_answers_409_naming_the_holder() ->
 
 @pytest.mark.asyncio
 async def test_edit_barcode_to_one_in_use_answers_409_naming_the_holder() -> None:
-    with pytest.raises(OperationError) as exc_info:
+    with answered() as exc_info:
         await EditLabwareBarcodeOperation(_runtime_refusing("edit_barcode")).run(
             EditLabwareBarcodeRequest(labware_id="lw-new", new_barcode="BC-1"),
         )

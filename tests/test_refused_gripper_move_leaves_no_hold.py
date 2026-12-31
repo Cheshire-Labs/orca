@@ -12,6 +12,7 @@ full, a deck reconcile dropped a labware that sits at no site so the retry died
 on "resource not found", and the compare after it said the two models agreed.
 """
 
+from cheshire_drivers.plate_side import PlateOrientation, PlateSide
 from typing import Awaitable, Callable
 from unittest.mock import Mock
 
@@ -29,9 +30,9 @@ from orca.resource_models.labware_location_service import PlacementState
 from orca.resource_models.location import Location
 from orca.resource_models.plate_pad import PlatePad
 from orca.resource_models.transporter_base import TransporterBase
-from orca.sdk.build import SystemBuild
+from orca.runtime.system_build import SystemBuild
 from orca.system.reservation_manager.location_reservation import LocationReservation
-from orca.system.system_interface import DeckConflictReason
+from orca.system.deck_reconcile import DeckConflictReason
 from orca.workflow_models.actions.move_action import MoveAction
 from tests.test_deck_gripper_hop import (
     ARM_TAUGHT_SITE,
@@ -41,7 +42,11 @@ from tests.test_deck_gripper_hop import (
 from tests.test_helpers import create_test_labware_instance, make_command_pipeline, no_source_hold
 from tests.recording_handler import RecordingHandler
 from tests.real_device_path import the_real_device_path
-from orca.gateway.controller.exceptions import CommandExecutionError
+from orca.device_commands.exceptions import CommandExecutionError
+from orca.workflow_models.actions.move_action import ThreadMoveStatusPublisher
+from tests.test_helpers import thread_move_owner
+from orca.resource_models.arm_paths import ReachPath
+from tests.arm_reach import pick_by_its_own_path
 
 
 class RefusingPlateMover(RecordingLiquidHandlerDriver):
@@ -66,10 +71,10 @@ class _ArmThatWillNotLetGo(TransporterBase):
     async def get_teachpoints(self) -> list[Teachpoint]:
         return []
 
-    async def _do_pick(self, location: Location) -> None:
+    async def _do_pick(self, location: Location, through: PlateSide | None, path: ReachPath) -> None:
         return
 
-    async def _do_place(self, location: Location) -> None:
+    async def _do_place(self, location: Location, through: PlateSide | None, path: ReachPath) -> None:
         raise RuntimeError("the arm would not let go")
 
 
@@ -120,8 +125,8 @@ class _Bench:
         reservation.set_location(self.target)
         move.set_reservation(reservation)
         await move.executable(
-            _status_manager(),
-            _thread_context(),
+            ThreadMoveStatusPublisher(_status_manager(), _thread_context()),
+            thread_move_owner(_thread_context()),
             self.build.system.labware_location_service,
             self.build.system.command_pipeline,
             no_source_hold(),
@@ -129,9 +134,9 @@ class _Bench:
 
     async def strand_the_plate_in_the_jaws(self) -> None:
         """Leave the plate held the way an interrupted move does."""
-        await self.gripper.pick(self.source)
+        await pick_by_its_own_path(self.gripper, self.source)
         await self.build.system.labware_placer.picked_up(
-            self.labware, self.gripper.gripper_location,
+            self.labware, self.gripper.gripper_location, orientation=PlateOrientation.in_a_gripper(PlateSide.COLUMN_1),
         )
         await self.source.notify_picked(self.labware, self.gripper)
 
@@ -200,7 +205,7 @@ async def test_a_refused_move_leaves_the_gripper_free_for_the_next_plate() -> No
 
     # A jaws record that reads full makes this raise MoverAlreadyHoldingError,
     # a refusal decided before anything reaches the driver.
-    await bench.gripper.pick(bench.target)
+    await pick_by_its_own_path(bench.gripper, bench.target)
 
     assert bench.gripper.picked_from_position_id == bench.target.position_id
 
@@ -245,7 +250,7 @@ async def test_an_arm_that_really_lifted_the_plate_goes_on_holding_it() -> None:
 
     with pytest.raises(RuntimeError, match="would not let go"):
         await move.executable(
-            _status_manager(), _thread_context(),
+            ThreadMoveStatusPublisher(_status_manager(), _thread_context()), thread_move_owner(_thread_context()),
             service, make_command_pipeline(service), no_source_hold(),
         ).execute()
 
@@ -283,7 +288,7 @@ async def test_a_reconcile_after_a_refused_move_still_declares_the_plate() -> No
         await bench.hop()
     await _clear_the_fault()
 
-    await bench.build.system.reconcile_lh_deck_occupancy(bench.device_location)
+    await bench.build.system.deck_reconcile.reconcile_lh_deck_occupancy(bench.device_location)
 
     pushes = [c for c in driver.calls if c.method == "reconcile_deck_occupancy"]
     assert pushes, "the reconcile must reach the driver"
@@ -304,7 +309,7 @@ async def test_a_plate_really_in_the_jaws_is_projected_at_the_site_it_left() -> 
     bench = await _bench(driver)
     await bench.strand_the_plate_in_the_jaws()
 
-    await bench.build.system.reconcile_lh_deck_occupancy(bench.device_location)
+    await bench.build.system.deck_reconcile.reconcile_lh_deck_occupancy(bench.device_location)
 
     pushes = [c for c in driver.calls if c.method == "reconcile_deck_occupancy"]
     declared = {r["name"]: r for r in pushes[-1].args["resources"]}
@@ -325,7 +330,7 @@ async def test_a_plate_in_the_jaws_is_never_reported_as_agreement() -> None:
     bench = await _bench(_plain())
     await bench.strand_the_plate_in_the_jaws()
 
-    comparison = await bench.build.system.compare_lh_deck_occupancy(
+    comparison = await bench.build.system.deck_reconcile.compare_lh_deck_occupancy(
         bench.device_location
     )
 

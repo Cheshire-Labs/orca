@@ -38,7 +38,7 @@ from orca.resource_models.plate_pad import PlatePad
 from orca.resource_models.transporter import Transporter
 from orca.modes.run_modes import WorkflowRunMode, mode_scope
 from orca.runtime.system_runtime import SystemRuntime
-from orca.sdk.build import Topology
+from orca.runtime.system_build import Topology
 from orca.sdk.labware import PlateTemplate, TipRackTemplate
 from orca.spawn import DISPENSE, LEAVE_IN_PLACE, REUSE_EXISTING
 from orca.workflow_models.action_context import ActionContext
@@ -341,7 +341,7 @@ async def _build_finished_run(
         yield transfer
 
     @orca.thread(
-        labware=source, start=SOURCE_PAD, end=SOURCE_PAD, contributes_to=["r7_final"])
+        labware=source, start=SOURCE_PAD, end=SOURCE_PAD, uses=["r7_final"])
     async def source_journey(ctx: ThreadContext):
         yield transfer_method
 

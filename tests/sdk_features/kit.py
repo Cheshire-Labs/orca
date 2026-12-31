@@ -46,9 +46,10 @@ from orca.resource_models.resource_pool import ResourcePool
 from orca.resource_models.sharing import GroupSharing, SubmissionBatching
 from orca.resource_models.transporter import Transporter
 from orca.runtime.sinks import CollectorSink
+from orca.runtime.startup import STALL_CHECK_INTERVAL_SECONDS
 from orca.runtime.status_models import ThreadSnapshot
 from orca.runtime.system_runtime import SystemRuntime
-from orca.sdk.build import LocationValue, SystemBuild, Topology
+from orca.runtime.system_build import LocationValue, SystemBuild, Topology
 from orca.sdk.labware import PlateTemplate, TipRackTemplate
 from orca.spawn import LEAVE_IN_PLACE, REUSE_EXISTING
 from orca.state.ops_store import IOpsHistoryStore
@@ -60,7 +61,7 @@ from orca.workflow_models.status_enums import RecoveryDecision
 from orca.workflow_models.submission import Submission
 from orca.workflow_models.submission_modes import BatchMode
 from orca.workflow_models.thread_context import ThreadContext
-from orca.workflow_models.thread_template import ThreadTemplate
+from orca.workflow_models.thread_template import EndArg, StartArg, ThreadTemplate
 from orca.workflow_models.workflow_templates import WorkflowTemplate
 from tests.memory_activity import memory_ops_store, memory_runtime
 from tests.real_device_path import the_real_device_path
@@ -73,7 +74,7 @@ from tests.setup_package import (
     write_deck_layouts,
     write_teachpoints,
 )
-from tests.test_helpers import state_every_liquid_handler_head_empty, wait_until
+from tests.test_helpers import wait_until
 
 PLATE_TYPE = "Cor_Falcon_96_wellplate_340ul_Fb_Black"
 TIP_TYPE = "hamilton_96_tiprack_10uL_filter"
@@ -160,7 +161,7 @@ class KitShaker(SimShakerDriver):
 
 def _arm_args(request: PickAtCoordsRequest | PlaceAtCoordsRequest) -> dict[str, JsonValue]:
     """The request, with its teachpoint flattened to the position, coordinates and access it names."""
-    args: dict[str, JsonValue] = request.model_dump(mode="json", exclude={"teachpoint", "gateway_path"})
+    args: dict[str, JsonValue] = request.model_dump(mode="json", exclude={"teachpoint", "way_in", "way_out"})
     teachpoint = request.teachpoint
     coordinates = teachpoint.coordinates
     args["position_id"] = teachpoint.position_id
@@ -265,9 +266,15 @@ def tips_template(*, shared: bool = False) -> TipRackTemplate:
     )
 
 
-def tips_thread(tips: TipRackTemplate, allows: list[MethodTemplate]) -> ThreadTemplate:
+def tips_thread(
+    tips: TipRackTemplate,
+    allows: list[MethodTemplate],
+    *,
+    start: StartArg = (TIPS_START, REUSE_EXISTING),
+    end: EndArg = (TIPS_START, LEAVE_IN_PLACE),
+) -> ThreadTemplate:
     """A deck-resident tip rack that serves every listed method while any feeder is live."""
-    @orca.thread(labware=tips, start=(TIPS_START, REUSE_EXISTING), end=(TIPS_START, LEAVE_IN_PLACE))
+    @orca.thread(labware=tips, start=start, end=end)
     async def tips_journey(ctx: ThreadContext) -> AsyncGenerator[IMethodTemplate, None]:
         while ctx.has_more_work():
             yield orca.join(allows=allows)
@@ -377,18 +384,19 @@ class FeatureWorld:
         return workflow
 
 
-async def build_world(lab: Lab, workflow: WorkflowTemplate) -> FeatureWorld:
+async def build_world(
+    lab: Lab, workflow: WorkflowTemplate, *, stall_check_interval: float = STALL_CHECK_INTERVAL_SECONDS,
+) -> FeatureWorld:
     """Build through `orca.build_system` and start the runtime. Shut it down with `close_world`."""
     ops = memory_ops_store()
     build = await orca.build_system(
         name="SDK features", workflow=workflow, topology=lab.topology(), stores=lab.stores,
         event_bus=EventBus(), ops_history_store=ops,
     )
-    runtime = await memory_runtime(build.system, event_bus=build.event_bus)
+    runtime = await memory_runtime(build.system, event_bus=build.event_bus, stall_check_interval=stall_check_interval)
     collector = CollectorSink()
     runtime.register_sink(collector)
     await runtime.start()
-    await state_every_liquid_handler_head_empty(runtime)
     return FeatureWorld(lab, build, runtime, ops, collector)
 
 

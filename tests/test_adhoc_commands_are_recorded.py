@@ -19,6 +19,8 @@ import pytest
 from pydantic import JsonValue
 from orca.resource_models.transporter import Transporter
 from cheshire_drivers.transporter_models import PickAtCoordsRequest
+from cheshire_drivers.teachpoints import JointCoordinates, Teachpoint
+from orca.resource_models.arm_paths import IArmPaths, MovePaths, PathsAsked, ReachPath
 import pytest_asyncio
 from cheshire_drivers.liquid_handler_models import (
     DropTipsRequest,
@@ -27,18 +29,19 @@ from cheshire_drivers.liquid_handler_models import (
     TipPick,
 )
 
-from orca.gateway import operator_commands, operator_recorder
-from orca.gateway.controller.command_pipeline import DeviceCommandPipeline, PartialChannelFailureError
+from orca.runtime.operator import recorder as operator_recorder
+from orca.device_commands.pipeline import DeviceCommandPipeline, PartialChannelFailureError
 from orca.resource_models.command_effects import CommandStatement, device_move
 from tests.gateway._operator_command import run_operator_command
-from orca.gateway.operator_commands import OperatorDeviceCommands
+from orca.runtime.operator.commands import OperatorDeviceCommands
+from orca.operations.error_mapping import error_label
 from orca.operations.operator_device import BatchCommand, NamedCommands, run_batch
 from orca.operations.operator_device_models import BatchCommandResultDTO
-from orca.gateway.controller.exceptions import CommandNotSavedError, InvalidCommandError
-from orca.gateway.registry.snapshot import DeviceSnapshot
+from orca.device_commands.exceptions import CommandNotSavedError, InvalidCommandError
+from orca.device_commands.snapshot import DeviceSnapshot
 from orca.resource_models.device_error import MoverAlreadyHoldingError, TipsNotPresentError
 from orca.resource_models.labware_location_service import PlacementState
-from orca.gateway.operator_recorder import record_operator_command
+from orca.runtime.operator.recorder import record_operator_command
 from orca.runtime.incident_store import (
     IncidentCategory,
 )
@@ -458,6 +461,16 @@ async def test_a_hand_move_shows_between_a_place_and_a_pick_somewhere_else(arm_b
     assert [event.position_id for event in history][-3:] == ["pad", "stacker/slot", "arm/gripper"]
 
 
+class _OnePath(IArmPaths):
+    def __init__(self, path: ReachPath) -> None:
+        self._path = path
+
+    async def paths(self, asked: PathsAsked) -> MovePaths:
+        return MovePaths(
+            pick=None if asked.pick is None else self._path, place=None if asked.place is None else self._path,
+        )
+
+
 def _teachpoint(position_id: str) -> dict[str, Any]:
     return {"teachpoint": {"position_id": position_id}}
 
@@ -701,7 +714,7 @@ def _runner_on(bench: _Bench, execute_command: Callable[..., Awaitable[Any]]) ->
     tracker.get_device = AsyncMock(return_value=tracker_snapshot)
     controller.execute_command = AsyncMock(side_effect=execute_command)
     return OperatorDeviceCommands(
-        gateway_with(tracker=tracker, controller=controller), lambda: bench.runtime)
+        gateway_with(tracker=tracker, controller=controller), lambda: bench.runtime, error_label)
 
 
 async def _batched(
@@ -710,13 +723,13 @@ async def _batched(
     """The same command, sent the way the batch route sends it."""
     token = current_run_mode.set(WorkflowRunMode.LIVE)
     try:
-        results, _, _ = await run_batch(
+        ran = await run_batch(
             NamedCommands(bench.runtime, _runner_on(bench, _wire_to(bench)), bench.lh_name),
             [BatchCommand(command=command, params=params)] * times, stop_on_error=stop_on_error, reason=None,
         )
     finally:
         current_run_mode.reset(token)
-    return _Batch(results)
+    return _Batch(ran.results)
 
 
 @pytest.mark.timeout(30)
@@ -729,7 +742,8 @@ async def test_a_batched_command_whose_save_fails_says_it_ran(arm_bench: _Bench)
         result = await _batched(arm_bench, "pick_at_coords", _teachpoint("pad"))
 
     assert not result.success
-    assert result.results[0].error_type == "CommandNotSavedError"
+    error = result.results[0].error
+    assert error is not None and error.code == "command_not_saved"
 
 
 @pytest.mark.timeout(30)
@@ -741,7 +755,7 @@ async def test_a_batch_told_to_keep_going_still_stops_after_a_command_it_could_n
     ):
         result = await _batched(arm_bench, "pick_at_coords", _teachpoint("pad"), times=2, stop_on_error=False)
 
-    assert [r.error_type for r in result.results] == ["CommandNotSavedError"]
+    assert [r.error.code if r.error else None for r in result.results] == ["command_not_saved"]
 
 
 @pytest.mark.timeout(30)
@@ -1380,15 +1394,23 @@ async def test_an_operator_pick_and_place_each_announce_where_the_plate_went() -
 
 
 @pytest.mark.timeout(30)
-async def test_an_operator_pick_records_the_position_it_reached_and_not_the_keys_the_reach_ignored() -> None:
+async def test_an_operator_pick_records_the_position_and_waypoints_it_went_through_and_not_the_keys_the_reach_ignored() -> None:
     async with running_arm_bench(ServerEvents()) as bench:
+        arm = next(mover for mover in bench.runtime.system.movers if mover.name == "arm")
+        assert isinstance(arm, Transporter)
+        way_in = Teachpoint("above_pad", JointCoordinates(base=1.0, shoulder=2.0, elbow=3.0, wrist=4.0))
+        arm.bind_arm_paths(_OnePath(ReachPath((way_in,), ())))
+
         await _adhoc(bench, "pick_at_coords", {**_teachpoint("pad"), "speed": "fast"})
 
         picks = [
             op.details for op in await _all_ops(bench)
             if isinstance(op.details, GenericOperationDetails) and op.details.command == "pick_at_coords"
         ]
-        assert [pick.args_repr for pick in picks] == [repr(_teachpoint("pad"))]
+        joints = {"rail": 0.0, "base": 1.0, "shoulder": 2.0, "elbow": 3.0, "wrist": 4.0, "gripper": 0.0}
+        assert [pick.args_repr for pick in picks] == [repr({
+            **_teachpoint("pad"), "way_in": [{"position_id": "above_pad", "coordinates": joints}], "way_out": [],
+        })]
 
 
 @pytest.mark.timeout(30)

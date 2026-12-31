@@ -19,6 +19,8 @@ from unittest.mock import MagicMock
 
 import pytest
 
+from orca.modes.run_modes import WorkflowRunMode
+
 from orca.resource_models.labware import (
     LabwareInitialState,
 )
@@ -239,7 +241,7 @@ async def _projected(template, instance=None):
     ledger = LabwareContentsLedger(OpsHistory(store=memory_ops_store()))
     instance.bind_contents(ledger)
     await instance.enter_record(ledger)
-    return await instance.driver_well_state()
+    return await instance.driver_well_state(WorkflowRunMode.SIM)
 
 
 class TestDeclarationReachesTheDriver:

@@ -1,392 +1,541 @@
 {
   "centrifuge": {
-    "access": "default_vertical",
+    "access": "through_a_door",
     "by_labware": {},
     "cartesian": {
       "pitch": 90.0,
-      "roll": 180.0,
-      "x": 600.0,
-      "y": 200.0,
-      "yaw": 0.0,
-      "z": 300.0
+      "roll": -180.0,
+      "x": 174.869,
+      "y": -676.257,
+      "yaw": -75.502,
+      "z": 56.35
     },
-    "orientation": "right"
+    "gateway": "route_1",
+    "gripper_at": "ROW_LAST",
+    "orientation": "left"
   },
   "delidder": {
     "access": "default_vertical",
     "by_labware": {},
     "cartesian": {
       "pitch": 90.0,
-      "roll": 180.0,
-      "x": 1350.0,
-      "y": 100.0,
-      "yaw": 0.0,
-      "z": 300.0
+      "roll": -180.0,
+      "x": 518.744,
+      "y": -470.005,
+      "yaw": -42.178,
+      "z": 34.35
     },
-    "orientation": "right"
+    "gateway": "route_6",
+    "gripper_at": "ROW_LAST",
+    "orientation": "left"
   },
   "pad_4": {
     "access": "default_vertical",
     "by_labware": {},
     "cartesian": {
       "pitch": 90.0,
-      "roll": 180.0,
-      "x": 1500.0,
-      "y": 200.0,
-      "yaw": 0.0,
-      "z": 300.0
+      "roll": -180.0,
+      "x": 38.547,
+      "y": -468.417,
+      "yaw": -85.296,
+      "z": 16.35
     },
-    "orientation": "right"
+    "gateway": "route_hub_left",
+    "orientation": "left"
+  },
+  "pad_4_gripper_at_row_a": {
+    "access": "default_vertical",
+    "by_labware": {},
+    "cartesian": {
+      "pitch": 90.0,
+      "roll": -180.0,
+      "x": 38.547,
+      "y": -468.417,
+      "yaw": -175.296,
+      "z": 16.35
+    },
+    "gateway": "route_hub_left",
+    "gripper_at": "ROW_A",
+    "orientation": "left",
+    "site": "pad_4"
+  },
+  "pad_4_long_edge": {
+    "access": "default_vertical",
+    "by_labware": {},
+    "cartesian": {
+      "pitch": 90.0,
+      "roll": -180.0,
+      "x": 38.547,
+      "y": -468.417,
+      "yaw": 4.704,
+      "z": 16.35
+    },
+    "gateway": "route_hub_left",
+    "gripper_at": "ROW_LAST",
+    "orientation": "left",
+    "site": "pad_4"
   },
   "pad_5": {
     "access": "default_vertical",
     "by_labware": {},
     "cartesian": {
       "pitch": 90.0,
-      "roll": 180.0,
-      "x": 1600.0,
-      "y": 200.0,
-      "yaw": 0.0,
-      "z": 300.0
+      "roll": -180.0,
+      "x": 389.058,
+      "y": -352.504,
+      "yaw": -42.178,
+      "z": 16.35
     },
-    "orientation": "right"
+    "gateway": "route_hub_left",
+    "orientation": "left"
   },
   "pad_6": {
     "access": "default_vertical",
     "by_labware": {},
     "cartesian": {
       "pitch": 90.0,
-      "roll": 180.0,
-      "x": 1700.0,
-      "y": 200.0,
-      "yaw": 0.0,
-      "z": 300.0
+      "roll": -180.0,
+      "x": 193.352,
+      "y": -428.387,
+      "yaw": -65.708,
+      "z": 16.35
     },
-    "orientation": "right"
+    "gateway": "route_hub_left",
+    "orientation": "left"
   },
-  "sealer": {
-    "access": "default_horizontal",
+  "pad_6_gripper_at_row_a": {
+    "access": "default_vertical",
     "by_labware": {},
     "cartesian": {
       "pitch": 90.0,
-      "roll": 180.0,
-      "x": 700.0,
-      "y": 200.0,
-      "yaw": 0.0,
-      "z": 300.0
+      "roll": -180.0,
+      "x": 193.352,
+      "y": -428.387,
+      "yaw": -155.70799999999997,
+      "z": 16.35
+    },
+    "gateway": "route_hub_left",
+    "gripper_at": "ROW_A",
+    "orientation": "left",
+    "site": "pad_6"
+  },
+  "pad_6_long_edge": {
+    "access": "default_vertical",
+    "by_labware": {},
+    "cartesian": {
+      "pitch": 90.0,
+      "roll": -180.0,
+      "x": 193.352,
+      "y": -428.387,
+      "yaw": 24.292,
+      "z": 16.35
+    },
+    "gateway": "route_hub_left",
+    "gripper_at": "ROW_LAST",
+    "orientation": "left",
+    "site": "pad_6"
+  },
+  "route_1": {
+    "by_labware": {},
+    "gateway": "route_hub_left",
+    "joints": {
+      "base": 57.210136619795705,
+      "elbow": 246.7616705330506,
+      "gripper": 0.0,
+      "rail": 0.0,
+      "shoulder": -20.91826304278549,
+      "wrist": -291.22138696318075
+    },
+    "orientation": "left"
+  },
+  "route_2": {
+    "by_labware": {},
+    "gateway": "route_hub_left",
+    "joints": {
+      "base": 580.1379851238466,
+      "elbow": 254.06902758177608,
+      "gripper": 0.0,
+      "rail": 0.0,
+      "shoulder": -32.06421537154202,
+      "wrist": -297.33347658982274
+    },
+    "orientation": "left"
+  },
+  "route_3": {
+    "by_labware": {},
+    "gateway": "route_hub_left",
+    "joints": {
+      "base": 535.4654580437234,
+      "elbow": 258.3519082852593,
+      "gripper": 0.0,
+      "rail": 0.0,
+      "shoulder": -11.691519273671545,
+      "wrist": -312.2386554575944
+    },
+    "orientation": "left"
+  },
+  "route_4": {
+    "by_labware": {},
+    "gateway": "route_hub_left",
+    "joints": {
+      "base": 716.9049356860774,
+      "elbow": 256.11048774240203,
+      "gripper": 0.0,
+      "rail": 0.0,
+      "shoulder": -41.53833327654348,
+      "wrist": -295.5861654732443
+    },
+    "orientation": "left"
+  },
+  "route_5": {
+    "by_labware": {},
+    "gateway": "route_hub_left",
+    "joints": {
+      "base": 538.0968265169078,
+      "elbow": 253.86132902886123,
+      "gripper": 0.0,
+      "rail": 0.0,
+      "shoulder": -23.862552025374406,
+      "wrist": -303.67558106230547
+    },
+    "orientation": "left"
+  },
+  "route_6": {
+    "by_labware": {},
+    "gateway": "route_hub_left",
+    "joints": {
+      "base": 61.8896484375,
+      "elbow": 271.63424,
+      "gripper": 0.0,
+      "rail": 0.0,
+      "shoulder": -3.8696844993141184,
+      "wrist": -299.44223565884624
+    },
+    "orientation": "left"
+  },
+  "route_7": {
+    "by_labware": {},
+    "gateway": "route_hub_left",
+    "joints": {
+      "base": 456.3945413525797,
+      "elbow": 257.7462577455796,
+      "gripper": 0.0,
+      "rail": 0.0,
+      "shoulder": -31.0461101109627,
+      "wrist": -304.9591719497722
+    },
+    "orientation": "left"
+  },
+  "route_hub_left": {
+    "by_labware": {},
+    "joints": {
+      "base": 170.0,
+      "elbow": 240.0,
+      "gripper": 0.0,
+      "rail": 0.0,
+      "shoulder": -20.0,
+      "wrist": -225.0
+    },
+    "orientation": "left"
+  },
+  "route_hub_right": {
+    "by_labware": {},
+    "joints": {
+      "base": 170.0,
+      "elbow": 120.0,
+      "gripper": 0.0,
+      "rail": 0.0,
+      "shoulder": 10.0,
+      "wrist": -130.0
     },
     "orientation": "right"
   },
   "shaker_1": {
-    "access": "default_vertical",
+    "access": "default_horizontal",
     "by_labware": {},
     "cartesian": {
       "pitch": 90.0,
-      "roll": 180.0,
-      "x": 800.0,
-      "y": 200.0,
-      "yaw": 0.0,
-      "z": 300.0
+      "roll": -180.0,
+      "x": 10.602,
+      "y": -650.414,
+      "yaw": -89.066,
+      "z": 337.15
     },
-    "orientation": "right"
+    "gateway": "route_hub_left",
+    "orientation": "left"
   },
   "shaker_10": {
-    "access": "default_vertical",
+    "access": "default_horizontal",
     "by_labware": {},
     "cartesian": {
       "pitch": 90.0,
-      "roll": 180.0,
-      "x": 1200.0,
-      "y": 400.0,
-      "yaw": 0.0,
-      "z": 300.0
+      "roll": -180.0,
+      "x": 306.017,
+      "y": -574.024,
+      "yaw": -61.938,
+      "z": 597.15
     },
-    "orientation": "right"
+    "gateway": "route_3",
+    "orientation": "left"
   },
   "shaker_2": {
-    "access": "default_vertical",
+    "access": "default_horizontal",
     "by_labware": {},
     "cartesian": {
       "pitch": 90.0,
-      "roll": 180.0,
-      "x": 900.0,
-      "y": 200.0,
-      "yaw": 0.0,
-      "z": 300.0
+      "roll": -180.0,
+      "x": 10.602,
+      "y": -650.414,
+      "yaw": -89.066,
+      "z": 467.15
     },
-    "orientation": "right"
+    "gateway": "route_7",
+    "orientation": "left"
   },
   "shaker_3": {
-    "access": "default_vertical",
+    "access": "default_horizontal",
     "by_labware": {},
     "cartesian": {
       "pitch": 90.0,
-      "roll": 180.0,
-      "x": 1000.0,
-      "y": 200.0,
-      "yaw": 0.0,
-      "z": 300.0
+      "roll": -180.0,
+      "x": 10.602,
+      "y": -650.414,
+      "yaw": -89.066,
+      "z": 597.15
     },
-    "orientation": "right"
+    "gateway": "route_2",
+    "orientation": "left"
   },
   "shaker_4": {
-    "access": "default_vertical",
+    "access": "default_horizontal",
     "by_labware": {},
     "cartesian": {
       "pitch": 90.0,
-      "roll": 180.0,
-      "x": 1100.0,
-      "y": 200.0,
-      "yaw": 0.0,
-      "z": 300.0
+      "roll": -180.0,
+      "x": 10.602,
+      "y": -650.414,
+      "yaw": -89.066,
+      "z": 727.15
     },
-    "orientation": "right"
+    "gateway": "route_4",
+    "orientation": "left"
   },
   "shaker_5": {
-    "access": "default_vertical",
+    "access": "default_horizontal",
     "by_labware": {},
     "cartesian": {
       "pitch": 90.0,
-      "roll": 180.0,
-      "x": 1200.0,
-      "y": 200.0,
-      "yaw": 0.0,
-      "z": 300.0
+      "roll": -180.0,
+      "x": 162.852,
+      "y": -629.785,
+      "yaw": -75.502,
+      "z": 337.15
     },
-    "orientation": "right"
+    "gateway": "route_hub_left",
+    "orientation": "left"
   },
   "shaker_6": {
-    "access": "default_vertical",
+    "access": "default_horizontal",
     "by_labware": {},
     "cartesian": {
       "pitch": 90.0,
-      "roll": 180.0,
-      "x": 800.0,
-      "y": 400.0,
-      "yaw": 0.0,
-      "z": 300.0
+      "roll": -180.0,
+      "x": 162.852,
+      "y": -629.785,
+      "yaw": -75.502,
+      "z": 467.15
     },
-    "orientation": "right"
+    "gateway": "route_hub_left",
+    "orientation": "left"
   },
   "shaker_7": {
-    "access": "default_vertical",
+    "access": "default_horizontal",
     "by_labware": {},
     "cartesian": {
       "pitch": 90.0,
-      "roll": 180.0,
-      "x": 900.0,
-      "y": 400.0,
-      "yaw": 0.0,
-      "z": 300.0
+      "roll": -180.0,
+      "x": 162.852,
+      "y": -629.785,
+      "yaw": -75.502,
+      "z": 597.15
     },
-    "orientation": "right"
+    "gateway": "route_5",
+    "orientation": "left"
   },
   "shaker_8": {
-    "access": "default_vertical",
+    "access": "default_horizontal",
     "by_labware": {},
     "cartesian": {
       "pitch": 90.0,
-      "roll": 180.0,
-      "x": 1000.0,
-      "y": 400.0,
-      "yaw": 0.0,
-      "z": 300.0
+      "roll": -180.0,
+      "x": 306.017,
+      "y": -574.024,
+      "yaw": -61.938,
+      "z": 337.15
     },
-    "orientation": "right"
+    "gateway": "route_hub_left",
+    "orientation": "left"
   },
   "shaker_9": {
-    "access": "default_vertical",
+    "access": "default_horizontal",
     "by_labware": {},
     "cartesian": {
       "pitch": 90.0,
-      "roll": 180.0,
-      "x": 1100.0,
-      "y": 400.0,
-      "yaw": 0.0,
-      "z": 300.0
+      "roll": -180.0,
+      "x": 306.017,
+      "y": -574.024,
+      "yaw": -61.938,
+      "z": 467.15
     },
-    "orientation": "right"
+    "gateway": "route_hub_left",
+    "orientation": "left"
   },
   "stacker_1": {
-    "access": "default_vertical",
+    "access": "default_horizontal",
     "by_labware": {},
     "cartesian": {
       "pitch": 90.0,
-      "roll": 180.0,
-      "x": 800.0,
-      "y": 50.0,
-      "yaw": 0.0,
-      "z": 300.0
+      "roll": -180.0,
+      "x": 668.142,
+      "y": -208.773,
+      "yaw": -17.352,
+      "z": 74.35
     },
-    "orientation": "right"
+    "gateway": "route_hub_left",
+    "orientation": "left",
+    "gripper_at": "ROW_LAST"
   },
   "stacker_2": {
-    "access": "default_vertical",
+    "access": "default_horizontal",
     "by_labware": {},
     "cartesian": {
       "pitch": 90.0,
-      "roll": 180.0,
-      "x": 900.0,
-      "y": 50.0,
-      "yaw": 0.0,
-      "z": 300.0
+      "roll": -180.0,
+      "x": 677.25,
+      "y": 177.012,
+      "yaw": 14.648,
+      "z": 74.35
     },
-    "orientation": "right"
+    "gateway": "route_hub_right",
+    "orientation": "right",
+    "gripper_at": "ROW_LAST"
   },
   "stacker_3": {
-    "access": "default_vertical",
+    "access": "default_horizontal",
     "by_labware": {},
     "cartesian": {
       "pitch": 90.0,
-      "roll": 180.0,
-      "x": 1000.0,
-      "y": 50.0,
-      "yaw": 0.0,
-      "z": 300.0
+      "roll": -180.0,
+      "x": 480.538,
+      "y": 509.002,
+      "yaw": 46.648,
+      "z": 74.35
     },
-    "orientation": "right"
+    "gateway": "route_hub_right",
+    "orientation": "right",
+    "gripper_at": "ROW_LAST"
   },
   "stacker_4": {
-    "access": "default_vertical",
+    "access": "default_horizontal",
     "by_labware": {},
     "cartesian": {
       "pitch": 90.0,
-      "roll": 180.0,
-      "x": 1100.0,
-      "y": 50.0,
-      "yaw": 0.0,
-      "z": 300.0
+      "roll": -180.0,
+      "x": 137.79,
+      "y": 686.305,
+      "yaw": 78.648,
+      "z": 74.35
     },
-    "orientation": "right"
+    "gateway": "route_hub_right",
+    "orientation": "right",
+    "gripper_at": "ROW_LAST"
   },
   "stacker_5": {
-    "access": "default_vertical",
+    "access": "default_horizontal",
     "by_labware": {},
     "cartesian": {
       "pitch": 90.0,
-      "roll": 180.0,
-      "x": 1200.0,
-      "y": 50.0,
-      "yaw": 0.0,
-      "z": 300.0
+      "roll": -180.0,
+      "x": 689.808,
+      "y": -16.285,
+      "yaw": -1.352,
+      "z": 310.35
     },
-    "orientation": "right"
+    "gateway": "route_hub_left",
+    "orientation": "left",
+    "gripper_at": "ROW_LAST"
   },
   "stacker_6": {
-    "access": "default_vertical",
+    "access": "default_horizontal",
     "by_labware": {},
     "cartesian": {
       "pitch": 90.0,
-      "roll": 180.0,
-      "x": 1300.0,
-      "y": 50.0,
-      "yaw": 0.0,
-      "z": 300.0
+      "roll": -180.0,
+      "x": 593.62,
+      "y": 351.732,
+      "yaw": 30.648,
+      "z": 310.35
     },
-    "orientation": "right"
+    "gateway": "route_hub_right",
+    "orientation": "right",
+    "gripper_at": "ROW_LAST"
   },
   "stacker_7": {
-    "access": "default_vertical",
+    "access": "default_horizontal",
     "by_labware": {},
     "cartesian": {
       "pitch": 90.0,
-      "roll": 180.0,
-      "x": 1400.0,
-      "y": 50.0,
-      "yaw": 0.0,
-      "z": 300.0
+      "roll": -180.0,
+      "x": 317.029,
+      "y": 612.856,
+      "yaw": 62.648,
+      "z": 310.35
     },
-    "orientation": "right"
+    "gateway": "route_hub_right",
+    "orientation": "right",
+    "gripper_at": "ROW_LAST"
   },
   "stacker_8": {
-    "access": "default_vertical",
+    "access": "default_horizontal",
     "by_labware": {},
     "cartesian": {
       "pitch": 90.0,
-      "roll": 180.0,
-      "x": 1450.0,
-      "y": 50.0,
-      "yaw": 0.0,
-      "z": 300.0
+      "roll": -180.0,
+      "x": -55.909,
+      "y": 687.731,
+      "yaw": 94.648,
+      "z": 310.35
     },
-    "orientation": "right"
-  },
-  "thermocycler_1": {
-    "access": "default_vertical",
-    "by_labware": {},
-    "cartesian": {
-      "pitch": 90.0,
-      "roll": 180.0,
-      "x": 1300.0,
-      "y": 400.0,
-      "yaw": 0.0,
-      "z": 300.0
-    },
-    "orientation": "right"
-  },
-  "thermocycler_2": {
-    "access": "default_vertical",
-    "by_labware": {},
-    "cartesian": {
-      "pitch": 90.0,
-      "roll": 180.0,
-      "x": 1400.0,
-      "y": 400.0,
-      "yaw": 0.0,
-      "z": 300.0
-    },
-    "orientation": "right"
-  },
-  "thermocycler_3": {
-    "access": "default_vertical",
-    "by_labware": {},
-    "cartesian": {
-      "pitch": 90.0,
-      "roll": 180.0,
-      "x": 1500.0,
-      "y": 400.0,
-      "yaw": 0.0,
-      "z": 300.0
-    },
-    "orientation": "right"
-  },
-  "thermocycler_4": {
-    "access": "default_vertical",
-    "by_labware": {},
-    "cartesian": {
-      "pitch": 90.0,
-      "roll": 180.0,
-      "x": 1600.0,
-      "y": 400.0,
-      "yaw": 0.0,
-      "z": 300.0
-    },
-    "orientation": "right"
+    "gateway": "route_hub_right",
+    "orientation": "right",
+    "gripper_at": "ROW_LAST"
   },
   "translator_1_end": {
-    "access": "default_horizontal",
+    "access": "default_vertical",
     "by_labware": {},
     "cartesian": {
       "pitch": 90.0,
-      "roll": 180.0,
-      "x": 600.0,
-      "y": 50.0,
-      "yaw": 0.0,
-      "z": 300.0
+      "roll": -180.0,
+      "x": -169.047,
+      "y": -362.523,
+      "yaw": 90.0,
+      "z": 54.35
     },
-    "orientation": "right"
+    "gateway": "route_hub_left",
+    "orientation": "left"
   },
   "translator_2_start": {
-    "access": "default_horizontal",
+    "access": "default_vertical",
     "by_labware": {},
     "cartesian": {
       "pitch": 90.0,
-      "roll": 180.0,
-      "x": 1800.0,
-      "y": 50.0,
-      "yaw": 0.0,
-      "z": 300.0
+      "roll": -180.0,
+      "x": -169.047,
+      "y": 362.523,
+      "yaw": 90.0,
+      "z": 54.35
     },
+    "gateway": "route_hub_right",
     "orientation": "right"
   }
 }

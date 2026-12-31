@@ -13,7 +13,7 @@ from orca.resource_models.plate_pad import PlatePad
 from orca.resource_models.resource_pool import ResourcePool
 from orca.resource_models.transporter import Transporter
 from orca.runtime.system_runtime import SystemRuntime
-from orca.sdk.build import SystemBuild, Topology
+from orca.runtime.system_build import SystemBuild, Topology
 from orca.sdk.labware import PlateTemplate
 from orca.system.system_interface import ISystem
 from orca.workflow_models.action_context import ActionContext

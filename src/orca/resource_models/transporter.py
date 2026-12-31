@@ -2,33 +2,37 @@ import logging
 from collections.abc import Iterable
 from typing import ClassVar, List, Optional
 
+from cheshire_drivers.plate_side import PlateSide
 from cheshire_drivers.interfaces import ITransporterDriver
 from cheshire_drivers.labware_models import LabwareIdentity
-from cheshire_drivers.move_parameters import MoveParameterPatch
+from cheshire_drivers.move_parameters import MoveParameterPatch, jaw_separation
 from cheshire_drivers.teachpoints import Teachpoint
 from cheshire_drivers.transporter_models import (
     EnsureSeededRequest,
     InitializeRequest,
+    MoveToCoordsRequest,
     PickAtCoordsRequest,
     PlaceAtCoordsRequest,
     ResetWorldRequest,
     UnseedPositionRequest,
 )
-from orca.gateway.controller.exceptions import CommandNotSavedError
+from orca.device_commands.exceptions import CommandNotSavedError
+from orca.resource_models.arm_paths import IArmPaths, MovePaths, PathsAsked, ReachAsked, ReachPath, StoredArmPaths
 from orca.modes.device_modes import DeviceMode, IDeviceModes
 from orca.resource_models.device_error import GripOutOfRangeError, TeachpointNotFoundError
 from orca.resource_models.device_run_mode import DeviceRunMode
 from orca.resource_models.resources import EngineCommandLog, IModeAware, engine_time_limit
-from orca.resource_models.transporter_base import TransporterBase
+from orca.resource_models.transporter_base import TeachpointReach, TransporterBase
 from orca.resource_models.labware import LabwareInstance
-from orca.resource_models.location import Location
+from orca.resource_models.location import ICarriage, Location
 from orca.driver_management.device_factory_context import resolve_driver
 from orca.resource_models.store_interfaces import (
     IDeviceSetupStore,
     IMoveDefaultsStore,
     ITeachpointStore,
 )
-from orca.resource_models.move_parameters import ResolvedMoveParameters, resolve_move_parameters
+from orca.resource_models.labware_catalog_protocol import ILabwareCatalog, LabwareNotFound
+from orca.resource_models.move_parameters import ResolvedMoveParameters, resolve_handling_from
 from orca.modes.run_modes import BaseMode, WorkflowRunMode, mode_scope, out_of_run
 
 
@@ -48,13 +52,13 @@ def _labware_identity(labware: LabwareInstance) -> LabwareIdentity:
     )
 
 
-class Transporter(TransporterBase, IModeAware):
+class Transporter(TransporterBase, IModeAware, ICarriage):
     """Generic transporter resource bound to a teachpoint registry.
 
     Resolution is cloud-side here. `pick`/`place` look up the destination
-    teachpoint via the bound store, walk any gateway chain
-    outermost-first, and dispatch `pick_at_coords` / `place_at_coords` to
-    the driver with a fully-resolved Teachpoint payload. Drivers receive
+    teachpoint via the bound store and dispatch `pick_at_coords` /
+    `place_at_coords` to the driver with a fully-resolved Teachpoint and the
+    way in and out the caller got from `paths_for`. Drivers receive
     coords, never names; the wire payload is the source of truth for the
     orca-client side.
 
@@ -67,6 +71,7 @@ class Transporter(TransporterBase, IModeAware):
     """
 
     KIND: ClassVar[str] = "transporter"
+    GRIPS_AT_ITS_TAUGHT_HEIGHT: ClassVar[bool] = True
 
     def __init__(self, name: str) -> None:
         super().__init__(name)
@@ -74,9 +79,13 @@ class Transporter(TransporterBase, IModeAware):
         self._run_mode = DeviceRunMode(name)
         self._engine_commands = EngineCommandLog(name, self._engine_time_limit)
         self._teachpoint_store: ITeachpointStore | None = None
+        self._arm_paths: IArmPaths | None = None
         self._move_defaults_store: Optional[IMoveDefaultsStore] = None
         self._device_setup_store: Optional[IDeviceSetupStore] = None
+        self._labware_catalog: Optional[ILabwareCatalog] = None
         self._position_aliases: dict[str, str] = {}
+        # Where Orca last sent this transporter; None until it has sent it anywhere.
+        self._carriage_at: str | None = None
 
     @property
     def driver(self) -> ITransporterDriver:
@@ -145,51 +154,85 @@ class Transporter(TransporterBase, IModeAware):
             return
         await self.engine_commands.run("initialize", self.initialize)
 
-    async def refuse_unless_it_can_hold(self, labware: LabwareInstance, position_id: str) -> None:
-        await self._handling_for(await self._resolve_teachpoint(position_id), labware)
+    async def refuse_unless_it_can_hold(
+        self, labware: LabwareInstance, position_id: str, through: PlateSide | None = None,
+    ) -> None:
+        teachpoint = await self._resolve_teachpoint(position_id, through)
+        self._refuse_a_grip_the_gripper_cannot_make(labware, await self._handling_for(teachpoint, labware), teachpoint)
 
-    async def _do_pick(self, location: Location) -> None:
+    async def paths_for(
+        self, labware: LabwareInstance | None, pick: ReachAsked | None, place: ReachAsked | None,
+    ) -> MovePaths:
+        return await self.arm_paths.paths(PathsAsked(
+            labware=labware, pick=await self._teachpoint_asked(pick), place=await self._teachpoint_asked(place),
+        ))
+
+    async def _teachpoint_asked(self, reach: ReachAsked | None) -> Teachpoint | None:
+        return None if reach is None else await self._resolve_teachpoint(reach.position_id, reach.through)
+
+    async def _do_pick(self, location: Location, through: PlateSide | None, path: ReachPath) -> None:
         labware = location.labware
         await self.ensure_initialized()
-        teachpoint = await self._resolve_teachpoint(location.position_id)
-        gateway_path = await self._resolve_gateway_path(teachpoint)
+        teachpoint = await self._resolve_teachpoint(location.position_id, through)
         handling = await self._handling_for(teachpoint, labware)
+        if labware is not None:
+            self._refuse_a_grip_the_gripper_cannot_make(labware, handling, teachpoint)
         # No labware type with nothing on record: the driver grips with its own default.
         request = PickAtCoordsRequest(
             teachpoint=teachpoint,
             labware_type="" if labware is None else labware.labware_type,
-            gateway_path=gateway_path,
+            way_in=list(path.way_in),
+            way_out=list(path.way_out),
             expected_labware=None if labware is None else _labware_identity(labware),
             handling=handling.parameters,
         )
         await self.engine_commands.run("pick_at_coords", lambda: self.driver.pick_at_coords(request))
+        self._carriage_at = location.position_id
 
-    async def _do_place(self, location: Location) -> None:
+    async def _do_place(self, location: Location, through: PlateSide | None, path: ReachPath) -> None:
         held = self.labware
-        teachpoint = await self._resolve_teachpoint(location.position_id)
-        gateway_path = await self._resolve_gateway_path(teachpoint)
+        teachpoint = await self._resolve_teachpoint(location.position_id, through)
         handling = await self._handling_for(teachpoint, held)
+        if held is not None:
+            self._refuse_a_grip_the_gripper_cannot_make(held, handling, teachpoint)
         request = PlaceAtCoordsRequest(
             teachpoint=teachpoint,
             labware_type="" if held is None else held.labware_type,
-            gateway_path=gateway_path,
+            way_in=list(path.way_in),
+            way_out=list(path.way_out),
             expected_labware=None if held is None else _labware_identity(held),
             handling=handling.parameters,
         )
         await self.engine_commands.run("place_at_coords", lambda: self.driver.place_at_coords(request))
+        self._carriage_at = location.position_id
 
-    async def _handling_for(self, teachpoint: Teachpoint, labware: LabwareInstance | None) -> ResolvedMoveParameters:
+    async def bring_carriage_to(self, position_id: str) -> None:
+        if self._carriage_at == position_id:
+            return
+        await self.ensure_initialized()
+        request = MoveToCoordsRequest(teachpoint=await self._resolve_teachpoint(position_id))
+        async with self.lock.held_for("move_to_coords"):
+            await self.engine_commands.run("move_to_coords", lambda: self.driver.move_to_coords(request))
+        self._carriage_at = position_id
+
+    async def _handling_for(
+        self, teachpoint: Teachpoint, labware: LabwareInstance | None, *, grip_height: bool = True,
+    ) -> ResolvedMoveParameters:
         if labware is None:
             return await self.resolve_handling(teachpoint)
-        handling = await self.resolve_handling(
+        return await self._resolve_handling(
             teachpoint, labware.labware_type, labware.carry_override, labware.size_z, labware.grip_width,
+            labware.grip_length, labware.has_sides,
+            grip_height=self.GRIPS_AT_ITS_TAUGHT_HEIGHT and grip_height,
         )
-        self._refuse_a_width_the_gripper_cannot_hold(labware.labware_type, handling.parameters.resource_width)
-        return handling
 
     def bind_device_setups(self, store: IDeviceSetupStore) -> None:
         """Inject the device setup files, where this arm's grip range is stated."""
         self._device_setup_store = store
+
+    def bind_labware_catalog(self, catalog: ILabwareCatalog) -> None:
+        """The catalog a carried labware's height is read from."""
+        self._labware_catalog = catalog
 
     def bind_move_defaults(self, store: IMoveDefaultsStore) -> None:
         """Inject the deployment's editable defaults for this transporter.
@@ -205,6 +248,8 @@ class Transporter(TransporterBase, IModeAware):
         carry_override: MoveParameterPatch | None = None,
         labware_height: float | None = None,
         labware_width: float | None = None,
+        labware_length: float | None = None,
+        has_sides: bool = True,
     ) -> ResolvedMoveParameters:
         """Everything the arm needs for this move, narrowed layer by layer.
 
@@ -224,30 +269,53 @@ class Transporter(TransporterBase, IModeAware):
 
         `labware_height` is how tall the thing being carried is, read off the
         labware itself. It is the base of the labware layer, under any grip
-        profile, so a profile can still overrule it. Omitting it leaves the
-        height to the layers above, which is right for a caller that is not
-        carrying anything and wrong for one that is.
+        profile, so a profile can still overrule it. Omitted while carrying, it
+        is the labware type's height in the catalog.
+
+        A labware that is not the teaching plate is gripped higher or lower than
+        the taught height (`grip_height`).
 
         `labware_width` is how wide the gripper closes on the thing being carried,
         for labware whose shape says so (a tube's diameter). Like the height, it
-        sits under any grip profile.
+        sits under any grip profile. `labware_length` is the same for a grip by a row side.
+        Labware with no sides is held at one width from every side, so its length is its resolved width.
 
         Public because the ad-hoc operator surfaces resolve the same way an
         execution does. Two answers to "how is this labware handled" is how a
         plate ends up moving differently depending on who asked for the move.
         """
-        resolved = resolve_move_parameters(
-            await self.move_defaults(),
-            teachpoint,
-            self._labware_layer(labware_height, labware_width, await self.grip_profile(labware_type)),
-            labware_type,
-            carry_override,
+        return await self._resolve_handling(
+            teachpoint, labware_type, carry_override, labware_height, labware_width, labware_length, has_sides,
+            grip_height=self.GRIPS_AT_ITS_TAUGHT_HEIGHT,
+        )
+
+    async def _resolve_handling(
+        self, teachpoint: Teachpoint, labware_type: str | None, carry_override: MoveParameterPatch | None,
+        labware_height: float | None, labware_width: float | None, labware_length: float | None, has_sides: bool,
+        *, grip_height: bool,
+    ) -> ResolvedMoveParameters:
+        if labware_type is not None and labware_height is None:
+            labware_height = await self._catalog_height(labware_type)
+        resolved = resolve_handling_from(
+            await self.move_defaults(), teachpoint, await self.grip_profile(labware_type),
+            labware_type=labware_type,
+            carry_override=carry_override, labware_height=labware_height,
+            labware_width=labware_width, labware_length=labware_length, has_sides=has_sides,
+            grips_at_its_taught_height=grip_height,
         )
         orca_logger.debug(
             "%s move parameters at %s: %s (from %s)",
             self, teachpoint.position_id, resolved.parameters, resolved.sources,
         )
         return resolved
+
+    async def _catalog_height(self, labware_type: str) -> float | None:
+        if self._labware_catalog is None:
+            return None
+        try:
+            return (await self._labware_catalog.get(labware_type)).size_z
+        except LabwareNotFound:
+            return None
 
     async def resolve_handling_at(
         self, position_id: str, labware_type: str | None = None,
@@ -257,26 +325,17 @@ class Transporter(TransporterBase, IModeAware):
             await self._resolve_teachpoint(position_id), labware_type,
         )
 
-    def _refuse_a_width_the_gripper_cannot_hold(self, labware_type: str, width: float) -> None:
+    def _refuse_a_grip_the_gripper_cannot_make(
+        self, labware: LabwareInstance, handling: ResolvedMoveParameters, teachpoint: Teachpoint,
+    ) -> None:
         if self._device_setup_store is None:
             return
         grip_range = self._device_setup_store.read(self._name).grip_range
-        if grip_range is not None and not grip_range.holds(width):
-            raise GripOutOfRangeError(self._name, labware_type, width, grip_range.min_mm, grip_range.max_mm)
-
-    @staticmethod
-    def _labware_layer(
-        height: float | None, width: float | None, profile: Optional[MoveParameterPatch],
-    ) -> Optional[MoveParameterPatch]:
-        """What the labware contributes: its height and grip width, then anything measured for it."""
-        from_its_shape = {
-            name: value for name, value in (("resource_height", height), ("resource_width", width))
-            if value is not None
-        }
-        if not from_its_shape:
-            return profile
-        measured = {} if profile is None else profile.model_dump(exclude_none=True)
-        return MoveParameterPatch.model_validate({**from_its_shape, **measured})
+        if grip_range is None:
+            return
+        width = jaw_separation(handling.parameters, teachpoint.gripper_at)
+        if not grip_range.holds(width):
+            raise GripOutOfRangeError(self._name, labware.labware_type, width, grip_range.min_mm, grip_range.max_mm)
 
 
     async def move_defaults(self) -> MoveParameterPatch:
@@ -357,54 +416,68 @@ class Transporter(TransporterBase, IModeAware):
     def _taught_name(self, position_id: str) -> str:
         return self._position_aliases.get(position_id, position_id)
 
-    async def _resolve_teachpoint(self, position_id: str) -> Teachpoint:
-        """Resolve a Teachpoint for the given position_id via the bound store.
+    async def _resolve_teachpoint(self, position_id: str, through: PlateSide | None = None) -> Teachpoint:
+        """The teachpoint a driver receives for a reach to ``position_id``, named for that position.
 
-        Returns a fully-flattened `Teachpoint` (access fields inlined) suitable
-        for the wire-source-of-truth contract. Raises if the store has no
-        Teachpoint registered for `position_id` on this transporter.
+        Several teachpoints can reach one position. ``through`` picks by the teachpoint's gripper side, and the first by name
+        wins among those left. Raises when none is left.
         """
-        tp = await self.teachpoint_store.resolve(position_id)
-        if tp is None and position_id in self._position_aliases:
-            tp = await self.teachpoint_store.resolve(self._position_aliases[position_id])
-        if tp is None:
+        taught = await self.teachpoint_store.list()
+        reaching = self._reaching(taught, position_id)
+        wanted = [tp for tp in reaching if through is None or tp.gripper_at is through]
+        if not wanted:
+            side = "" if through is None or not reaching else f" from gripper side {through.value}"
             raise TeachpointNotFoundError(
-                f"No teachpoint registered for position_id {position_id!r} on device {self._name!r}",
-                available_teachpoints=[taught.position_id for taught in await self.teachpoint_store.list()],
+                f"No teachpoint registered for position_id {position_id!r}{side} on device {self._name!r}",
+                available_teachpoints=[tp.position_id for tp in taught],
             )
-        return tp
+        return wanted[0].at_its_site()
+
+    def _reaching(self, taught: List[Teachpoint], position_id: str) -> List[Teachpoint]:
+        """The teachpoints that reach a position, by name: its own, else the device name that covers it."""
+        for name in (position_id, self._position_aliases.get(position_id)):
+            reaching = [tp for tp in taught if tp.reaches == name]
+            if reaching:
+                return reaching
+        return []
+
+    async def reach_of_teachpoint(self, teachpoint_name: str) -> TeachpointReach | None:
+        taught = await self.teachpoint_store.list()
+        named = next((tp for tp in taught if tp.position_id == teachpoint_name), None)
+        if named is None:
+            return None
+        used = next(tp for tp in self._reaching(taught, named.reaches) if tp.gripper_at is named.gripper_at)
+        return TeachpointReach(named.reaches, named.gripper_at, used.position_id)
+
+    async def sites_without_a_row_side_jaw_width(self, labware: LabwareInstance) -> frozenset[str]:
+        """Each position, by routing node, where the teachpoint Orca uses for a row side resolves no length."""
+        taught = await self.teachpoint_store.list()
+        without: set[str] = set()
+        for teachpoint in taught:
+            if not teachpoint.gripper_at.is_a_row_side:
+                continue
+            used = next(tp for tp in self._reaching(taught, teachpoint.reaches) if tp.gripper_at is teachpoint.gripper_at)
+            if used is not teachpoint:
+                continue
+            # Only the jaw width is asked here, so a type with no height is not refused while routes are planned.
+            handling = await self._handling_for(teachpoint.at_its_site(), labware, grip_height=False)
+            if handling.parameters.resource_length is None:
+                without.add(teachpoint.reaches)
+        return frozenset(
+            without | {node for node, taught_name in self._position_aliases.items() if taught_name in without}
+        )
+
+    async def refuse_a_grip_with_no_jaw_width(self, site: Location, through: PlateSide, labware: LabwareInstance) -> None:
+        """Raises NoJawWidthForThisGrip, before anything moves, for a grip by a row side with no `resource_length`."""
+        teachpoint = await self._resolve_teachpoint(site.position_id, through)
+        jaw_separation((await self._handling_for(teachpoint, labware)).parameters, teachpoint.gripper_at)
+
+    async def gripper_sides_at(self, position_id: str) -> tuple[PlateSide, ...]:
+        reaching = self._reaching(await self.teachpoint_store.list(), position_id)
+        return tuple(dict.fromkeys(teachpoint.gripper_at for teachpoint in reaching))
 
     async def refuse_unless_taught(self, position_id: str) -> None:
         await self._resolve_teachpoint(position_id)
-
-    async def _resolve_gateway_path(self, tp: Teachpoint) -> List[Teachpoint]:
-        """Walk the gateway chain outermost-first.
-
-        Each teachpoint can declare a `gateway` name pointing at an outer
-        waypoint; the chain is followed until a teachpoint has no gateway.
-        The returned list is reversed so callers can iterate "approach"
-        order (outermost gateway first, destination last) and reverse for
-        retract.
-
-        Raises on circular references or missing gateway teachpoints.
-        """
-        path: List[Teachpoint] = []
-        visited: set[str] = set()
-        current = tp.gateway
-        while current:
-            if current in visited:
-                raise ValueError(
-                    f"{self}: circular gateway reference detected at {current!r}"
-                )
-            visited.add(current)
-            gateway_tp = await self.teachpoint_store.resolve(current)
-            if gateway_tp is None:
-                raise ValueError(
-                    f"{self}: gateway teachpoint {current!r} is not registered"
-                )
-            path.append(gateway_tp)
-            current = gateway_tp.gateway
-        return list(reversed(path))
 
     async def get_teachpoints(self) -> List[Teachpoint]:
         """The store-backed view of this transporter's teachpoints.
@@ -417,8 +490,22 @@ class Transporter(TransporterBase, IModeAware):
         return await self.teachpoint_store.list()
 
     def bind_teachpoints(self, store: ITeachpointStore) -> None:
-        """The build attaches `teachpoints/<name>.json`; a topology never passes one."""
+        """The build attaches `teachpoints/<name>.json`; a topology never passes one. Its saved gateways become this arm's paths."""
         self._teachpoint_store = store
+        self._arm_paths = StoredArmPaths(store, str(self))
+
+    def bind_arm_paths(self, paths: IArmPaths) -> None:
+        """Every pick and place asked for after this call goes through the waypoints ``paths`` returns."""
+        self._arm_paths = paths
+
+    @property
+    def arm_paths(self) -> IArmPaths:
+        if self._arm_paths is None:
+            raise RuntimeError(
+                f"transporter {self.name!r} has no teachpoints attached; "
+                "build_system attaches teachpoints/<name>.json",
+            )
+        return self._arm_paths
 
     @property
     def teachpoint_store(self) -> ITeachpointStore:

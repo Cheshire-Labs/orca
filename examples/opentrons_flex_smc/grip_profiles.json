@@ -1,0 +1,20 @@
+{
+  "BioRad_384_wellplate_50uL_Vb": {
+    "grip_distance_from_top": 5.2,
+    "resource_length": 127.76,
+    "resource_width": 85.48
+  },
+  "Cor_Falcon_96_wellplate_340ul_Fb_Black": {
+    "grip_distance_from_top": 7.2,
+    "resource_length": 127.76,
+    "resource_width": 85.48
+  },
+  "nest_1_reservoir_195ml": {
+    "grip_distance_from_top": 15.7
+  },
+  "opentrons_96_filtertiprack_200ul": {
+    "grip_distance_from_top": 32.2,
+    "resource_length": 127.76,
+    "resource_width": 85.48
+  }
+}

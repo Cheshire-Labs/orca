@@ -38,6 +38,9 @@ from tests.memory_activity import memory_labware_service
 # ---------------------------------------------------------------------------
 
 
+pytestmark = [pytest.mark.slow, pytest.mark.timeout(120)]
+
+
 async def _build_system_with_thread(
     thread: ThreadTemplate,
     devices: list[UniversalMockDevice],

@@ -57,6 +57,8 @@ async def _heated_events(
 
 
 @pytest.mark.asyncio
+@pytest.mark.slow
+@pytest.mark.timeout(120)
 async def test_a_check_run_heats_the_plate_on_the_users_simulator_and_publishes_its_reading(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -69,6 +71,8 @@ async def test_a_check_run_heats_the_plate_on_the_users_simulator_and_publishes_
 
 
 @pytest.mark.asyncio
+@pytest.mark.slow
+@pytest.mark.timeout(120)
 async def test_a_check_run_without_the_driver_package_completes_on_a_stand_in(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:

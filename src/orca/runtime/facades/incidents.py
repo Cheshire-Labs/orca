@@ -10,6 +10,7 @@ from collections.abc import Awaitable, Callable
 from typing import Protocol
 
 from orca.runtime.danger import DangerLevel, dangerous
+from orca.runtime.errors import IncidentNotFoundError
 from orca.runtime.incident_service import IIncidentService
 from orca.resource_models.unheld_command import UnheldCommand
 from orca.runtime.incident_store import (
@@ -72,8 +73,7 @@ class IncidentFacade(IIncidentFacade):
         *, reason: str | None = None,
     ) -> None:
         del reason  # consumed by @dangerous audit
-        # Gate on a real read so an unknown id raises KeyError (-> 404):
-        # the durable store's acknowledge is a fire-and-forget enqueue.
+        # The durable store's acknowledge is a fire-and-forget enqueue: the read refuses an unknown id.
         await self._service.get(incident_id)
         self._service.acknowledge(incident_id)
 
@@ -146,13 +146,13 @@ class IncidentFacade(IIncidentFacade):
         """
         try:
             incident = await self._service.get(incident_id)
-        except KeyError:
+        except IncidentNotFoundError:
             return None
         detail = incident.detail
         if not isinstance(detail, RecoverableTimeoutContext) or detail.unheld is None:
             return None
         if incident.acknowledged:
-            raise RecoverableTimeoutNotHeldError(f"incident {incident_id!r} is already settled")
+            raise RecoverableTimeoutNotHeldError(incident_id, f"incident {incident_id!r} is already settled")
         left_as_it_is = await self._unheld.settle(detail.unheld, completed, incident.timestamp)
         if completed:
             await self._clear_device_fault(detail.unheld.device_name)

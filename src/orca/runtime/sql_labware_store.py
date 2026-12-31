@@ -2,6 +2,7 @@
 
 from typing import Callable
 
+from cheshire_drivers.plate_side import PlateOrientation
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from orca.resource_models.labware import LabwareInstance
@@ -23,6 +24,10 @@ class SqlLabwareStore:
         async with self._session_factory() as session:
             await labware_queries.register(session, instance, execution_id)
 
+    async def mark_used_by(self, labware_id: str, execution_id: str) -> None:
+        async with self._session_factory() as session:
+            await labware_queries.mark_used_by(session, labware_id, execution_id)
+
     async def get_by_id(self, labware_id: str) -> LabwareInstance | None:
         async with self._session_factory() as session:
             return await labware_queries.get_by_id(session, labware_id)
@@ -43,9 +48,15 @@ class SqlLabwareStore:
         async with self._session_factory() as session:
             return await labware_queries.list_departed_locations(session)
 
-    async def update_location(self, labware_id: str, position_id: str) -> None:
+    async def update_location(
+        self, labware_id: str, position_id: str, orientation: PlateOrientation = PlateOrientation(),
+    ) -> None:
         async with self._session_factory() as session:
-            await labware_queries.update_location(session, labware_id, position_id)
+            await labware_queries.update_location(session, labware_id, position_id, orientation)
+
+    async def get_orientation(self, labware_id: str) -> PlateOrientation:
+        async with self._session_factory() as session:
+            return await labware_queries.get_orientation(session, labware_id)
 
     async def clear_location(self, labware_id: str) -> None:
         async with self._session_factory() as session:

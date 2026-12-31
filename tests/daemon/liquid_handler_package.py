@@ -6,7 +6,7 @@ from pathlib import Path
 from pydantic import JsonValue
 
 from orca.devices.devices import LiquidHandlerProtocol
-from orca.sdk.build import Topology
+from orca.runtime.system_build import Topology
 from tests.daemon.daemon_test_fixture_topology import build_topology as build_fixture_topology
 from tests.daemon.fixture_package import SIMPLE_WORKFLOW, write_package
 

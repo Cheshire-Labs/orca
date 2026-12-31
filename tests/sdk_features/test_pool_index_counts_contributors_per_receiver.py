@@ -33,10 +33,11 @@ from tests.sdk_features.kit import (
 pytestmark = [pytest.mark.asyncio, pytest.mark.timeout(180)]
 
 
+@pytest.mark.slow
 async def test_each_contributor_lands_in_its_own_well_in_arrival_order() -> None:
     lab = new_lab()
     transfers = Transfers()
-    world = await build_world(lab, capacity_workflow(lab, transfers, capacity=CapacityPolicy(max_contributions=3)))
+    world = await build_world(lab, capacity_workflow(lab, transfers, capacity=CapacityPolicy(max_uses=3)))
     try:
         execution_id, ended = await run_to_end(world, groups=sample_groups(3), timeout=120)
         assert set(ended.values()) == {"COMPLETED"}, ended

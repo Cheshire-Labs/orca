@@ -13,13 +13,14 @@ import pytest
 from orca.devices.shaker import Shaker
 from orca.events.execution_context import DeviceCommandContext, MethodExecutionContext
 from orca.gateway.device_gateway import DeviceGateway
-from orca.gateway.gateway_backed_driver import GatewayBackedDriver
-from orca.gateway.operator_commands import OperatorDeviceCommands
+from orca.device_commands.gateway_backed_driver import GatewayBackedDriver
+from orca.runtime.operator.commands import OperatorDeviceCommands
+from orca.operations.error_mapping import error_label
 from orca.resource_models.plate_pad import PlatePad
 from orca.runtime.runtime_interface import ISystemRuntime
 from orca.runtime.sinks import CollectorSink
 from orca.events.event_bus import EventBus
-from orca.sdk.build import Topology
+from orca.runtime.system_build import Topology
 from orca.sdk.package import build_system
 from orca.state.ops_store import OpsHistorySearchQuery
 from orca.state.records import TrackingSource
@@ -61,7 +62,7 @@ async def _bench() -> AsyncIterator[_Bench]:
 
 
 async def _by_hand(bench: _Bench) -> None:
-    runner = OperatorDeviceCommands(bench.gateway, lambda: bench.runtime)
+    runner = OperatorDeviceCommands(bench.gateway, lambda: bench.runtime, error_label)
     await runner.run_named("shaker_1", "shake", {"speed": 500.0, "duration": 1.0})
 
 

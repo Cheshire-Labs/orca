@@ -34,7 +34,7 @@ from cheshire_drivers.liquid_handler_models import (
 )
 from pydantic import BaseModel
 
-from orca.gateway.controller.exceptions import (
+from orca.device_commands.exceptions import (
     CommandExecutionError,
     CommandNotSavedError,
     DeviceOfflineError,
@@ -52,7 +52,7 @@ from orca.state.ops_history import OpsHistory
 from orca.state.records import DeviceOperation, GenericOperationDetails, ObservationGapCause, OperationRecord
 from tests.test_helpers import bind_ledger
 from tests.unit.test_labware_can_continue import _append_pickup, _seed_rack
-from orca.runtime.recoverable_timeout import (
+from orca.device_commands.time_limit import (
     DEFAULT_COMMAND_TIMEOUT_SECONDS,
     recoverable_timeout_coordinator,
 )
@@ -60,7 +60,7 @@ from orca.resource_models.device_error import CommandTimeoutAbortedError
 from orca.modes.run_modes import current_execution_id
 from orca.modes.sim_pacing import SimPacer, current_sim_pacer
 from orca.resource_models.sim_labware import SimPlate, SimTipRack
-from orca.plugins.liquid_handler_interpreter import LiquidHandlerInterpreter
+from orca.devices.liquid_handler_interpreter import LiquidHandlerInterpreter
 from orca.resource_models.tracking_interpreter import DefaultInterpreter
 from orca.resource_models.tracked_lock import TrackedLock
 from orca.workflow_models.actions.device_call_dispatcher import (
@@ -68,8 +68,8 @@ from orca.workflow_models.actions.device_call_dispatcher import (
     CommandRecorder,
 )
 from orca.workflow_models.device_handle import ActionRequest
-from orca.gateway.controller.command_events import plain_error
-from orca.gateway.controller.command_pipeline import DeviceCommandPipeline, NoAnswer, PartialChannelFailureError
+from orca.device_commands.events import plain_error
+from orca.device_commands.pipeline import DeviceCommandPipeline, NoAnswer, PartialChannelFailureError
 from orca.resource_models.command_effects import CommandStatement
 from orca.runtime.server_events import ServerEvents
 from tests.memory_activity import memory_ops_store
@@ -528,7 +528,7 @@ class TestDispatcherRecoverableTimeoutGate:
     async def test_non_positive_max_seconds_runs_unbounded(
         self, bad_max: float, monkeypatch: pytest.MonkeyPatch,
     ) -> None:
-        from orca.runtime.recoverable_timeout import recoverable_timeout_coordinator
+        from orca.device_commands.time_limit import recoverable_timeout_coordinator
 
         wrapped: list[str] = []
 
@@ -577,7 +577,7 @@ class TestOperationLog96HeadTypedLabware:
     must carry the labware's instance name, not crash on a non-string arg."""
 
     def _builder(self, log: list[OperationRecord]) -> CommandRecorder:
-        from orca.plugins.liquid_handler_interpreter import LiquidHandlerInterpreter
+        from orca.devices.liquid_handler_interpreter import LiquidHandlerInterpreter
         return command_recorder(LiquidHandlerInterpreter(), into=log, device_name="lh", action_id="a1", thread_id="t1")
 
     @pytest.mark.asyncio
@@ -640,7 +640,7 @@ class TestOperationLogArgKwargCoalescing:
         args: tuple[SimPlate | SimTipRack | float, ...],
         kwargs: dict[str, SimPlate | SimTipRack | float | list[_FakeTipSpot]],
     ) -> list[OperationRecord]:
-        from orca.plugins.liquid_handler_interpreter import LiquidHandlerInterpreter
+        from orca.devices.liquid_handler_interpreter import LiquidHandlerInterpreter
         log: list[OperationRecord] = []
         builder = command_recorder(LiquidHandlerInterpreter(), into=log, device_name="lh", action_id="a1", thread_id="t1")
         asyncio.run(builder.save_completed(
@@ -758,7 +758,7 @@ class TestOperationLogArgKwargCoalescing:
     def test_verb_binding_matches_the_bridge_signatures(self) -> None:
         import inspect
         from orca.devices.devices import LiquidHandler
-        from orca.plugins.liquid_handler_interpreter import _VERB_PARAMS
+        from orca.devices.liquid_handler_interpreter import _VERB_PARAMS
         for verb, names in _VERB_PARAMS.items():
             bridge = tuple(
                 inspect.signature(getattr(LiquidHandler, verb)).parameters
@@ -775,7 +775,7 @@ class TestOperationLogArgKwargCoalescing:
         the save with a TypeError after the command has run.
         """
         import inspect
-        from orca.plugins.liquid_handler_interpreter import (
+        from orca.devices.liquid_handler_interpreter import (
             _REQUEST_BUILDERS, _VERB_PARAMS,
         )
         assert set(_REQUEST_BUILDERS) == set(_VERB_PARAMS)

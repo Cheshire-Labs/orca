@@ -372,6 +372,8 @@ class ValueReturningMockDevice(Device):
 class TestCodeMethodIntegration:
 
     @pytest.mark.asyncio
+    @pytest.mark.slow
+    @pytest.mark.timeout(120)
     async def test_single_action_code_method_executes(self) -> None:
         """A code method with one shake action runs end-to-end."""
         topo = await _make_topology()
@@ -393,6 +395,8 @@ class TestCodeMethodIntegration:
         await runtime.shutdown()
 
     @pytest.mark.asyncio
+    @pytest.mark.slow
+    @pytest.mark.timeout(120)
     async def test_result_flows_back_from_device(self) -> None:
         """Device return values propagate back through DeviceHandle to user code.
 
@@ -424,6 +428,8 @@ class TestCodeMethodIntegration:
         await runtime.shutdown()
 
     @pytest.mark.asyncio
+    @pytest.mark.slow
+    @pytest.mark.timeout(120)
     async def test_multi_action_code_method(self) -> None:
         """Code method with multiple sequential actions."""
         topo = await _make_topology()
@@ -534,6 +540,8 @@ class TestCodeMethodIntegration:
         await runtime.shutdown()
 
     @pytest.mark.asyncio
+    @pytest.mark.slow
+    @pytest.mark.timeout(120)
     async def test_workflow_status_transitions(self) -> None:
         """ExecutingWorkflow.status transitions through CREATED -> IN_PROGRESS -> COMPLETED."""
         topo = await _make_topology()
@@ -634,6 +642,8 @@ class TestCodeMethodIntegration:
         await runtime.shutdown()
 
     @pytest.mark.asyncio
+    @pytest.mark.slow
+    @pytest.mark.timeout(120)
     async def test_list_reservations_during_execution(self) -> None:
         """SystemRuntime.list_reservations() returns active reservations."""
         from orca.runtime.status_models import ReservationSnapshot

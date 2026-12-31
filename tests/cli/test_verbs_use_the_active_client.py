@@ -158,8 +158,8 @@ class _FakeCloud:
         return [
             ThreadTemplateDTO(
                 workflow_name="smc", name="plate_1_journey",
-                labware_template_name="plate_1", start_position_id="start",
-                end_position_ids=["waste"], labware_type="Cor_96_wellplate_360ul_Fb",
+                labware_template_name="plate_1", start_position_id="start", start_position_ids=["start"],
+                end_position_ids=["waste"], ends_back_to_start=False, labware_type="Cor_96_wellplate_360ul_Fb",
                 placed_before_run=True, starts_reuse_existing=False, initial_state=None,
             ),
         ]

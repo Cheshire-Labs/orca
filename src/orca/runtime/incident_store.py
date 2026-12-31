@@ -128,9 +128,8 @@ class DeadlockDetail:
 
 @dataclass(frozen=True)
 class SystemStallDetail:
-    """Every live thread is internally blocked with none in flight: the system
-    cannot progress on its own. ``waits`` holds one ``id [status] waiting on X``
-    line per stalled thread so the operator sees the mutual block."""
+    """The threads that cannot go on by themselves, in a stall or a deadlock. ``waits`` holds one line per
+    thread saying what it waits for."""
     stalled_thread_ids: tuple[str, ...]
     waits: tuple[str, ...]
 

@@ -7,7 +7,7 @@ A saved profile is picked at submission with `orca run <workflow> --profile <nam
 import typer
 
 from orca.cli import output, resolve
-from orca.cli.app import STATE
+from orca.cli.shared import STATE
 from orca.cli.backend import get_client
 from orca.variables.errors import OptionValue
 from orca.variables.resolution import VariableSource

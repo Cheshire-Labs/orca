@@ -39,6 +39,8 @@ from tests.test_helpers import (
 )
 from tests.mock import outside_any_system
 from tests.thread_builder import build_executing_thread
+from orca.workflow_models.actions.move_action import ThreadMoveStatusPublisher
+from tests.test_helpers import thread_move_owner
 
 # Enough scheduler turns for a queued acquire to reach the lock and park there.
 _TURNS_TO_REACH_THE_LOCK = 50
@@ -319,8 +321,8 @@ async def test_a_move_queued_for_a_busy_handler_names_the_command_holding_it() -
     reservation.set_location(target)
     move.set_reservation(reservation)
     executing_move = ExecutableMoveAction(
-        status_manager=MagicMock(),
-        context=_a_move_context(),
+        status_publisher=ThreadMoveStatusPublisher(MagicMock(), _a_move_context()),
+        owner=thread_move_owner(_a_move_context()),
         action=move,
         labware_location_service=MagicMock(),
         command_pipeline=make_command_pipeline(MagicMock()),

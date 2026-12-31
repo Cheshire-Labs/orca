@@ -1,6 +1,7 @@
 """Tests for ILabwareLocationService -- single source of truth for labware position."""
 
 import pytest
+from cheshire_drivers.plate_side import PlateOrientation
 from tests.placements_for_tests import this_tests_placements
 from orca.resource_models.labware_location_service import (
     ArrivalMechanism,
@@ -241,3 +242,33 @@ class TestExpectedPlacements:
         service.retire(labware)
 
         assert service.placement(labware) is PlacementState.EXPECTED
+
+
+class TestPlateOrientation:
+
+    async def test_a_labware_nobody_has_placed_sits_the_reference_way(self) -> None:
+        service = InMemoryLabwareLocationService(this_tests_placements())
+        labware = await create_test_labware_instance("plate_1")
+        assert service.orientation_of(labware) == PlateOrientation()
+
+    async def test_turning_a_placed_labware_is_read_back(self) -> None:
+        service = InMemoryLabwareLocationService(this_tests_placements())
+        labware = await create_test_labware_instance("plate_1")
+        service.update(labware, _make_location("pad_1"))
+        assert service.turn(labware, PlateOrientation(turned=True)) is True
+        assert service.orientation_of(labware) == PlateOrientation(turned=True)
+
+    async def test_turning_to_the_orientation_it_already_has_is_not_news(self) -> None:
+        """The placer saves a position only when something changed."""
+        service = InMemoryLabwareLocationService(this_tests_placements())
+        labware = await create_test_labware_instance("plate_1")
+        service.update(labware, _make_location("pad_1"))
+        assert service.turn(labware, PlateOrientation()) is False
+
+    async def test_a_move_that_says_nothing_about_turned_keeps_it(self) -> None:
+        service = InMemoryLabwareLocationService(this_tests_placements())
+        labware = await create_test_labware_instance("plate_1")
+        service.update(labware, _make_location("pad_1"))
+        service.turn(labware, PlateOrientation(turned=True))
+        service.update(labware, _make_location("pad_2"))
+        assert service.orientation_of(labware) == PlateOrientation(turned=True)

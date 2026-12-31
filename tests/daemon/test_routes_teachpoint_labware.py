@@ -1,8 +1,7 @@
 """Daemon routes for a position's labware context.
 
-``taught_with`` says what a position was jogged to; the per-labware overrides
-are the narrowest layer a move resolves through. Both ride on the teachpoint,
-so a coordinate edit must not quietly discard them.
+The per-labware overrides are the narrowest layer a move resolves through.
+They ride on the teachpoint, so a coordinate edit must not quietly discard them.
 """
 
 from collections.abc import AsyncIterator
@@ -73,20 +72,6 @@ async def test_a_new_position_treats_every_labware_the_same(
 
     assert got.status_code == 200, got.text
     assert got.json()["by_labware"] == {}
-    assert got.json()["taught_with"] is None
-
-
-async def test_create_records_what_the_position_was_taught_with(
-    tp_client: AsyncClient,
-) -> None:
-    created = await tp_client.post(
-        CREATE_ON_ROBOT1,
-        json=_create_body("nest_1", taught_with="costar_96"),
-    )
-
-    assert created.status_code == 201, created.text
-    got = await tp_client.get("/api/teachpoints/robot1/nest_1")
-    assert got.json()["taught_with"] == "costar_96"
 
 
 async def test_an_override_names_one_labware_at_one_position(
@@ -121,48 +106,6 @@ async def test_the_override_survives_a_coordinate_edit(
 
     assert updated.status_code == 200, updated.text
     assert updated.json()["by_labware"] == {"deep_well": {"clearance": 45.0}}
-
-
-async def test_taught_with_survives_a_coordinate_edit(
-    tp_client: AsyncClient,
-) -> None:
-    await tp_client.put(
-        "/api/teachpoints/robot1/hotel_3",
-        json={
-            "coords": dict(_CARTESIAN_COORDS),
-            "taught_with": "costar_96",
-            "update_taught_with": True,
-        },
-    )
-
-    updated = await tp_client.put(
-        "/api/teachpoints/robot1/hotel_3",
-        json={"coords": {**_CARTESIAN_COORDS, "z": 9.0}},
-    )
-
-    assert updated.json()["taught_with"] == "costar_96"
-
-
-async def test_taught_with_changes_only_when_the_flag_says_so(
-    tp_client: AsyncClient,
-) -> None:
-    """Same shape as gateway and orientation: the value alone is not consent,
-    so a client that always sends the field cannot blank it by accident."""
-    await tp_client.put(
-        "/api/teachpoints/robot1/hotel_3",
-        json={
-            "coords": dict(_CARTESIAN_COORDS),
-            "taught_with": "costar_96",
-            "update_taught_with": True,
-        },
-    )
-
-    resp = await tp_client.put(
-        "/api/teachpoints/robot1/hotel_3",
-        json={"coords": dict(_CARTESIAN_COORDS), "taught_with": "deep_well"},
-    )
-
-    assert resp.json()["taught_with"] == "costar_96"
 
 
 async def test_a_second_override_edit_merges(tp_client: AsyncClient) -> None:

@@ -299,7 +299,7 @@ class TestPerChannelFaultPipelineEndToEnd:
             ChannelError,
             LabwareStateResponse,
         )
-        from orca.plugins.liquid_handler_interpreter import LiquidHandlerInterpreter
+        from orca.devices.liquid_handler_interpreter import LiquidHandlerInterpreter
 
         class _FakeWell:
             def __init__(self, parent_name: str, identifier: str) -> None:

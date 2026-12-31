@@ -21,6 +21,7 @@ from orca.runtime.incident_store import (
     RecoveryAction,
     SystemIncident,
 )
+from orca.device_commands.exceptions import error_type_of
 
 logger = logging.getLogger(__name__)
 
@@ -93,7 +94,7 @@ class UnsavedRecordReporter:
                 detail=RecordNotSavedDetail(
                     record_kind=unsaved.kind,
                     record=unsaved.record,
-                    error_type=type(error).__name__,
+                    error_type=error_type_of(error),
                     error_message=str(error),
                 ),
                 recovery_action=RecoveryAction.RESUME_EXECUTION if paused else RecoveryAction.NONE,

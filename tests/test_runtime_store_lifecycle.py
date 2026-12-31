@@ -141,7 +141,7 @@ _EVERY_SERVICE = (
     "incident_service", "execution_record_service",
     "access_config_service", "move_defaults_service", "grip_profile_service",
     "profile_store", "labware_catalog_store", "gateway_registry", "connection_source",
-    "device_gateway", "device_modes",
+    "device_gateway", "device_modes", "error_label",
 )
 
 

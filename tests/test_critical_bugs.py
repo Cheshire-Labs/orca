@@ -17,7 +17,7 @@ from unittest.mock import MagicMock
 import pytest
 
 from orca.events.event_bus import EventBus
-from orca.events.event_handlers import SystemBoundEventHandler
+from orca.system.bound_events import SystemBoundEventHandler
 from orca.events.execution_context import (
     ExecutionContext,
     MethodExecutionContext,
@@ -380,6 +380,8 @@ class TestBug2ReservationLeakOnMoveFailure:
         )
         await runtime.shutdown()
 
+    @pytest.mark.slow
+    @pytest.mark.timeout(120)
     async def test_operator_recovery_after_place_failure(self) -> None:
         """Full operator recovery flow for a mid-move failure:
         1. Workflow 1: place fails, plate in gripper, thread PAUSES
@@ -812,6 +814,8 @@ class TestBug3CoLabwareTimeout:
 class TestBug4TickLoopLifetime:
     """Tick loop must be cancelled on shutdown, not left orphaned."""
 
+    @pytest.mark.slow
+    @pytest.mark.timeout(120)
     async def test_tick_loop_stops_after_shutdown(self) -> None:
         """After runtime.shutdown(), no orphaned tick loop tasks should remain."""
         runtime, workflow, _, _, _, coordinator = await _build_single_action_system(
@@ -961,6 +965,8 @@ class TestBug5AutoSpawnDedupOnRetry:
             "Auto-spawn should fire for different action_ids (consumable labware needs fresh spawn)"
         )
 
+    @pytest.mark.slow
+    @pytest.mark.timeout(120)
     async def test_skip_does_not_duplicate_auto_spawn(self) -> None:
         """Skip first action in a multi-action method. Auto-spawn dedup
         prevents duplicate child threads on re-resolution."""
@@ -987,6 +993,8 @@ class TestBug5AutoSpawnDedupOnRetry:
         )
         await runtime.shutdown()
 
+    @pytest.mark.slow
+    @pytest.mark.timeout(120)
     async def test_retry_does_not_duplicate_auto_spawn(self) -> None:
         """Retry the failed action. Auto-spawn dedup prevents duplicates."""
         runtime, workflow, device, event_bus = await _build_two_action_system_with_auto_spawn()

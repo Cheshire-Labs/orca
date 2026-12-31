@@ -1,5 +1,6 @@
 """A change to a running sim run's speed-up paces the next command the run sends, and tells the watchers once."""
 
+import pytest
 import asyncio
 
 from orca.events.execution_context import DeviceCommandContext, ExecutionSimSpeedupContext
@@ -7,6 +8,9 @@ from orca.runtime.sinks import CollectorSink
 from orca.runtime.system_runtime import ExecutionState
 from tests.real_device_path import the_real_device_path
 from tests.test_a_runs_sim_speedup import _bench, _HeldDevice, _submit
+
+
+pytestmark = [pytest.mark.slow, pytest.mark.timeout(120)]
 
 
 def _arm_speedups(commands: CollectorSink) -> list[float | None]:

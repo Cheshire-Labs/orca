@@ -10,7 +10,7 @@ This test pins the contract: when the start_location's resource is an
 `IPlateSource`, the pre-check must NOT refuse on `loc.labware is not None`.
 
 The narrow fix introduces `IPlateSource` as a marker interface and skips
-those locations in `_validate_start_locations._record_if_occupied`. The
+those locations in `SubmissionAdmission.validate_start_locations._record_if_occupied`. The
 full SpawnAction + dispense() wire-call work lands on a follow-up branch;
 this commit is just the bug fix the SMC adaptive slow tests need.
 """
@@ -27,7 +27,7 @@ from tests.memory_activity import memory_runtime
 
 
 class TestPreCheckSkipsIPlateSource:
-    """The pre-submit check at `_validate_start_locations` must skip
+    """The pre-submit check at `SubmissionAdmission.validate_start_locations` must skip
     locations whose `_resource` is an `IPlateSource`."""
 
     async def test_storage_backed_start_location_with_occupant_does_not_refuse(

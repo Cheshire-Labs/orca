@@ -16,7 +16,7 @@ from tests.sdk_features.kit import (
 )
 from tests.sdk_features.variable_world import Reads, variable_workflow
 
-pytestmark = [pytest.mark.asyncio, pytest.mark.timeout(120)]
+pytestmark = [pytest.mark.asyncio, pytest.mark.timeout(120), pytest.mark.slow]
 
 
 async def test_a_computed_read_follows_its_input() -> None:

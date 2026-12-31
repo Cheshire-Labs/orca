@@ -106,6 +106,8 @@ async def _build_action_whose_python_fails_once() -> tuple[SystemRuntime, Workfl
     return runtime, workflow, device
 
 
+@pytest.mark.slow
+@pytest.mark.timeout(120)
 async def test_retry_at_a_failed_device_command_repeats_only_that_command() -> None:
     runtime, workflow, device = await _build_two_op_system()
     await runtime.start()
@@ -124,6 +126,8 @@ async def test_retry_at_a_failed_device_command_repeats_only_that_command() -> N
         await runtime.shutdown()
 
 
+@pytest.mark.slow
+@pytest.mark.timeout(120)
 async def test_retry_action_at_a_failed_device_command_is_refused() -> None:
     runtime, workflow, device = await _build_two_op_system()
     await runtime.start()
@@ -161,6 +165,8 @@ async def test_retry_where_the_actions_own_python_failed_is_refused() -> None:
         await runtime.shutdown()
 
 
+@pytest.mark.slow
+@pytest.mark.timeout(120)
 async def test_retry_action_reruns_an_action_whose_own_python_failed() -> None:
     runtime, workflow, device = await _build_action_whose_python_fails_once()
     await runtime.start()

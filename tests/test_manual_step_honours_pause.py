@@ -136,6 +136,7 @@ async def _await_pending_step(runtime: SystemRuntime, execution_id: str) -> str:
 
 
 @pytest.mark.timeout(60)
+@pytest.mark.slow
 async def test_confirmed_manual_step_holds_the_body_until_resume() -> None:
     """Pause, then confirm: the rest of the action body waits for resume."""
     f = await _build_manual_step_system()
@@ -165,6 +166,7 @@ async def test_confirmed_manual_step_holds_the_body_until_resume() -> None:
 
 
 @pytest.mark.timeout(60)
+@pytest.mark.slow
 async def test_unpaused_manual_step_confirm_runs_straight_on() -> None:
     """No pause pending: confirm returns into the body with no operator resume."""
     f = await _build_manual_step_system()
@@ -184,6 +186,7 @@ async def test_unpaused_manual_step_confirm_runs_straight_on() -> None:
 
 
 @pytest.mark.timeout(60)
+@pytest.mark.slow
 async def test_thread_held_after_confirm_is_visibly_paused() -> None:
     """The held thread reports PAUSED, not a silent stall inside the action."""
     f = await _build_manual_step_system()
@@ -241,6 +244,7 @@ async def test_abort_reaches_a_thread_held_after_confirm() -> None:
 
 
 @pytest.mark.timeout(60)
+@pytest.mark.slow
 async def test_held_thread_accepts_a_mutation_the_running_body_refuses() -> None:
     """The hold is a real PAUSED thread, so mutation reaches it.
 
@@ -281,6 +285,7 @@ async def test_held_thread_accepts_a_mutation_the_running_body_refuses() -> None
 
 
 @pytest.mark.timeout(60)
+@pytest.mark.slow
 async def test_held_thread_can_have_its_method_aborted() -> None:
     """Pause then confirm is also an exit: the rest of the body never runs.
 

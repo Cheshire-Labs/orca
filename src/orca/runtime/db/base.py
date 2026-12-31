@@ -1,4 +1,4 @@
-"""Declarative base + UTC helper for orca-core's persistence layer.
+"""Declarative base + UTC helpers for orca-core's persistence layer.
 
 Engine-agnostic: the same metadata backs SQLite (source-available default) and
 a hosted deployment's database. Models register on this Base so Alembic autogenerate and
@@ -14,13 +14,8 @@ class Base(DeclarativeBase):
     pass
 
 
-def utc_now() -> datetime:
-    """Current UTC time as a naive datetime for cross-dialect storage."""
-    return datetime.now(timezone.utc).replace(tzinfo=None)
-
-
 def naive_utc(value: datetime) -> datetime:
-    """``value`` as the naive UTC a column stamped by ``utc_now`` holds.
+    """``value`` as the naive UTC a column stamped by ``orca.state.clock.utc_now`` holds.
 
     Some drivers refuse an aware value in a column with no time zone."""
     if value.tzinfo is None:
@@ -29,7 +24,7 @@ def naive_utc(value: datetime) -> datetime:
 
 
 def epoch_seconds(value: datetime) -> float:
-    """Seconds since the epoch for a column stamped by ``utc_now``.
+    """Seconds since the epoch for a column stamped by ``orca.state.clock.utc_now``.
 
     The column is naive and holds UTC; ``datetime.timestamp()`` would read it as
     local time and shift it by the machine's UTC offset."""

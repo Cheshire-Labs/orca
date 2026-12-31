@@ -5,11 +5,11 @@ from typing import ClassVar, Protocol
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, RootModel
 
 from orca.operations.binding import RestBinding
-from orca.operations.error_codes import ErrorCode
+from orca.operator_error import ErrorCode
 from orca.operations.protocol import OperationError
 from orca.operations.route_tags import RouteTag
 from orca.runtime.event_store import EventQuery, IEventStore
-from orca.operations.binding import RestBinding, Route
+from orca.operations.binding import Route
 
 
 class ListEventsRequest(BaseModel):

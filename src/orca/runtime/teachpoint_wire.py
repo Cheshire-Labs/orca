@@ -13,6 +13,7 @@ level; the nested coords dict must not duplicate them.
 from collections.abc import Mapping
 from typing import Union
 
+from cheshire_drivers.plate_side import DEFAULT_GRIPPER_AT, PlateSide
 from cheshire_drivers.move_parameters import MoveParameterPatch
 from cheshire_drivers.teachpoints import (
     AccessConfig,
@@ -20,6 +21,8 @@ from cheshire_drivers.teachpoints import (
     JointCoordinates,
     Teachpoint,
 )
+
+from orca.operator_error import ErrorCode, InvalidRequestError
 
 CoordValue = Union[str, int, float]
 
@@ -38,8 +41,10 @@ _JOINT_ALLOWED: frozenset[str] = frozenset(
 )
 
 
-class InvalidTeachpointCoordsError(ValueError):
-    """Coord validation failure. A ValueError so callers map it to a 400."""
+class InvalidTeachpointCoordsError(InvalidRequestError, ValueError):
+    """Coordinates a teachpoint cannot be saved with."""
+
+    code = ErrorCode.VALIDATION_ERROR
 
 
 POSITION_ID_DESCRIPTION = "Position identifier (unique per device). May contain `/`."
@@ -195,6 +200,16 @@ def coord_type_for(tp: Teachpoint) -> str:
     return tp.coordinates.coord_type
 
 
+GRIPPER_AT_DESCRIPTION = (
+    "The side of the site the gripper is on at this teachpoint, named by the plate side that is there when a plate "
+    "sits the site's reference way: ROW_A, ROW_LAST, COLUMN_1 or COLUMN_LAST. COLUMN_1 when left out. A waypoint, a "
+    "teachpoint that reaches no site, has none: it reads as null, and a write that gives one is refused."
+)
+SITE_DESCRIPTION = (
+    "The position this teachpoint reaches, when that is not its own name. Several teachpoints can reach one position."
+)
+
+
 def build_teachpoint(
     coord_type: str,
     position_id: str,
@@ -202,8 +217,9 @@ def build_teachpoint(
     access: AccessConfig | None,
     orientation: str | None,
     gateway: str | None,
-    taught_with: str | None = None,
     by_labware: Mapping[str, MoveParameterPatch | Mapping[str, float | str]] | None = None,
+    gripper_at: PlateSide = DEFAULT_GRIPPER_AT,
+    site: str | None = None,
 ) -> Teachpoint:
     """Construct a Teachpoint from wire fields and an already-resolved access.
 
@@ -211,10 +227,7 @@ def build_teachpoint(
     value (or None) and passes it in; this module stays decoupled from the
     access-config facade.
 
-    ``taught_with`` records the labware this position was jogged to, and
-    ``by_labware`` carries per-labware overrides for this one position. Both
-    are optional: a position that names neither behaves exactly as it did
-    before either existed.
+    ``by_labware`` carries per-labware overrides for this one position.
     """
     coordinates = coords_to_typed(coord_type, coords)
     return Teachpoint(
@@ -223,9 +236,10 @@ def build_teachpoint(
         orientation=orientation,
         access=access,
         gateway=gateway,
-        taught_with=taught_with,
         by_labware={
             labware_type: MoveParameterPatch.model_validate(patch)
             for labware_type, patch in (by_labware or {}).items()
         },
+        gripper_at=gripper_at,
+        site=site,
     )

@@ -8,7 +8,7 @@ from orca.state.records import (
     GenericOperationDetails,
 )
 from orca.resource_models.tracking_interpreter import DefaultInterpreter
-from orca.plugins.liquid_handler_interpreter import LiquidHandlerInterpreter
+from orca.devices.liquid_handler_interpreter import LiquidHandlerInterpreter
 from orca.resource_models.labware import TipRackInstance
 from orca.resource_models.tip_preflight import refuse_a_pick_from_empty_spots, tips_claimed_by
 

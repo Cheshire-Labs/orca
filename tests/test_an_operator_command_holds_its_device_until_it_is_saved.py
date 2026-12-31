@@ -11,9 +11,9 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 from pydantic import JsonValue
 
-from orca.gateway import operator_recorder
-from orca.gateway.controller.command_pipeline import NoAnswer, PartialChannelFailureError
-from orca.gateway.controller.exceptions import CommandTimeoutError, DeviceLockedError
+from orca.runtime.operator import recorder as operator_recorder
+from orca.device_commands.pipeline import NoAnswer, PartialChannelFailureError
+from orca.device_commands.exceptions import CommandTimeoutError, DeviceLockedError
 from orca.resource_models.command_effects import CommandStatement
 from orca.modes.run_modes import WorkflowRunMode, current_run_mode
 from orca.state.records import ObservationGapCause

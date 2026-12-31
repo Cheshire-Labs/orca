@@ -23,7 +23,7 @@ from orca.resource_models.deck_site import DeckSite
 from orca.resource_models.plate_pad import PlatePad
 from orca.resource_models.transporter import Transporter
 from orca.modes.run_modes import WorkflowRunMode
-from orca.sdk.build import SystemBuild, Topology
+from orca.runtime.system_build import SystemBuild, Topology
 from orca.sdk.labware import PlateTemplate
 from orca.workflow_models.action_context import ActionContext
 from orca.workflow_models.method_context import MethodContext

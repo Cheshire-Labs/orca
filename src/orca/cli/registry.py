@@ -289,8 +289,8 @@ def thread_list() -> None:
                 workflow_name=t.workflow_name,
                 name=t.name,
                 labware=t.labware_template_name,
-                start=t.start_position_id,
-                end=", ".join(t.end_position_ids),
+                start=", ".join(t.start_position_ids),
+                end="back to its start" if t.ends_back_to_start else ", ".join(t.end_position_ids),
                 put_down_before_run="yes" if t.placed_before_run else "no",
             )
             for t in items

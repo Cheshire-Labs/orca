@@ -11,7 +11,7 @@ from orca.runtime.setup_file_stores import GlobalVariableFileStore
 from tests.sdk_features.kit import build_world, close_world, new_lab, run_to_end, speeds
 from tests.sdk_features.variable_world import Reads, variable_workflow
 
-pytestmark = [pytest.mark.asyncio, pytest.mark.timeout(120)]
+pytestmark = [pytest.mark.asyncio, pytest.mark.timeout(120), pytest.mark.slow]
 
 
 async def test_the_run_reads_the_declared_default_and_an_out_of_bounds_value_is_refused(

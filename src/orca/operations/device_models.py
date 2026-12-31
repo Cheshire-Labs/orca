@@ -11,6 +11,7 @@ ever wanting the engine.
 from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field
 from orca.modes.device_modes import DeviceMode
+from orca.state.records import Head
 
 
 class SetDeviceModeRequest(BaseModel):
@@ -166,17 +167,13 @@ class ClearDeviceFaultResponse(BaseModel):
     cleared: DeviceFaultModel | None = None
 
 
-MountedHead = Literal["channels", "head96"]
-"""Which head a tip is on: the independent pipetting channels, or the 96 head. Each numbers its channels from 0."""
-
-
 class MountedTipDTO(BaseModel):
     """One channel of a head, as an operator states it."""
     model_config = ConfigDict(frozen=True, extra="forbid")
     channel: int
     tip_rack: str
     position: str
-    head: MountedHead = "channels"
+    head: Head = Head.CHANNELS
     channel_is_inferred: bool = False
     """Accepted so an entry read back from get-mounted-tips can be corrected and
     posted straight here, and ignored: an operator naming a channel has observed
@@ -194,7 +191,7 @@ class MountedTipReadDTO(BaseModel):
     channel: int
     tip_rack: str
     position: str
-    head: MountedHead = "channels"
+    head: Head = Head.CHANNELS
     channel_is_inferred: bool
     """The operation that put this tip on named no channel, so this channel
     number was counted from zero rather than observed. A head not filled in

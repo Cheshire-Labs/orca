@@ -33,7 +33,7 @@ from orca.runtime.status_models import (
 def test_a_topology_device_is_its_declaration() -> None:
     """The topology lists what topology.py declares; a device's live state is the registry's to answer."""
     card = declared_card(TopologyDeviceEntry(
-        name="shaker1", kind="Shaker", interfaces=("IShaker",), position_ids=("loc-A", "loc-B"),
+        name="shaker1", kind="Shaker", interfaces=("IShaker",), position_ids=("loc-A", "loc-B"), allows_turned=True,
         interfaces_are_class_defaults=False,
     ))
     payload = json.loads(TopologyViewResponse(devices=[card]).model_dump_json())["devices"][0]
@@ -43,6 +43,7 @@ def test_a_topology_device_is_its_declaration() -> None:
         "declared_interfaces": ["IShaker"],
         "mounting_locations": ["loc-A", "loc-B"],
         "declared_interfaces_are_class_defaults": False,
+        "allows_turned": True,
     }
 
 

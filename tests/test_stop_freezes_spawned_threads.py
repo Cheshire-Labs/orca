@@ -250,6 +250,7 @@ async def test_an_owner_waiting_for_a_device_when_the_stop_lands_pauses_and_spaw
 
 
 @pytest.mark.timeout(90)
+@pytest.mark.slow
 async def test_resume_lets_the_paused_owner_spawn_its_contributor_and_finish() -> None:
     """The hold is not a one-way door: resume lets the paused owner take the
     device, spawn its contributor, and the run finishes."""

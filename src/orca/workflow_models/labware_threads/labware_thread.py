@@ -1,12 +1,10 @@
-from abc import ABC, abstractmethod
 import asyncio
 import logging
-from typing import Callable, List
+from typing import List
 from orca.resource_models.location import Location
 from orca.resource_models.labware import LabwareInstance, LabwareTemplate
 from orca.events.execution_context import ExecutionContext
 from orca.workflow_models.interfaces import ILabwareThread, IMethod
-from orca.workflow_models.method import MethodInstance
 from orca.workflow_models.thread_template import ThreadFunc, ThreadTemplate
 
 from orca.workflow_models.method import ExecutingMethod
@@ -217,28 +215,3 @@ class LabwareThreadInstance(ILabwareThread):
     def set_shared_executing_method(self, method: ExecutingMethod) -> None:
         self._shared_executing_method = method
 
-
-class IThreadObserver(ABC):
-    @abstractmethod
-    def thread_notify(self, event: str, thread: LabwareThreadInstance) -> None:
-        raise NotImplementedError
-
-class ThreadObserver(IThreadObserver):
-    def __init__(self, callback: Callable[[str, LabwareThreadInstance], None]) -> None:
-        self._callback = callback
-
-    def thread_notify(self, event: str, thread: LabwareThreadInstance) -> None:
-        self._callback(event, thread)
-
-class IMethodObserver(ABC):
-    @abstractmethod
-    def method_notify(self, event: str, method: MethodInstance) -> None:
-        raise NotImplementedError
-
-class MethodObserver(IMethodObserver):
-    def __init__(self, callback: Callable[[str, MethodInstance], None]) -> None:
-        super().__init__()
-        self._callback = callback
-
-    def method_notify(self, event: str, method: MethodInstance) -> None:
-        self._callback(event, method)

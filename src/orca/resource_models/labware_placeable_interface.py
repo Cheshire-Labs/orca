@@ -1,4 +1,6 @@
 from typing import List, Optional
+
+from cheshire_drivers.plate_side import PlateOrientation
 from orca.resource_models.labware import LabwareInstance
 from orca.resource_models.labware_directory import LabwarePlacements
 
@@ -70,6 +72,23 @@ class ILabwarePlaceable(ABC):
     def supports_deadlock_resolution(self) -> bool:
         """Returns True if this resource can be used as a parking location during deadlock resolution."""
         raise NotImplementedError
+
+    @property
+    def allows_turned(self) -> bool:
+        """Whether a plate may sit here half a turn from the reference way. Not unless the position says so."""
+        return False
+
+    @property
+    def is_a_gripper(self) -> bool:
+        """True for a mover's gripper position, where a plate is held by one of its sides."""
+        return False
+
+    def allows(self, orientation: PlateOrientation) -> bool:
+        """Whether a plate may be here this way round: held by a side in a gripper; at a site seated, and turned
+        only where that is allowed."""
+        if self.is_a_gripper:
+            return orientation.held_by is not None
+        return orientation.held_by is None and (self.allows_turned or not orientation.turned)
 
     def initialize_labware(self, labware: LabwareInstance) -> None:
         raise NotImplementedError

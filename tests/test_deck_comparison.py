@@ -25,7 +25,7 @@ from orca.operations.device import CompareDeckOperation
 from orca.operations.device_models import CompareDeckRequest
 from orca.runtime.incident_store import IncidentCategory
 from orca.runtime.system_runtime import SystemRuntime
-from orca.system.system_interface import DeckConflictReason
+from orca.system.deck_reconcile import DeckConflictReason
 from tests.test_labware_state_reconciliation import RESERVOIR_SITE, _build
 from tests.memory_activity import memory_runtime
 from tests.recording_handler import RecordingHandler

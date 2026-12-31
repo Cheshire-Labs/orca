@@ -17,44 +17,19 @@ in-memory tracker, fire a downstream coroutine, etc.
 
 import asyncio
 import logging
-from typing import Awaitable, Callable, List, Protocol
+from typing import List
 
 from cheshire_drivers.gateway_protocol import DeviceConnectInfo, DeviceStatusInfo
 
-from orca.gateway.registry.connection_tracker import IDeviceConnectionTracker
+from orca.device_commands.gateway_interfaces import (
+    ConnectedListener,
+    DisconnectedListener,
+    IConnectionEvents,
+    IDeviceConnectionTracker,
+    ReportedListener,
+)
 
 logger = logging.getLogger(__name__)
-
-
-ConnectedListener = Callable[[DeviceConnectInfo, str], Awaitable[None]]
-DisconnectedListener = Callable[[str], Awaitable[None]]
-ReportedListener = Callable[[str, DeviceStatusInfo], Awaitable[None]]
-
-
-class IConnectionEvents(Protocol):
-    """Per-device connect, disconnect and report signals from the device bridges."""
-
-    def subscribe_connected(self, listener: ConnectedListener) -> None: ...
-
-    def subscribe_disconnected(self, listener: DisconnectedListener) -> None: ...
-
-    def subscribe_reported(self, listener: ReportedListener) -> None: ...
-
-    def unsubscribe_connected(self, listener: ConnectedListener) -> None: ...
-
-    def unsubscribe_disconnected(self, listener: DisconnectedListener) -> None: ...
-
-    def unsubscribe_reported(self, listener: ReportedListener) -> None: ...
-
-    async def emit_connected(
-        self, device: DeviceConnectInfo, client_id: str,
-    ) -> None: ...
-
-    async def emit_disconnected(self, device_id: str) -> None: ...
-
-    async def emit_reported(
-        self, device_name: str, reported: DeviceStatusInfo,
-    ) -> None: ...
 
 
 class ConnectionEventBus:

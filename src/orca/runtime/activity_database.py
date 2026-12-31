@@ -10,7 +10,7 @@ from typing import Protocol
 
 from orca.runtime.audit_store import IAuditStore
 from orca.runtime.event_store import IEventStore
-from orca.runtime.startup import IActivityServices
+from orca.runtime.server_parts import IActivityServices
 
 
 def state_db_path(package_root: Path) -> Path:

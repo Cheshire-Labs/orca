@@ -26,12 +26,14 @@ from orca.resource_models.transporter import Transporter
 from orca.runtime.labware_catalog import InMemoryLabwareCatalog
 from cheshire_drivers.labware_seed import load_labware_seed
 
+from tests.test_helpers import with_the_packages_grip_profiles
 from tests.test_helpers import (
     create_test_teachpoints,
 )
 from tests.setup_package import teachpoint_file, with_teachpoints
 from tests.mock import outside_any_system
 from tests.real_device_path import connected, the_real_device_path
+from tests.arm_reach import pick_by_its_own_path
 
 pytestmark = pytest.mark.asyncio
 
@@ -67,7 +69,7 @@ def _tip_rack_instance() -> TipRackInstance:
 async def _arm(driver: SimTransporterDriver) -> Transporter:
     store = teachpoint_file(create_test_teachpoints(["pad1"]))
     the_real_device_path().simulate_with("robot1", driver)
-    return await connected(outside_any_system(with_teachpoints(Transporter("robot1"), store)))
+    return await connected(outside_any_system(with_teachpoints(with_the_packages_grip_profiles(Transporter("robot1")), store)))
 
 
 class TestTheArmIsToldWhatItIsCarrying:
@@ -81,7 +83,7 @@ class TestTheArmIsToldWhatItIsCarrying:
         await pad.notify_placed(rack, arm)
         location = Location("pad1", pad)
 
-        await arm.pick(location)
+        await pick_by_its_own_path(arm, location)
 
         assert driver.picks, "the arm was never asked to pick"
         sent = driver.picks[-1].handling.resource_height
@@ -94,16 +96,16 @@ class TestTheArmIsToldWhatItIsCarrying:
     async def test_a_rack_states_its_own_height(self) -> None:
         assert _tip_rack_instance().size_z == TIP_RACK_HEIGHT_MM
 
-    async def test_a_measured_grip_profile_overrules_the_catalog_height(self) -> None:
+    async def test_a_carry_override_overrules_the_labware_s_own_height(self) -> None:
         """The labware's own height is the base of the labware layer, not the last
-        word: somebody who measured this labware on this arm overrules it."""
+        word: what this piece of labware says about how it is carried overrules it."""
         driver = RecordingArmDriver("robot1")
         arm = await _arm(driver)
         teachpoint = await arm._resolve_teachpoint("pad1")
 
         resolved = await arm.resolve_handling(
             teachpoint, "flex_96_tiprack_1000ul",
-            MoveParameterPatch(resource_height=101.5),
+            carry_override=MoveParameterPatch(resource_height=101.5),
             labware_height=TIP_RACK_HEIGHT_MM,
         )
 

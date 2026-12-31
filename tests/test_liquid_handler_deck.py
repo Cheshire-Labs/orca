@@ -32,7 +32,7 @@ from orca.resource_models.plate_pad import PlatePad
 from orca.resource_models.transporter import Transporter
 from orca.modes.run_modes import WorkflowRunMode
 from orca.runtime.system_runtime import SystemRuntime
-from orca.sdk.build import SystemBuild, Topology
+from orca.runtime.system_build import SystemBuild, Topology
 from orca.sdk.labware import PlateTemplate, TipRackTemplate
 from orca.resource_models.labware import LabwareInitialState
 from orca.workflow_models.status_enums import FailurePolicy

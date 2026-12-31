@@ -1,5 +1,6 @@
 from abc import ABC, abstractmethod
 import asyncio
+from dataclasses import dataclass
 import logging
 from typing import Any, Awaitable, Callable, ClassVar, Dict, Protocol, Sequence, Tuple, cast
 import uuid
@@ -61,6 +62,22 @@ class TemplateCategoryMismatch(ValueError):
 
 # --- Template ABC (before instances so instances can reference it) ---
 
+@dataclass(frozen=True)
+class LabwareKind:
+    """What makes two labware templates the same kind of labware: the template class, the labware type, and for a
+    tip rack whether it starts with tips."""
+
+    template_class: str
+    labware_type: str
+    with_tips: bool | None = None
+
+    def __str__(self) -> str:
+        described = f"a {self.template_class} of type {self.labware_type}"
+        if self.with_tips is None:
+            return described
+        return f"{described} {'with' if self.with_tips else 'without'} tips"
+
+
 class LabwareTemplate(ABC):
     # Catalog category that this template's ``labware_type`` must satisfy.
     # ``None`` opts out of the category check (used by sim/wildcard templates
@@ -84,6 +101,15 @@ class LabwareTemplate(ABC):
         self._can_continue_fn = can_continue_fn
         self._catalog: ILabwareCatalog | None = None
         self._initial_state: LabwareInitialState | None = None
+        self._serves_every_run = False
+
+    @property
+    def serves_every_run(self) -> bool:
+        """A thread starts it with REUSE_EXISTING: a reagent that stays on the deck."""
+        return self._serves_every_run
+
+    def mark_serves_every_run(self) -> None:
+        self._serves_every_run = True
 
     @property
     def initial_state(self) -> LabwareInitialState | None:
@@ -198,6 +224,10 @@ class LabwareTemplate(ABC):
         return getattr(declared, "__name__", str(declared))
 
     @property
+    def kind(self) -> LabwareKind:
+        return LabwareKind(type(self).__name__, self.labware_type)
+
+    @property
     def group_sharing(self) -> GroupSharing:
         return self._group_sharing
 
@@ -282,11 +312,7 @@ class LabwareTemplate(ABC):
 
     @property
     def declared_replenished(self) -> bool:
-        """Sim-only: this labware is a reagent source that never runs dry.
-
-        A property of the declaration rather than of the contents, so it rides
-        the wire whatever the fold says.
-        """
+        """Declared a reagent that never runs dry outside a Live run."""
         return False
 
 
@@ -347,6 +373,8 @@ class LabwareInstance:
         self._has_plr_backing = has_plr_backing
         self._size_z = size_z
         self._carry_override = MoveParameterPatch()
+        self.used_by_execution_id: str | None = None
+        """The run whose thread took this labware; None while no run has."""
 
     @property
     def has_plr_backing(self) -> bool:
@@ -374,6 +402,16 @@ class LabwareInstance:
     def grip_width(self) -> float | None:
         """How wide a gripper closes on this labware, when its shape says so. None leaves it to the grip profile."""
         return None
+
+    @property
+    def grip_length(self) -> float | None:
+        """How wide a gripper closes on this labware from a row side, when its shape says so."""
+        return None
+
+    @property
+    def has_sides(self) -> bool:
+        """False for labware that is the same whichever way round it sits or is held."""
+        return True
 
     @property
     def size_z(self) -> float | None:
@@ -510,7 +548,7 @@ class LabwareInstance:
             return
         await self._contents_reader.note_observation_gap(self.ref, cause)
 
-    async def driver_well_state(self) -> LabwareWellState | None:
+    async def driver_well_state(self, run_mode: WorkflowRunMode) -> LabwareWellState | None:
         """What this labware holds, in the shape its driver takes.
 
         None when the record has said nothing: the driver then keeps its own
@@ -531,7 +569,10 @@ class LabwareInstance:
                 f"means one route does not."
             )
         tips, volumes = await self._contents_reader.wire_contents(self.ref)
-        return self.contents_wire_state(tips=tips, volumes=volumes)
+        state = self.contents_wire_state(tips=tips, volumes=volumes)
+        if state is not None and state.volumes is not None and self._never_runs_dry(run_mode):
+            return state.model_copy(update={"replenished": True})
+        return state
 
     def contents_wire_state(
         self, tips: dict[str, bool] | None, volumes: dict[str, float] | None,
@@ -591,13 +632,17 @@ class LabwareInstance:
         "advance to the next column"."""
         return 0
 
-    def _declared_replenished(self) -> bool:
-        return self._template is not None and self._template.declared_replenished
+    def _never_runs_dry(self, run_mode: WorkflowRunMode | None) -> bool:
+        """A reagent, or labware declared replenished, outside a Live run."""
+        template = self._template
+        if template is None or run_mode is WorkflowRunMode.LIVE:
+            return False
+        return template.declared_replenished or template.serves_every_run
 
     def _volumes_wire_state(self, volumes: dict[str, float] | None) -> LabwareWellState | None:
         if volumes is None:
             return None
-        return LabwareWellState(volumes=volumes, replenished=self._declared_replenished())
+        return LabwareWellState(volumes=volumes)
 
     async def can_continue(self, demand: DeclaredTracking | None = None) -> bool:
         """Async accessor: True if the labware can keep participating, False to stop.
@@ -704,6 +749,14 @@ class TubeInstance(LabwareInstance):
     def grip_width(self) -> float | None:
         """A tube is gripped across its diameter."""
         return self._tube.size_x
+
+    @property
+    def grip_length(self) -> float | None:
+        return self._tube.size_y
+
+    @property
+    def has_sides(self) -> bool:
+        return False
 
     def contents_wire_state(
         self, tips: dict[str, bool] | None, volumes: dict[str, float] | None,
@@ -844,7 +897,7 @@ class TroughInstance(LabwareInstance):
 
         ``replenished`` only means the volume never depletes in a simulation.
         """
-        if self._declared_replenished() and run_mode is not WorkflowRunMode.LIVE:
+        if self._never_runs_dry(run_mode):
             return 0.0
         ops = await self.ops()
         if not self._volume_was_stated(ops) or await self.went_unobserved():
@@ -897,6 +950,7 @@ def _carry_persisted_identity(
     # A rebuild that dropped this would carry a lidded plate as a bare one on
     # the very next move, with nothing in the log to say why it changed.
     rebuilt.restore_carry_override(persisted.carry_override)
+    rebuilt.used_by_execution_id = persisted.used_by_execution_id
 
 
 def _enumerate_plate_well_ids(plate: IPlate) -> list[str]:
@@ -1087,6 +1141,10 @@ class TipRackTemplate(LabwareTemplate):
         self._with_tips = with_tips
         self._labware_type = labware_type
         self._initial_state = initial_state
+
+    @property
+    def kind(self) -> LabwareKind:
+        return LabwareKind(type(self).__name__, self.labware_type, self._with_tips)
 
     @property
     def initial_state(self) -> LabwareInitialState:

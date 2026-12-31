@@ -7,7 +7,7 @@ from tests.sdk_features.test_stashed_overflow_is_served_in_order import (
     three_contributors_one_stashed,
 )
 
-pytestmark = [pytest.mark.asyncio, pytest.mark.timeout(180)]
+pytestmark = [pytest.mark.asyncio, pytest.mark.timeout(180), pytest.mark.slow]
 
 
 async def test_the_stashed_contributor_is_served_before_a_later_arrival() -> None:

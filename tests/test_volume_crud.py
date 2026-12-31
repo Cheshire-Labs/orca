@@ -9,6 +9,8 @@ ledger record.
 from tests.test_helpers import bind_ledger, named_for_template
 import pytest
 
+from orca.modes.run_modes import WorkflowRunMode
+
 from orca.state.projections import sparse_volumes
 from orca.state.ops_history import OpsHistory
 from orca.state.records import (
@@ -159,7 +161,7 @@ class TestLedgerFirstSeeding:
             await runtime.labware.set_well_volumes(snap.id, {"A1": 120.0}, reason="r", confirm=True)
             instance = _instance_for(system, snap.id)
             template = system.get_labware_template("plate_96")
-            well_state = await instance.driver_well_state()
+            well_state = await instance.driver_well_state(WorkflowRunMode.SIM)
             assert well_state is not None
             assert well_state.volumes == {"A1": 120.0}
         finally:
@@ -242,7 +244,7 @@ class TestDefaultTroughStaysLenient:
         template = SimTroughTemplate("trough")
         instance = await template.create_instance()
         await instance.enter_record(bind_ledger(instance, history))
-        assert await instance.driver_well_state() is None
+        assert await instance.driver_well_state(WorkflowRunMode.SIM) is None
 
     async def test_operator_set_default_trough_resolves_to_value(self) -> None:
         history = OpsHistory(store=memory_ops_store())
@@ -250,7 +252,7 @@ class TestDefaultTroughStaysLenient:
         instance = await template.create_instance()
         await instance.enter_record(bind_ledger(instance, history))
         await history.append_set_volume(instance.name, {"A1": 5000.0})
-        ws = await instance.driver_well_state()
+        ws = await instance.driver_well_state(WorkflowRunMode.SIM)
         assert ws is not None and ws.volumes == {"A1": 5000.0}
 
 

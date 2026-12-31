@@ -11,9 +11,10 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
+from tests.operation_answers import answered
 from orca.operations.protocol import OperationError
+from orca.operations.error_mapping import operator_answer
 from orca.operations.labware import (
-    slot_occupied,
     EditLabwareLocationOperation,
     RegisterLabwareOperation,
     ResetLabwareLocationOperation,
@@ -124,7 +125,7 @@ async def test_spawn_placement_still_retries_the_richer_refusal(
 async def test_register_onto_occupied_slot_surfaces_typed_409() -> None:
     op = RegisterLabwareOperation(runtime=_runtime_refusing("register"))
 
-    with pytest.raises(OperationError) as exc_info:
+    with answered() as exc_info:
         await op.run(RegisterLabwareRequest(template_name="plate_2", location="pad1"))
 
     _assert_typed_409(exc_info.value)
@@ -134,7 +135,7 @@ async def test_register_onto_occupied_slot_surfaces_typed_409() -> None:
 async def test_edit_location_onto_occupied_slot_surfaces_typed_409() -> None:
     op = EditLabwareLocationOperation(runtime=_runtime_refusing("edit_location"))
 
-    with pytest.raises(OperationError) as exc_info:
+    with answered() as exc_info:
         await op.run(EditLabwareLocationRequest(
             labware_id="lw1", location="pad1", reason="operator moved it",
         ))
@@ -146,7 +147,7 @@ async def test_edit_location_onto_occupied_slot_surfaces_typed_409() -> None:
 async def test_reset_location_onto_occupied_slot_surfaces_typed_409() -> None:
     op = ResetLabwareLocationOperation(runtime=_runtime_refusing("reset_location"))
 
-    with pytest.raises(OperationError) as exc_info:
+    with answered() as exc_info:
         await op.run(ResetLabwareLocationRequest(
             labware_id="lw1", location="pad1", reason="operator moved it",
         ))
@@ -229,7 +230,7 @@ async def test_register_onto_a_genuinely_occupied_pad_answers_the_typed_409() ->
                 "plate_96", location="pad1", confirm=True,
             )
 
-        envelope = slot_occupied(exc_info.value)
+        envelope = operator_answer(exc_info.value)
         assert envelope.http_status == 409
         assert envelope.surface_code() == "slot_occupied"
         assert envelope.extras == {

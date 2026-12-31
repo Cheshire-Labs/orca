@@ -1,20 +1,4 @@
-"""Pin the namespace-clarity error message in SystemMap.get_location.
-
-The original Claude Desktop authoring session complained: ``Location X
-does not exist in system map`` fires when the operator confuses a
-``DeckResourceConfig.name`` (deck slot) or a ``PlateTemplate.name``
-(template label) with a ``Topology.locations`` key (a site).
-
-The original message didn't say which namespace was the issue or list
-the alternatives, so the operator burned iterations re-editing
-``topology.py`` when the bug was actually in a workflow's
-``start=`` value.
-
-This test pins the new error shape:
-  * names the topology-site namespace (not just "location")
-  * lists configured sites
-  * names the two confusable namespaces and rejects them
-"""
+"""The unknown-site error names the site, says what a site is, and lists the topology's sites."""
 
 import pytest
 
@@ -41,10 +25,8 @@ async def test_unknown_location_error_names_topology_site_namespace() -> None:
     sm = await _system_map_with_one_site()
     with pytest.raises(KeyError) as excinfo:
         sm.get_location("dmso_reservoir")
-    msg = str(excinfo.value)
-    assert "Topology site" in msg
-    assert "dmso_reservoir" in msg
-    assert "not found in system map" in msg
+    msg = excinfo.value.args[0]
+    assert msg.startswith("No site named 'dmso_reservoir' in the topology.")
     assert "Topology.locations" in msg
 
 
@@ -62,10 +44,17 @@ async def test_unknown_location_error_disambiguates_other_namespaces() -> None:
     sm = await _system_map_with_one_site()
     with pytest.raises(KeyError) as excinfo:
         sm.get_location("dmso_reservoir")
-    msg = str(excinfo.value)
-    assert "DeckResourceConfig.name" in msg
-    assert "PlateTemplate.name" in msg
-    assert "DIFFERENT NAMESPACES" in msg
+    msg = excinfo.value.args[0]
+    assert "deck slot names and labware template names are not sites" in msg
+    assert msg.endswith("Sites: pad_1.")
+
+
+async def test_unknown_location_error_in_a_topology_with_no_sites_says_it_has_none() -> None:
+    sm = SystemMap(ResourceRegistry())
+    await sm.initialize_transporters()
+    with pytest.raises(KeyError) as excinfo:
+        sm.get_location("dmso_reservoir")
+    assert excinfo.value.args[0].endswith("are not sites. The topology has no sites.")
 
 
 async def test_bad_deck_site_lists_the_devices_real_sites() -> None:

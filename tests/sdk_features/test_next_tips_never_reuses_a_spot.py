@@ -25,7 +25,7 @@ from tests.sdk_features.kit import (
     tips_thread,
 )
 
-pytestmark = [pytest.mark.asyncio, pytest.mark.timeout(120)]
+pytestmark = [pytest.mark.asyncio, pytest.mark.timeout(120), pytest.mark.slow]
 
 
 def _spots(command: RecordedCommand) -> list[str]:

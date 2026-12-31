@@ -24,6 +24,9 @@ _HEATER_ON_A_LAB_PC = HEATER_SETUP.replace('{"real"', '{"client": "lab_pc", "rea
 _TERMINAL = frozenset({"completed", "partial_completed", "failed", "aborted"})
 
 
+pytestmark = [pytest.mark.slow, pytest.mark.timeout(120)]
+
+
 async def _status_at_the_end(client: AsyncClient, execution_id: str) -> str:
     deadline = time.monotonic() + 60.0
     while time.monotonic() < deadline:

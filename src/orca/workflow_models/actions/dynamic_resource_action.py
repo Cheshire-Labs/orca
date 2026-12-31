@@ -8,7 +8,7 @@ from orca.config import ReservationConfig
 from orca.state.records import DeclaredTracking
 from orca.resource_models.well_selector import WellSelector
 
-from typing import Any, Dict, List, Optional, Union
+from typing import Any, Callable, Dict, List, Optional, Union
 
 from orca.system.reservation_manager.interfaces import IThreadReservationCoordinator
 from orca.system.system_map import SystemMap
@@ -88,6 +88,14 @@ class UnresolvedLocationAction:
     @property
     def deck_positions(self) -> Dict[LabwareTemplate, str]:
         return self._deck_positions
+
+    def deck_site_of(self, template: LabwareTemplate) -> str | None:
+        """The declared deck site for this labware template, matched by name.
+
+        A labware name is one kind of labware across the system. Two workflow files that each declare it hold
+        two template objects, and a labware an operator registered carries only one of them.
+        """
+        return next((site for declared, site in self._deck_positions.items() if declared.name == template.name), None)
 
     @property
     def well_selectors(self) -> Dict[str, WellSelector]:
@@ -169,6 +177,7 @@ class DynamicResourceActionResolver:
         reference_point: Location,
         requesting_labware: LabwareInstance | None = None,
         status_sink: IActionReservationStatusSink | None = None,
+        entry_check: Callable[[Location], List[LabwareInstance]] | None = None,
     ) -> AssignedLocationAction:
         resolver = ResourcePoolResolver(dynamic_action.resource_pool, self._reservation_config)
         location_reservation = await resolver.resolve_action_location(
@@ -178,6 +187,7 @@ class DynamicResourceActionResolver:
             self._system_map,
             requesting_labware=requesting_labware,
             status_sink=status_sink,
+            entry_check=entry_check,
         )
         assigned = dynamic_action.assign()
         location_action = assigned.location_action

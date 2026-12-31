@@ -61,6 +61,9 @@ from tests.labware_catalog import bundled_labware_catalog
 from tests.memory_activity import memory_labware_service
 
 
+pytestmark = [pytest.mark.slow, pytest.mark.timeout(120)]
+
+
 async def _build_two_method_single_yield_receiver_system() -> tuple[
     ISystem, WorkflowTemplate, EventBus,
 ]:

@@ -106,7 +106,7 @@ def capacity_workflow(
     async def transfer_method(ctx: MethodContext):
         yield transfer
 
-    @orca.thread(labware=sample, start=("stacker", DISPENSE), end="waste", contributes_to=["final"])
+    @orca.thread(labware=sample, start=("stacker", DISPENSE), end="waste", uses=["final"])
     async def sample_journey(ctx: ThreadContext):
         transfers.arrivals.append(ctx.labware.name)
         yield transfer_method

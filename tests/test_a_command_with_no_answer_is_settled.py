@@ -12,9 +12,10 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 from cheshire_drivers.transporter_models import PickAtCoordsRequest
 
-from orca.gateway.controller.command_events import one_command, plain_error
-from orca.gateway.controller.command_pipeline import DeviceCommandPipeline, NoAnswer
-from orca.gateway.controller.exceptions import CommandOutcomeUnknownError, CommandTimeoutError
+from tests.operation_answers import answered
+from orca.device_commands.events import one_command, plain_error
+from orca.device_commands.pipeline import DeviceCommandPipeline, NoAnswer
+from orca.device_commands.exceptions import CommandOutcomeUnknownError, CommandTimeoutError
 from orca.resource_models.command_effects import CommandStatement
 from orca.runtime.server_events import ServerEvents
 from orca.resource_models.transporter import Transporter
@@ -22,12 +23,11 @@ from orca.resource_models.device_error import CommandTimeoutAbortedError
 from orca.runtime.db.engine import create_memory_engine
 from orca.runtime.incident_service import IncidentService
 from orca.runtime.incident_store import IncidentCategory, RecoverableTimeoutContext, SystemIncident
-from orca.runtime.recoverable_timeout import recoverable_timeout_coordinator
+from orca.device_commands.time_limit import recoverable_timeout_coordinator
 from orca.modes.run_modes import current_execution_id
-from orca.operations.error_codes import ErrorCode
+from orca.operator_error import ErrorCode
 from orca.operations.incident_models import MarkRecoverableTimeoutCompleteRequest
 from orca.operations.incidents import MarkRecoverableTimeoutCompleteOperation
-from orca.operations.protocol import OperationError
 from orca.runtime.system_runtime import SystemRuntime
 from orca.runtime.sqlite_incident_store import SqliteIncidentStore
 from tests.memory_activity import memory_runtime
@@ -370,9 +370,7 @@ async def test_mark_complete_of_a_place_onto_a_pad_filled_since_answers_slot_occ
             incident_id=raised.value.incident_id, operator_name="operator", reason="it was placed",
         )
 
-        with patch.object(bench.runtime.incidents, "_clear_device_fault", AsyncMock()), pytest.raises(
-            OperationError,
-        ) as refused:
+        with patch.object(bench.runtime.incidents, "_clear_device_fault", AsyncMock()), answered() as refused:
             await MarkRecoverableTimeoutCompleteOperation(bench.runtime).run(request)
 
         assert refused.value.code is ErrorCode.SLOT_OCCUPIED

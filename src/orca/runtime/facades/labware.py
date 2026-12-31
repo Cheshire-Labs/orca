@@ -15,6 +15,7 @@ import logging
 from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
 
+from cheshire_drivers.plate_side import PlateOrientation, PlateSide
 from cheshire_drivers.move_parameters import MoveParameterField, MoveParameterPatch
 
 from orca.state.unsettled import SettleNoun, set_verb
@@ -25,7 +26,9 @@ from orca.resource_models.move_parameters import reject_contradiction
 
 from orca.resource_models.adhoc_labware import LabwareHasNoModel
 from orca.resource_models.tube_on_a_deck import refuse_a_tube_at_a_deck_site
-from orca.resource_models.labware_placement import Arrival, PositionNotSavedError, Relocation, TurnPerLabware
+from orca.resource_models.labware_placement import (
+    Arrival, OrientationStatement, PositionNotSavedError, Relocation, TurnPerLabware, stated_orientation,
+)
 from orca.resource_models.labware import (
     LabwareInstance,
     LabwareTemplate,
@@ -34,9 +37,9 @@ from orca.resource_models.labware import (
 )
 from orca.resource_models.labware_location_service import ArrivalMechanism, ILabwareLocationService
 from orca.state.placement import PlacementState
-from orca.state.contents import ContentsResolution
+from orca.state.contents import ContentsResolution, ContentsUnknown
 from orca.state.projections import unsettled_gaps
-from orca.state.records import GAPS_THAT_LOST_WORK
+from orca.state.records import any_lost_work, why_work_was_lost
 from orca.resource_models.location import Location
 from orca.resource_models.transporter_base import TransporterBase
 from orca.resource_models.resources import ILabwareStateHolder
@@ -45,13 +48,19 @@ from orca.runtime.execution import Execution
 from orca.resource_models.labware_service_interface import ILabwareService
 from orca.runtime.labware_holds import holds_labware, refusal_to_change_position
 from orca.runtime.stored_labware import adopt_stored_labware
+from orca.runtime.routed_move import PositionHeldError, RoutedMove, RoutedMoveResult, RoutedMoveStoppedError
 from orca.runtime.errors import (
     ActiveExecutionRefusedError,
     BarcodeInUseError,
+    LabwareBarcodeNotFoundError,
     LabwareNotFoundError,
     LabwareInUseByThreadError,
+    LabwareRequestRefusedError,
+    LabwareTemplateNotFoundError,
     LocationReservedError,
     MoverHoldsNothingError,
+    MoverNotFoundError,
+    SubmissionNotFoundError,
     UnknownLocationError,
 )
 from orca.runtime.facade_interfaces import (
@@ -71,7 +80,6 @@ from orca.runtime.status_models import (
 )
 from orca.resource_models.device_error import SlotOccupiedError
 from orca.system.reservation_manager.location_reservation import (
-    LocationReservation,
     ReservationPriority,
 )
 from orca.system.system_interface import ISystem
@@ -111,6 +119,20 @@ class ReservationHolder:
     labware_name: str | None
     labware_at: str | None
     awaiting_operator: bool
+    operator_move: bool
+
+
+def _reserved_by(position_id: str, reservation: ReservationHolder) -> LocationReservedError:
+    return LocationReservedError(
+        position_id,
+        reservation.reservation_id,
+        reservation.holder_thread_id,
+        reservation.holder_thread_name,
+        inbound_labware=reservation.labware_name,
+        inbound_from=reservation.labware_at,
+        awaiting_operator=reservation.awaiting_operator,
+        operator_move=reservation.operator_move,
+    )
 
 
 class LabwareFacade(ILabwareFacade):
@@ -129,8 +151,10 @@ class LabwareFacade(ILabwareFacade):
         system: ISystem,
         labware_service: ILabwareService,
         execution_iterator: IExecutionIterator,
+        routed_move: RoutedMove,
     ) -> None:
         self._system = system
+        self._routed_move = routed_move
         self._labware_service = labware_service
         self._execution_iterator = execution_iterator
         self._location_service: ILabwareLocationService = system.labware_location_service
@@ -163,7 +187,7 @@ class LabwareFacade(ILabwareFacade):
     async def get_by_id(self, labware_id: str) -> LabwareSnapshot:
         instance = await self._find_by_id(labware_id)
         if instance is None:
-            raise KeyError(f"No labware with id '{labware_id}'")
+            raise LabwareNotFoundError(labware_id)
         return await self._snapshot(instance)
 
     async def _refuse_a_barcode_held_by_another(
@@ -188,7 +212,7 @@ class LabwareFacade(ILabwareFacade):
         for instance in self._system.labwares:
             if instance.barcode == barcode:
                 return await self._snapshot(instance)
-        raise KeyError(f"No labware with barcode '{barcode}'")
+        raise LabwareBarcodeNotFoundError(barcode)
 
     async def list_all(self) -> list[LabwareSnapshot]:
         # The system's in-memory labware registry is the canonical source for
@@ -203,7 +227,7 @@ class LabwareFacade(ILabwareFacade):
     async def get_history(self, labware_id: str) -> list[LocationEvent]:
         instance = await self._find_by_id(labware_id)
         if instance is None:
-            raise KeyError(f"No labware with id '{labware_id}'")
+            raise LabwareNotFoundError(labware_id)
         # Prefer the durable store audit trail when present: it survives
         # runtime rebuilds and accumulates the full edit/reset history,
         # whereas ``InMemoryLabwareLocationService`` is per-runtime and
@@ -229,7 +253,7 @@ class LabwareFacade(ILabwareFacade):
         """The folded per-well volumes plus how well the record knows them."""
         instance = await self._find_by_id(labware_id)
         if instance is None:
-            raise KeyError(f"No labware with id '{labware_id}'")
+            raise LabwareNotFoundError(labware_id)
         contents = await self._contents.of(instance.ref)
         return WellVolumesSnapshot(
             labware_id=labware_id,
@@ -250,7 +274,7 @@ class LabwareFacade(ILabwareFacade):
     )
     async def edit_location(
         self, labware_id: str, location: str,
-        *, reason: str | None = None,
+        *, turned: bool | None = None, held_by: PlateSide | None = None, reason: str | None = None,
     ) -> None:
         """Operator-asserted location change.
 
@@ -269,7 +293,8 @@ class LabwareFacade(ILabwareFacade):
         that fails reaches the caller.
 
         Same location: nothing moves, and the placer saves the position again,
-        which refreshes its timestamp.
+        which refreshes its timestamp. Which way round the labware is follows
+        ``stated_orientation`` wherever it is stated, the same location included.
         A labware that is only EXPECTED somewhere has no source, so the operator
         asserting it is at that same location is a real placement and takes the
         full path -- skipping it would persist a position for a plate nothing
@@ -282,9 +307,46 @@ class LabwareFacade(ILabwareFacade):
         it is told to plan its move again from where the operator says it now is.
         """
         del reason  # consumed by @dangerous audit; facade ignores body
-        await self._assert_position(labware_id, location)
+        await self._assert_position(labware_id, location, OrientationStatement(turned, held_by))
 
-    async def _assert_position(self, labware_id: str, location: str) -> None:
+    @dangerous(
+        name="labware.move",
+        level=DangerLevel.PHYSICAL,
+        message="Move labware '{labware_id}' to '{location}' along the route graph, each hop by the mover "
+                "that serves it. Every mover on the route is held until the move ends. Refused, before anything "
+                "moves, when a position on the route is occupied or reserved, or a mover or device on it is busy.",
+    )
+    async def move(
+        self, labware_id: str, location: str, *, turned: bool | None = None, reason: str | None = None,
+    ) -> RoutedMoveResult:
+        """Carry labware to a position the way a workflow thread would, hop by hop along the route graph."""
+        del reason  # consumed by @dangerous audit
+        async with self._statements.turn(labware_id):
+            instance = await self._find_by_id(labware_id)
+            if instance is None:
+                raise LabwareNotFoundError(labware_id)
+            try:
+                target = self._system.system_map.resolve_journey_location(location)
+            except KeyError as exc:
+                raise UnknownLocationError(location) from exc
+            carrier = self._active_thread_for(instance)
+            self._refuse_while_a_thread_is_using_it(instance, carrier)
+            if not any(held is instance for held in self._system.labwares):
+                instance = await adopt_stored_labware(self._system, instance)
+            try:
+                result = await self._routed_move.move(instance, target, turned)
+            except PositionHeldError as held:
+                reservation = self._reservation_at(held.position_id)
+                if reservation is None:
+                    raise
+                raise _reserved_by(held.position_id, reservation) from held
+            except RoutedMoveStoppedError:
+                self._tell_carrier_to_look_again(carrier)
+                raise
+            self._tell_carrier_to_look_again(carrier)
+            return result
+
+    async def _assert_position(self, labware_id: str, location: str, stated: OrientationStatement) -> None:
         """The body of ``edit_location``, shared with the mover-hold release.
 
         Separate from the entry point so the other verb reuses the placement
@@ -292,30 +354,36 @@ class LabwareFacade(ILabwareFacade):
         audit row.
         """
         async with self._statements.turn(labware_id):
-            await self._assert_position_now(labware_id, location)
+            await self._assert_position_now(labware_id, location, stated)
 
-    async def _assert_position_now(self, labware_id: str, location: str) -> None:
-        instance, target_location, carrier = await self._prepare_placement(
-            labware_id, location,
+    async def _assert_position_now(self, labware_id: str, location: str, stated: OrientationStatement) -> None:
+        instance, target_location, carrier, orientation = await self._prepare_placement(
+            labware_id, location, stated,
         )
         current_location = self._location_service.present_location(instance)
         if current_location is not target_location:
             if current_location is None:
-                await self._system.labware_placer.arrived(instance, target_location, Arrival.STATED)
+                await self._system.labware_placer.arrived(
+                    instance, target_location, Arrival.STATED, orientation=orientation,
+                )
             else:
                 await self._system.labware_placer.relocate(
-                    instance, current_location, target_location, Relocation.STATED,
+                    instance, current_location, target_location, Relocation.STATED, orientation=orientation,
                 )
             self._tell_carrier_to_look_again(carrier)
         else:
-            await self._system.labware_placer.confirmed(instance, target_location)
+            reoriented = self._location_service.orientation_of(instance) != orientation
+            await self._system.labware_placer.confirmed(instance, target_location, orientation=orientation)
+            if reoriented:
+                # A plate turned where it sits can need a different route, so its thread plans again.
+                self._tell_carrier_to_look_again(carrier)
 
     async def _prepare_placement(
-        self, labware_id: str, location: str,
-    ) -> tuple[LabwareInstance, Location, ExecutingLabwareThread | None]:
+        self, labware_id: str, location: str, stated: OrientationStatement,
+    ) -> tuple[LabwareInstance, Location, ExecutingLabwareThread | None, PlateOrientation]:
         """Resolve what an operator named and refuse it if nothing could go
         there. Shared by the two verbs that state a position, so neither can
-        become the way round the other's guard."""
+        become the way round the other's guard. Also answers which way round the labware is there."""
         instance = await self._find_by_id(labware_id)
         if instance is None:
             raise LabwareNotFoundError(labware_id)
@@ -325,11 +393,13 @@ class LabwareFacade(ILabwareFacade):
             raise UnknownLocationError(location) from exc
         carrier = self._active_thread_for(instance)
         self._refuse_while_a_thread_is_using_it(instance, carrier)
+        orientation = stated_orientation(instance, target, stated)
         self._refuse_impossible_placement(instance, target, carrier)
         if not any(held is instance for held in self._system.labwares):
             instance = await adopt_stored_labware(self._system, instance)
             refuse_a_tube_at_a_deck_site(instance, target)
-        return instance, target, carrier
+            orientation = stated_orientation(instance, target, stated)
+        return instance, target, carrier, orientation
 
     def _refuse_while_a_thread_is_using_it(
         self, instance: LabwareInstance, carrier: ExecutingLabwareThread | None,
@@ -350,8 +420,7 @@ class LabwareFacade(ILabwareFacade):
             carrier.notify_labware_moved()
 
     def _refuse_impossible_placement(
-        self, instance: LabwareInstance, target: Location,
-        carrier: ExecutingLabwareThread | None,
+        self, instance: LabwareInstance, target: Location, carrier: ExecutingLabwareThread | None,
     ) -> None:
         """Refuse a target nothing could be put down at.
 
@@ -372,64 +441,40 @@ class LabwareFacade(ILabwareFacade):
             # The thread carrying this labware reserved the target itself, which
             # is what an operator finishing that move by hand is doing.
             return
-        raise LocationReservedError(
-            target.position_id,
-            reservation.reservation_id,
-            reservation.holder_thread_id,
-            reservation.holder_thread_name,
-            inbound_labware=reservation.labware_name,
-            inbound_from=reservation.labware_at,
-            awaiting_operator=reservation.awaiting_operator,
-        )
+        raise _reserved_by(target.position_id, reservation)
 
     def _reservation_at(self, position_id: str) -> ReservationHolder | None:
         """Who holds ``position_id``, and enough about them to explain it.
 
-        The coordinator is system-wide, so any running execution lists every
-        reservation, but only its OWN threads can be named -- so the names are
-        collected across all of them before the lookup, or a second execution's
-        hold reports a bare id nobody can act on. A reservation no thread owns
-        reports Nones: held, but not by anyone to go and look at.
+        Read from the coordinator itself, which is system-wide, so a hold no run
+        owns is seen too: an operator's routed move claims its route outside any
+        run. Only a run's own threads can be named, so the names are collected
+        across every running execution. A holder no thread owns is reported by
+        its id alone.
 
         The labware and the tier come off the reservation itself rather than
         being guessed from the holder's status, so a refusal cannot disagree
         with the rule that produced it.
         """
+        reservation = self._system.position_claims.reservation_at(position_id)
+        if reservation is None:
+            return None
         names: dict[str, str] = {}
-        found: tuple[str, str | None] | None = None
-        reservation: LocationReservation | None = None
         for execution in self._iter_active_executions():
             ew = execution.executing_workflow
-            if ew is None:
-                continue
-            names.update({t.id: t.name for t in ew.threads})
-            if found is None:
-                found = next(
-                    (
-                        (reservation_id, thread_id)
-                        for held, reservation_id, thread_id
-                        in ew.get_active_reservations()
-                        if held == position_id
-                    ),
-                    None,
-                )
-                if found is not None:
-                    reservation = ew.get_reservation_at(position_id)
-        if found is None:
-            return None
-        reservation_id, thread_id = found
-        labware = reservation.labware if reservation is not None else None
+            if ew is not None:
+                names.update({t.id: t.name for t in ew.threads})
+        thread_id = reservation.thread_id
+        labware = reservation.labware
         at = self._location_service.present_location(labware) if labware is not None else None
         return ReservationHolder(
-            reservation_id=reservation_id,
+            reservation_id=reservation.id,
             holder_thread_id=thread_id,
             holder_thread_name=names.get(thread_id) if thread_id else None,
             labware_name=labware.name if labware is not None else None,
             labware_at=at.position_id if at is not None else None,
-            awaiting_operator=(
-                reservation is not None
-                and reservation.priority is ReservationPriority.AWAITING_OPERATOR
-            ),
+            awaiting_operator=reservation.priority is ReservationPriority.AWAITING_OPERATOR,
+            operator_move=thread_id is not None and self._routed_move.is_running(thread_id),
         )
 
     @dangerous(
@@ -446,7 +491,7 @@ class LabwareFacade(ILabwareFacade):
         del reason  # consumed by @dangerous audit
         instance = await self._find_by_id(labware_id)
         if instance is None:
-            raise KeyError(f"No labware with id '{labware_id}'")
+            raise LabwareNotFoundError(labware_id)
         barcode = _barcode_or_none(new_barcode)
         await self._refuse_a_barcode_held_by_another(barcode, instance.id)
         # The store indexes by barcode, so re-register to refresh the index.
@@ -509,7 +554,7 @@ class LabwareFacade(ILabwareFacade):
     async def _require(self, labware_id: str) -> LabwareInstance:
         instance = await self._find_by_id(labware_id)
         if instance is None:
-            raise KeyError(f"No labware with id '{labware_id}'")
+            raise LabwareNotFoundError(labware_id)
         return instance
 
     @dangerous(
@@ -523,7 +568,7 @@ class LabwareFacade(ILabwareFacade):
     )
     async def reset_location(
         self, labware_id: str, location: str,
-        *, reason: str | None = None,
+        *, turned: bool | None = None, held_by: PlateSide | None = None, reason: str | None = None,
     ) -> None:
         """Say where the labware is AND forget everywhere it has been.
 
@@ -542,20 +587,22 @@ class LabwareFacade(ILabwareFacade):
         """
         del reason  # consumed by @dangerous audit; facade ignores body
         async with self._statements.turn(labware_id):
-            await self._restate_position(labware_id, location)
+            await self._restate_position(labware_id, location, OrientationStatement(turned, held_by))
 
-    async def _restate_position(self, labware_id: str, location: str) -> None:
-        instance, target_location, carrier = await self._prepare_placement(
-            labware_id, location,
+    async def _restate_position(self, labware_id: str, location: str, stated: OrientationStatement) -> None:
+        instance, target_location, carrier, orientation = await self._prepare_placement(
+            labware_id, location, stated,
         )
         current_location = self._location_service.present_location(instance)
         # Unlike edit, a restatement still goes through the placer: this verb
         # exists to re-establish a position, so the deck is told again.
         if current_location is None or current_location is target_location:
-            await self._system.labware_placer.arrived(instance, target_location, Arrival.RESTATED)
+            await self._system.labware_placer.arrived(
+                instance, target_location, Arrival.RESTATED, orientation=orientation,
+            )
         else:
             await self._system.labware_placer.relocate(
-                instance, current_location, target_location, Relocation.RESTATED,
+                instance, current_location, target_location, Relocation.RESTATED, orientation=orientation,
             )
         if current_location is not target_location:
             self._tell_carrier_to_look_again(carrier)
@@ -574,10 +621,12 @@ class LabwareFacade(ILabwareFacade):
         labware_type: str | None = None,
         barcode: str | None = None,
         location: str | None = None,
+        turned: bool | None = None,
+        held_by: PlateSide | None = None,
         reason: str | None = None,
     ) -> LabwareSnapshot:
         """Record labware an operator has put down, optionally binding it to a
-        physical Location slot.
+        physical Location slot, sitting as ``turned`` or held as ``held_by`` says (see ``stated_orientation``).
 
         Say what it is either way round: ``template_name`` for labware the
         deployment package declares, or ``labware_type`` for a catalog
@@ -627,7 +676,7 @@ class LabwareFacade(ILabwareFacade):
         if adopted is not None:
             instance = adopted
         else:
-            template = self._system.get_labware_template(template_name)
+            template = self._template_named(template_name)
             try:
                 instance = await template.create_instance()
             except (RuntimeError, NotImplementedError) as exc:
@@ -639,7 +688,9 @@ class LabwareFacade(ILabwareFacade):
                     f"{template.labware_type!r}, which cheshire-drivers exposes "
                     f"no model for, so no instance can be made: {exc}"
                 ) from exc
+        orientation: PlateOrientation | None = None
         if target_location is not None:
+            orientation = stated_orientation(instance, target_location, OrientationStatement(turned, held_by))
             # The thread being waited on holds the claim on the slot it is
             # waiting at, so it is the one thread this register must not be
             # refused for: filling that slot is what it asked for.
@@ -655,11 +706,19 @@ class LabwareFacade(ILabwareFacade):
         if target_location is not None:
             # Fail-fast: the chokepoint writes the slot first and raises
             # SlotOccupiedError on a busy slot, before the registry mutations below.
-            await self._system.labware_placer.arrived(instance, target_location, Arrival.PLACED)
+            await self._system.labware_placer.arrived(
+                instance, target_location, Arrival.PLACED, orientation=orientation,
+            )
         if adopted is None:
             self._system.add_labware(instance)
             await self._labware_service.register(instance)
         return await self._snapshot(instance)
+
+    def _template_named(self, template_name: str) -> LabwareTemplate:
+        try:
+            return self._system.get_labware_template(template_name)
+        except KeyError as exc:
+            raise LabwareTemplateNotFoundError(f"template {template_name!r} not found") from exc
 
     async def _resolve_template_name(
         self, template_name: str | None, labware_type: str | None,
@@ -675,7 +734,7 @@ class LabwareFacade(ILabwareFacade):
         template_name = (template_name or "").strip() or None
         labware_type = (labware_type or "").strip() or None
         if template_name is not None and labware_type is not None:
-            raise ValueError(
+            raise LabwareRequestRefusedError(
                 f"register was given both template_name={template_name!r} and "
                 f"labware_type={labware_type!r}; name the labware one way. A "
                 f"declared template already fixes its labware type."
@@ -683,7 +742,7 @@ class LabwareFacade(ILabwareFacade):
         if template_name is not None:
             return template_name
         if labware_type is None:
-            raise ValueError(
+            raise LabwareRequestRefusedError(
                 "register needs template_name (labware the deployment package "
                 "declares) or labware_type (a catalog definition it does not)."
             )
@@ -741,17 +800,17 @@ class LabwareFacade(ILabwareFacade):
         del reason  # consumed by @dangerous audit; facade ignores body
         instance = await self._find_by_id(labware_id)
         if instance is None:
-            raise KeyError(f"No labware with id '{labware_id}'")
+            raise LabwareNotFoundError(labware_id)
         for well_id, vol in volumes.items():
             if not instance.has_well(well_id):
-                raise ValueError(f"labware '{labware_id}' has no well '{well_id}'")
+                raise LabwareRequestRefusedError(f"labware '{labware_id}' has no well '{well_id}'")
             if vol < 0:
-                raise ValueError(
+                raise LabwareRequestRefusedError(
                     f"volume for well '{well_id}' must be non-negative, got {vol}"
                 )
             capacity = instance.well_capacity(well_id)
             if capacity is not None and vol > capacity:
-                raise ValueError(
+                raise LabwareRequestRefusedError(
                     f"volume {vol} for well '{well_id}' exceeds capacity {capacity} "
                     f"on labware '{labware_id}'"
                 )
@@ -795,15 +854,15 @@ class LabwareFacade(ILabwareFacade):
         """Confirming is agreeing with the record, and there are two states the
         record is known not to describe.
 
-        A stop, a timeout or a failure that cut a command off leaves the read wrong by an amount nothing
+        Lost work, such as a command cut off at the device, leaves the read wrong by an amount nothing
         can state, and the labware looks right to anyone glancing at it. It is
         settled by measuring and stating.
         """
         ops = await self._contents.ops_of(instance.ref)
-        if unsettled_gaps(ops, instance.name) & GAPS_THAT_LOST_WORK:
+        gaps = unsettled_gaps(ops, instance.name)
+        if any_lost_work(gaps):
             raise WorkLostError(
-                f"a stop, a timeout or a failure cut off a command that was working on "
-                f"'{instance.id}', so the record is wrong by an amount nothing "
+                f"'{instance.id}': {why_work_was_lost(gaps)}, so the record is wrong by an amount nothing "
                 f"can state and confirming it would mark that wrong number "
                 f"checked; measure it and state it with set_{noun.replace('-', '_')}",
                 settle_with=set_verb(noun),
@@ -869,7 +928,7 @@ class LabwareFacade(ILabwareFacade):
             known = {s.identifier for s in instance.tip_rack.tip_spots()}
             unknown = [p for p in tip_positions_present if known and p not in known]
             if unknown:
-                raise ValueError(f"rack '{labware_id}' has no positions {unknown}")
+                raise LabwareRequestRefusedError(f"rack '{labware_id}' has no positions {unknown}")
         await self._contents.assert_tips(instance.ref, list(tip_positions_present))
         await self._push_well_state_if_on_deck(instance)
 
@@ -895,7 +954,10 @@ class LabwareFacade(ILabwareFacade):
         del reason  # consumed by @dangerous audit; facade ignores body
         instance = await self._require(labware_id)
         self._refuse_non_rack(instance)
-        remaining = await self._contents.mark_tips_used(instance.ref, list(positions))
+        try:
+            remaining = await self._contents.mark_tips_used(instance.ref, list(positions))
+        except ContentsUnknown as exc:
+            raise LabwareRequestRefusedError(str(exc)) from exc
         await self._push_well_state_if_on_deck(instance)
         return remaining
 
@@ -949,7 +1011,7 @@ class LabwareFacade(ILabwareFacade):
         can still assert or read state on it."""
         template = self._template_for(instance)
         if template is not None and not isinstance(template, TipRackTemplate):
-            raise ValueError(f"labware '{instance.name}' is not a tip rack")
+            raise LabwareRequestRefusedError(f"labware '{instance.name}' is not a tip rack")
 
     def _template_for(self, instance: LabwareInstance) -> LabwareTemplate | None:
         try:
@@ -1031,7 +1093,7 @@ class LabwareFacade(ILabwareFacade):
                 if not execution.task.done():
                     owning_active = True
         if not known:
-            raise KeyError(f"No submission with id '{submission_id}'")
+            raise SubmissionNotFoundError(submission_id)
         if owning_active and not force:
             raise ActiveExecutionRefusedError(
                 scope="submission", submission_id=submission_id,
@@ -1062,7 +1124,8 @@ class LabwareFacade(ILabwareFacade):
     )
     async def release_mover_hold(
         self, mover_name: str, to_location: str | None = None,
-        *, force: bool = False, reason: str | None = None,
+        *, force: bool = False, turned: bool | None = None, held_by: PlateSide | None = None,
+        reason: str | None = None,
     ) -> MoverHoldRelease:
         """Free one mover the record says is holding a labware.
 
@@ -1087,7 +1150,7 @@ class LabwareFacade(ILabwareFacade):
             raise MoverHoldsNothingError(mover_name)
         if to_location is not None:
             self._refuse_a_gripper_as_the_answer(to_location)
-            await self._assert_position(held.id, to_location)
+            await self._assert_position(held.id, to_location, OrientationStatement(turned, held_by))
             # Empty jaws must not still name where the plate was picked from:
             # the labware is gone from the gripper, and the pick origin is the
             # other half of the same answer.
@@ -1115,7 +1178,7 @@ class LabwareFacade(ILabwareFacade):
         """
         if self._system.system_map.find_gripper_location(to_location) is None:
             return
-        raise ValueError(
+        raise LabwareRequestRefusedError(
             f"{to_location!r} is a mover's jaws, not a place a plate can be "
             f"put down. Name the position you actually put it at, or leave "
             f"the location out to discharge the labware."
@@ -1125,10 +1188,7 @@ class LabwareFacade(ILabwareFacade):
         for mover in self._system.movers:
             if mover.name == mover_name:
                 return mover
-        known = sorted(mover.name for mover in self._system.movers)
-        raise KeyError(
-            f"No mover named {mover_name!r}. Movers in this system: {known!r}."
-        )
+        raise MoverNotFoundError(mover_name, sorted(mover.name for mover in self._system.movers))
 
     @dangerous(
         name="labware.discharge",
@@ -1318,6 +1378,7 @@ class LabwareFacade(ILabwareFacade):
             # Registered but never placed anywhere: no position, no placement.
             current_location = None
             placement = None
+        orientation = None if current_location is None else self._location_service.orientation_of(instance)
         # `instance._template` is only populated for labware spawned through the
         # in-process template factory; rehydrated instances carry only the
         # ``template_name`` string. Read the string directly so DB-rehydrated
@@ -1330,6 +1391,8 @@ class LabwareFacade(ILabwareFacade):
             barcode=instance.barcode,
             current_location=current_location,
             placement=placement,
+            orientation=orientation,
             carry_override=instance.carry_override,
             contents_provenance=(await self._contents.of(instance.ref)).provenance,
+            used_by_execution_id=instance.used_by_execution_id,
         )

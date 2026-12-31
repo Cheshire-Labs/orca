@@ -105,6 +105,8 @@ CASES: list[RestCase] = [
     # reads that need no run
     R("GET", "/health", 200, "status"),
     R("GET", "/api/runtime/status", 200, "built"),
+    R("GET", "/api/runtime/sim-speedup", 200, "sim_speedup"),
+    R("PUT", "/api/runtime/sim-speedup", 200, "sim_speedup", body={"sim_speedup": "off"}),
     R("GET", "/api/topology", 200, "devices"),
     R("GET", "/api/topology", 200, "source", params={"source": "true"}),
     R("GET", "/api/system", 200, "name"),
@@ -124,6 +126,7 @@ CASES: list[RestCase] = [
     R("GET", "/api/interventions/next", 200, "next_cursor", params={"timeout_seconds": 1}),
     R("GET", "/api/unsettled", 200, "unsettled"),
     R("GET", "/api/ops-history", 200, "records", params={"limit": 2}),
+    R("POST", "/api/executions/plan", 200, "lines", body={"workflow_name": "learn_orca", "run_mode": "SIM"}),
     # a finished run
     R("POST", "/api/executions", 200, "execution_id",
       body={"workflow_name": "learn_orca", "run_mode": "SIM", "sim_speedup": 1},
@@ -189,9 +192,11 @@ CASES: list[RestCase] = [
     R("POST", TH + "skip-action", 200, "status", path=TH_AT + "skip-action",
       body={"action_command": "read_plate", "reason": "surface suite"}),
     R("POST", TH + "insert-action", 422, "validation_error", path=TH_AT + "insert-action",
-      body={"action_code": SHAKE_ACTION, "where": "tail", "reason": "surface suite"}),
+      body={"action_code": SHAKE_ACTION, "where": "tail", "reason": "surface suite"},
+      contains="No available slot for input"),
     R("POST", TH + "replace-action", 422, "validation_error", path=TH_AT + "replace-action",
-      body={"target_command": "shake", "action_code": SHAKE_ACTION, "reason": "surface suite"}),
+      body={"target_command": "shake", "action_code": SHAKE_ACTION, "reason": "surface suite"},
+      contains="No available slot for input"),
     R("POST", TH + "recover", 200, "status", path=TH_AT + "recover",
       body={"decision": "abort_method", "reason": "surface suite"}),
     R("POST", "/api/executions/{execution_id}/threads", 200, "status", path=E + "{e2}/threads",
@@ -202,6 +207,8 @@ CASES: list[RestCase] = [
     R("POST", "/api/resume", 200, "result", body=lambda c: {"scope": _scope(c, "execution")}),
     R("POST", "/api/pause", 200, "result", body=lambda c: {"scope": _scope(c, "thread")}),
     R("POST", "/api/resume", 200, "result", body=lambda c: {"scope": _scope(c, "thread")}),
+    R("POST", "/api/resume", 409, "conflict", contains="finished",
+      body=lambda c: {"scope": {"kind": "thread", "execution_id": c.notes["eid"], "thread_id": c.notes["tid"]}}),
     R("GET", "/api/executions/{execution_id}/threads/{thread_id}", 200, "status", path=TH_AT.removesuffix("/")),
     R("POST", "/api/executions/{execution_id}/close", 200, "phase", path=E + "{e2}/close"),
     R("POST", "/api/executions/{execution_id}/stop", 200, "status", path=E + "{e2}/stop"),
@@ -272,7 +279,8 @@ CASES: list[RestCase] = [
     R("POST", D + "{device_id}/take-control", 200, "status", path=D + "shaker_1/take-control", body={"reason": "s"}),
     R("POST", D + "{device_id}/release-control", 200, "status", path=D + "shaker_1/release-control", body={"reason": "s"}),
     R("POST", D + "{device_id}/clear-fault", 200, "cleared", path=D + "shaker_1/clear-fault", body={"reason": "s"}),
-    R("POST", D + "{device_id}/disconnect", 200, "status", path=D + "shaker_1/disconnect", body={"reason": "s"}),
+    R("POST", D + "{device_id}/disconnect", 422, "validation_error", contains="simulated",
+      path=D + "shaker_1/disconnect", body={"reason": "s"}),
     R("POST", D + "{device_id}/connect", 200, "status", path=D + "shaker_1/connect", body={"reason": "s"}),
     R("POST", D + "{device_id}/initialize", 200, "status", path=D + "shaker_1/initialize", body={"reason": "s"}),
     R("PUT", D + "{device_id}/mode", 200, "switched", path=D + "shaker_1/mode", body={"mode": "SIM", "confirm": True}),
@@ -336,6 +344,8 @@ CASES: list[RestCase] = [
       body={"to_location": "pad_1", "reason": "s"}),
     R("POST", "/api/transporters/{device_id}/pick-plate", 200, "success", path=T + "pick-plate", body={"position_id": "pad_1"}),
     R("POST", "/api/transporters/{device_id}/place-plate", 200, "success", path=T + "place-plate", body={"position_id": "pad_2"}),
+    R("POST", L + "{labware_id}/move", 200, "path", path=L + "{l1}/move",
+      body={"location": "liquid_handler/carrier-7-2", "reason": "s"}),
     R("POST", L + "{labware_id}/edit-location", 200, "status", path=L + "{l1}/edit-location",
       body={"location": "liquid_handler/carrier-7-2", "reason": "s"}),
     R("POST", L + "{labware_id}/reset-location", 200, "status", path=L + "{l1}/reset-location",
@@ -436,11 +446,13 @@ HAMILTON: list[RestCase] = [
 ALL_CASES = [*CASES, *HAMILTON]
 
 REFUSAL_ONLY: dict[str, str] = {
+    "POST /api/devices/{device_id}/disconnect":
+        "every device in the examples is simulated, and a simulated device refuses disconnect; tests/gateway/test_disconnect_refuses_only_a_simulated_device.py covers a live one",
     "POST /api/liquid-handlers/{device_id}/discard-stranded-tips": "the sim handler has no tip sensor",
     "POST /api/executions/{execution_id}/threads/{thread_id}/insert-action":
-        "the action needs a free slot on a device the paused thread is not at",
+        "the paused thread's method is shared with other labware threads, and the one-input shake action has no slot for their labware",
     "POST /api/executions/{execution_id}/threads/{thread_id}/replace-action":
-        "the action needs a free slot on a device the paused thread is not at",
+        "the paused thread's method is shared with other labware threads, and the one-input shake action has no slot for their labware",
     "POST /api/liquid-handlers/{device_id}/liquid-probe": "the simulated liquid handler does not support liquid_probe",
     "POST /api/devices/{device_id}/dispense": "no simulated device in the examples supports dispense",
 }

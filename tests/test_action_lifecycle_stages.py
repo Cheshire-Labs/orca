@@ -38,6 +38,8 @@ from tests.test_helpers import (
     create_test_plate_template,
     create_test_transporter,
 )
+from orca.workflow_models.actions.move_action import ThreadMoveStatusPublisher
+from tests.test_helpers import thread_move_owner
 
 
 async def _noop_action_body(ctx: ActionContext) -> None:
@@ -208,7 +210,7 @@ class TestMoveExecutableFactory:
         context.group_id = None
 
         executable = move.executable(
-            Mock(), context, Mock(), Mock(), no_source_hold(),
+            ThreadMoveStatusPublisher(Mock(), context), thread_move_owner(context), Mock(), Mock(), no_source_hold(),
         )
 
         assert isinstance(executable, ExecutableMoveAction)

@@ -11,6 +11,7 @@ from datetime import datetime
 from orca.resource_models.labware import LabwareInstance
 from orca.resource_models.location import Location
 from orca.workflow_models.labware_group import LabwareGroup
+from orca.workflow_models.start_claim import StartClaim
 from orca.modes.run_modes import WorkflowRunMode
 from orca.workflow_models.submission_modes import BatchMode, SubmissionStatus
 from orca.variables.errors import OptionValue
@@ -20,7 +21,7 @@ from orca.variables.errors import OptionValue
 class ResolvedAcquisition:
     """Submit-time resolution of a LabwareGroupMember's Acquisition.
 
-    Populated by SystemRuntime._resolve_acquisitions OR the auto-spawn
+    Populated by SubmissionAdmission.resolve_acquisitions OR the auto-spawn
     reuse-bind path. Consumed by the ThreadFactory when building entry
     threads / receivers.
 
@@ -41,6 +42,8 @@ class ResolvedAcquisition:
     labware_instance: LabwareInstance | None = None
     start_location: Location | None = None
     created_fresh: bool = False
+    start_claim: StartClaim | None = None
+    """Set when the start was taken from a start list; the thread made from it takes the claim over."""
 
 
 @dataclass
@@ -64,7 +67,7 @@ class Submission:
     operator_id: str | None = None
     deployment_profile: str | None = None
     status: SubmissionStatus = SubmissionStatus.PENDING
-    # Populated by SystemRuntime._resolve_acquisitions at submit time; keyed
+    # Populated by SubmissionAdmission.resolve_acquisitions at submit time; keyed
     # by (group_id, thread_template_name). Default empty for groupless /
     # pool-only submissions.
     resolved_acquisitions: dict[tuple[str, str], ResolvedAcquisition] = field(default_factory=dict)

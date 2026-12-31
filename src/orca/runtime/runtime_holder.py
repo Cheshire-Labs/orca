@@ -8,26 +8,28 @@ from pathlib import Path
 from typing import Protocol
 
 from orca.events.event_bus_interface import IEventBus
-from orca.resource_models.labware_placement import IUnsavedPositions
+from orca.resource_models.labware_placement import IUnsavedPositions, LabwarePlacer
 from orca.resource_models.labware_service_interface import ILabwareService
+from orca.runtime.labware_service import AnnouncedLabwareService
 from orca.runtime.check_runs import CHECK_RUNS_KEPT, CheckRuns, ICheckRunStores
 from orca.runtime.danger import DangerLevel, dangerous
 from orca.driver_management.device_factory_protocol import IDeviceDriverProvider
 from orca.events.emitter import IEventEmitter, IEventSink
-from orca.runtime.package_import import PackageImport, PackageLoadError
+from orca.runtime.package_import import PackageImport, PackageLoadError, described
+from orca.runtime.interrupted_runs import mark_interrupted_executions
 from orca.runtime.runtime_interface import ISystemRuntime
-from orca.runtime.startup import (
+from orca.runtime.runtime_state import LastStop
+from orca.runtime.server_parts import (
     BuildStep,
     ConfiguredPlugins,
     DeviceConnections,
     IActivityServices,
+    RuntimeBuilders,
     RuntimeSettings,
     StartedRuntime,
-    start_runtime,
 )
 from orca.runtime.store_factory import IRuntimeStoreFactory
-from orca.sdk.build import SystemBuild
-from orca.sdk.package import build_system_from_package
+from orca.runtime.system_build import SystemBuild
 from orca.state.ops_store import IOpsHistoryStore
 
 logger = logging.getLogger(__name__)
@@ -88,6 +90,12 @@ class IRuntimeHolder(Protocol):
 
     async def unload(self) -> None: ...
 
+    async def clear_all_labware(
+        self, *, force: bool = False, reason: str | None = None, confirm: bool = False,
+    ) -> list[str]:
+        """Take every plate off the lab, built or not. Rows are kept. Returns the ids cleared."""
+        ...
+
     def holding(self) -> AbstractAsyncContextManager[ISystemRuntime]: ...
 
 
@@ -109,6 +117,7 @@ class RuntimeHolder:
         device_factory: IDeviceDriverProvider,
         plugins: ConfiguredPlugins,
         settings: RuntimeSettings,
+        builders: RuntimeBuilders,
         check_run_stores: ICheckRunStores,
         after_build: Sequence[AfterBuild] = (),
         runtime: ISystemRuntime | None = None,
@@ -123,12 +132,14 @@ class RuntimeHolder:
         self._device_factory = device_factory
         self._plugins = plugins
         self._settings = settings
+        self._builders = builders
         self._check_run_stores = check_run_stores
         self._after_build = list(after_build)
         self._runtime = runtime
         self._check_runs: CheckRuns | None = None
         self._last_build_error: BaseException | None = None
         self._building = False
+        self._first_start = LastStop.RESTART
         self._lock = asyncio.Lock()
 
     @property
@@ -161,6 +172,7 @@ class RuntimeHolder:
 
     @property
     def last_build_error(self) -> BaseException | None:
+        """A `PackageFileError` when a package file failed; `root_error` gives what that file raised."""
         return self._last_build_error
 
     def has_active_executions(self) -> bool:
@@ -169,6 +181,13 @@ class RuntimeHolder:
         return self._runtime is not None and any(
             not record.status.is_terminal() for record in self._runtime.list_executions()
         )
+
+    async def mark_interrupted_runs(self) -> list[str]:
+        """Mark failed the runs the last process left running. Any found make the first start a crash start."""
+        interrupted = await mark_interrupted_executions(self._activity.execution_records, self._sinks)
+        if interrupted:
+            self._first_start = LastStop.CRASH
+        return interrupted
 
     async def build(self) -> None:
         """Build and start the runtime. Does nothing when one is built."""
@@ -214,6 +233,23 @@ class RuntimeHolder:
                     await self._connections.gateway.assignments.publish([])
                 self._package.close()
 
+    async def clear_all_labware(
+        self, *, force: bool = False, reason: str | None = None, confirm: bool = False,
+    ) -> list[str]:
+        async with self._lock:
+            if self._runtime is not None:
+                return await self._runtime.labware.clear_all_labware(force=force, reason=reason, confirm=confirm)
+            return await self._clear_saved_positions(reason=reason, confirm=confirm)
+
+    @dangerous(
+        name="labware.clear_all",
+        level=DangerLevel.CRITICAL,
+        message="Clear every labware's saved position. No runtime is built, so no device is reset.",
+    )
+    async def _clear_saved_positions(self, *, reason: str | None = None) -> list[str]:
+        del reason  # consumed by @dangerous audit
+        return await LabwarePlacer.clear_every_saved_position(AnnouncedLabwareService(self._activity.labware, self._labware_events))
+
     @asynccontextmanager
     async def holding(self) -> AsyncIterator[ISystemRuntime]:
         """The built runtime, with no build, rebuild or unload until the block ends."""
@@ -237,7 +273,7 @@ class RuntimeHolder:
     async def _start(self, *, rebuild_of: ISystemRuntime | None) -> None:
         self._building = True
         try:
-            started = await start_runtime(
+            started = await self._builders.start_runtime(
                 self._build_step(rebuild_of),
                 setup=self._setup,
                 activity=self._activity,
@@ -246,8 +282,9 @@ class RuntimeHolder:
                 labware_events=self._labware_events,
                 plugins=self._plugins.plugins,
                 settings=self._settings,
-                after_reload=rebuild_of is not None,
+                last_stop=LastStop.RELOAD if rebuild_of is not None else self._first_start,
             )
+            self._first_start = LastStop.RESTART
             self._runtime = started.runtime
             self._check_runs = CheckRuns(
                 system=started.runtime,
@@ -257,6 +294,8 @@ class RuntimeHolder:
                 activity=self._activity,
                 sinks=self._sinks,
                 settings=self._settings,
+                start_runtime=self._builders.start_runtime,
+                build_check_run_devices=self._builders.build_check_run_devices,
                 kept=CHECK_RUNS_KEPT,
             )
             await self._connections.gateway.assignments.publish(started.build.device_assignment)
@@ -272,7 +311,7 @@ class RuntimeHolder:
             if isinstance(exc, PackageLoadError) or not isinstance(exc, Exception):
                 raise
             logger.exception("%s failed to start", self._package_dir)
-            raise PackageLoadError(f"{self._package.name} failed to start: {type(exc).__name__}: {exc}") from exc
+            raise PackageLoadError(f"{self._package.name} failed to start: {described(exc)}") from exc
         else:
             self._last_build_error = None
         finally:
@@ -298,12 +337,12 @@ class RuntimeHolder:
         # Every build imports the files as they are on disk now.
         self._package.open()
         try:
-            return await build_system_from_package(
+            return await self._builders.build_package(
                 self._package.name, self._setup, ops_history, device_factory, labware, unsaved, event_bus=event_bus,
             )
         except Exception as e:
             logger.exception("%s failed to build", self._package_dir)
-            raise PackageLoadError(f"{self._package.name} failed to build: {type(e).__name__}: {e}") from e
+            raise PackageLoadError(f"{self._package.name} failed to build: {described(e)}") from e
 
     async def _close_check_runs(self) -> None:
         check_runs, self._check_runs = self._check_runs, None

@@ -257,7 +257,7 @@ def build_workflow(topology: Topology) -> WorkflowTemplate:
         labware=plate_1,
         start=("stacker_3", DISPENSE),
         end="waste_1",
-        contributes_to=["neut_plate", "tips_384"],
+        uses=["neut_plate", "tips_384"],
     )
     async def plate_1_journey(ctx: ThreadContext):
         yield target_capture
@@ -283,7 +283,7 @@ def build_workflow(topology: Topology) -> WorkflowTemplate:
         labware=neut_plate,
         start=("stacker_8", DISPENSE),
         end="waste_1",
-        contributes_to=["final_plate", "tips_384"],
+        uses=["final_plate", "tips_384"],
     )
     async def neut_plate_journey(ctx: ThreadContext):
         yield orca.join(allows=[neutralize_and_transfer])

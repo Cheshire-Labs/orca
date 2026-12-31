@@ -1,4 +1,4 @@
-"""A device whose orca-client advertises fewer interfaces than its setup says answers `device_interface_mismatch`, never a 500 or a bare conflict.
+"""A device whose orca-client advertises fewer interfaces than its setup says answers `device_interface_mismatch`, never a 500 or a bare conflict. A batch reports it as the entry for the command it refused.
 
 The setup names a real STAR that is not always_sim, so the server expects the real STAR's interfaces.
 The orca-client here holds a plain liquid handler, which lacks the STAR's gripper interfaces.
@@ -10,9 +10,10 @@ from cheshire_drivers.gateway_protocol import AssignedDevice
 from cheshire_drivers.sims import SimPLRLiquidHandlerDriver
 from fastapi.testclient import TestClient
 from httpx import Response
+from pydantic import JsonValue
 
 from orca.daemon.app import create_app
-from orca.operations.submission import submit_refusal
+from orca.operations.error_mapping import operator_answer
 from orca.runtime.errors import TopologyCollisionError
 from tests.daemon.liquid_handler_package import write_liquid_handler_package
 from tests.gateway.orca_client_on_the_socket import OrcaClientOnTheSocket, await_connected
@@ -26,10 +27,23 @@ async def _a_plain_liquid_handler(device: AssignedDevice) -> DeviceDrivers:
 
 def _names_the_mismatch(answer: Response) -> None:
     assert answer.status_code == 409, answer.text
+    _is_the_mismatch(answer.json()["detail"])
+
+
+def _is_the_mismatch(error: dict[str, JsonValue]) -> None:
+    assert error["code"] == "device_interface_mismatch"
+    assert error["extras"] == {"device_id": "lh"}
+    message = error["message"]
+    assert isinstance(message, str) and "IGripperMotion" in message
+
+
+def _reports_the_mismatch_as_the_batch_entry(answer: Response) -> None:
+    assert answer.status_code == 502, answer.text
     detail = answer.json()["detail"]
-    assert detail["code"] == "device_interface_mismatch"
-    assert detail["extras"] == {"device_id": "lh"}
-    assert "IGripperMotion" in detail["message"]
+    assert detail["code"] == "batch_error"
+    [entry] = detail["extras"]["results"]
+    _is_the_mismatch(entry["error"])
+    assert entry["outcome"] == "rejected"
 
 
 @pytest.mark.out_of_run
@@ -51,13 +65,13 @@ def test_every_operator_route_on_the_device_is_refused_naming_it() -> None:
         finally:
             client.post("/api/runtime/unload", json={})
 
-    _names_the_mismatch(command)
+    _reports_the_mismatch_as_the_batch_entry(command)
     _names_the_mismatch(initialized)
     _names_the_mismatch(shown)
 
 
 def test_a_submission_refused_by_it_names_the_device() -> None:
-    refusal = submit_refusal(TopologyCollisionError("lh", "Device 'lh': missing ['IGripperMotion']"))
+    refusal = operator_answer(TopologyCollisionError("lh", "Device 'lh': missing ['IGripperMotion']"))
     assert (refusal.surface_code(), refusal.http_status, refusal.extras) == (
         "device_interface_mismatch", 409, {"device_id": "lh"},
     )

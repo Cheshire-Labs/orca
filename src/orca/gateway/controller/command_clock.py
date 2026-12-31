@@ -19,8 +19,8 @@ from typing import Protocol
 
 from pydantic import JsonValue
 
-from orca.gateway.registry.snapshot import DeviceSnapshot
-from orca.runtime.recoverable_timeout import DEFAULT_COMMAND_TIMEOUT_SECONDS, time_limit
+from orca.device_commands.snapshot import DeviceSnapshot
+from orca.device_commands.time_limit import DEFAULT_COMMAND_TIMEOUT_SECONDS, time_limit
 
 
 class ICommandClock(Protocol):

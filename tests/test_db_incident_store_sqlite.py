@@ -16,7 +16,7 @@ import pytest
 
 from orca.system.reservation_manager.errors import AutoSpawnFailedDetail
 from orca.runtime.db import create_sqlite_engine
-from orca.runtime.db.base import utc_now
+from orca.state.clock import utc_now
 from orca.runtime.incident_store import (
     ActionContinuedContext,
     ActionFailedContext,

@@ -243,19 +243,8 @@ async def test_submission_refused_when_start_location_occupied(
         json={"workflow_name": "simple_workflow", "run_mode": "CHECK_RUN"},
     )
     assert resp.status_code == 409, resp.text
-    body = resp.json()
-    detail = body.get("detail", body)
-    # ``SubmitExecutionOperation`` maps RuntimeError -> OperationError.conflict
-    # -> 409. The structured envelope (code + extras) is the hosted-side
-    # surface; the daemon's job is to surface the typed message faithfully
-    # so the hosted error-translation layer can pick it up. The Operation
-    # binder reshapes the daemon envelope to
-    # ``{detail: {code, message, extras}}`` so the assertion reads the
-    # message off the nested structure.
-    if isinstance(detail, dict):
-        detail = detail.get("message", "")
-    assert isinstance(detail, str), body
-    assert "start_location" in detail.lower()
-    assert "pad1" in detail
+    detail = resp.json()["detail"]
+    assert detail["code"] == "start_location_occupied", resp.text
+    assert "pad1" in detail["message"]
 
 

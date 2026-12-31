@@ -137,7 +137,7 @@ class TestLabwareEditVerbsPrefix:
             ])
         assert result.exit_code == 0, result.output
         mock_local.return_value.labware_edit_location.assert_called_once_with(
-            plate.id, "padX", "test",
+            plate.id, "padX", "test", None, None,
         )
 
     def test_edit_location_passes_unknown_full_id_through(self) -> None:
@@ -150,7 +150,7 @@ class TestLabwareEditVerbsPrefix:
             ])
         assert result.exit_code == 0, result.output
         mock_local.return_value.labware_edit_location.assert_called_once_with(
-            store_only_id, "padX", "rebuild-recovery",
+            store_only_id, "padX", "rebuild-recovery", None, None,
         )
 
     def test_edit_barcode_resolves_prefix(self) -> None:
@@ -175,7 +175,7 @@ class TestLabwareEditVerbsPrefix:
             ])
         assert result.exit_code == 0, result.output
         mock_local.return_value.labware_reset_location.assert_called_once_with(
-            plate.id, "padY", "manual reset",
+            plate.id, "padY", "manual reset", None, None,
         )
 
     def test_edit_verbs_fail_on_ambiguous_prefix(self) -> None:

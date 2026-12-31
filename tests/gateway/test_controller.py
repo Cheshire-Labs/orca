@@ -5,9 +5,9 @@ import asyncio
 from unittest.mock import AsyncMock, patch
 from datetime import datetime
 
-from orca.gateway.controller.command_kind import CommandKind
-from orca.gateway.controller import (
-    DeviceController,
+from orca.device_commands.command_kind import CommandKind
+from orca.gateway.controller import DeviceController
+from orca.device_commands.exceptions import (
     DeviceLockedError,
     DeviceOfflineError,
     CommandTimeoutError,
@@ -15,14 +15,14 @@ from orca.gateway.controller import (
 )
 from orca.gateway.controller.controller import _PendingCommand
 from orca.resource_models.reach_in import reaching_in
-from orca.gateway.controller.exceptions import (
+from orca.device_commands.exceptions import (
     CommandExecutionError,
     instrument_outcome_of,
 )
 from cheshire_drivers.driver_errors import InstrumentOutcome
 from orca.modes.run_modes import WorkflowRunMode
 from cheshire_drivers.gateway_protocol import ResponseMessage
-from orca.gateway.registry.snapshot import DeviceSnapshot
+from orca.device_commands.snapshot import DeviceSnapshot
 from tests.test_helpers import wait_until
 from unittest.mock import MagicMock
 from orca.gateway.websocket.manager import ConnectionManager

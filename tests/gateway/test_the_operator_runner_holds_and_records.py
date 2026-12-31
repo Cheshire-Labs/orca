@@ -8,7 +8,8 @@ from cheshire_drivers.command_table import COMMANDS
 import pytest_asyncio
 from cheshire_drivers.liquid_handler_models import DeckStateResponse
 
-from orca.gateway.operator_commands import OperatorDeviceCommands
+from orca.runtime.operator.commands import OperatorDeviceCommands
+from orca.operations.error_mapping import error_label
 from orca.modes.run_modes import WorkflowRunMode, current_run_mode
 from orca.state.records import DeviceOperation, TrackingSource
 from tests.gateway_parts import gateway_with
@@ -44,7 +45,7 @@ def _runner(bench: _Bench, seen: list[bool]) -> OperatorDeviceCommands:
     tracker_controller.execute_command = AsyncMock(side_effect=execute_command)
     tracker_controller.fault = MagicMock(return_value=None)
     return OperatorDeviceCommands(
-        gateway_with(tracker=tracker, controller=tracker_controller), lambda: bench.runtime,
+        gateway_with(tracker=tracker, controller=tracker_controller), lambda: bench.runtime, error_label,
     )
 
 

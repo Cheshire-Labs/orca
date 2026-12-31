@@ -6,7 +6,10 @@ import pytest
 import pytest_asyncio
 
 from orca.events.execution_context import LabwareRecordContext
+from orca.resource_models.labware import LabwareInstance
 from orca.runtime.errors import BarcodeInUseError
+from orca.runtime.labware_service import AnnouncedLabwareService, LabwareService
+from orca.runtime.labware_store import InMemoryLabwareStore
 from orca.runtime.server_events import ServerEvents
 from orca.runtime.sinks import CollectorSink
 from orca.runtime.system_runtime import SystemRuntime
@@ -70,3 +73,30 @@ async def test_a_refused_write_sends_nothing(watched: tuple[SystemRuntime, Colle
         await runtime.labware.register("plate_96", barcode="BC-1", location="pad2", confirm=True)
 
     assert _labware_events(sink) == []
+
+
+async def test_a_move_is_announced_with_which_way_round_the_plate_landed(
+    watched: tuple[SystemRuntime, CollectorSink],
+) -> None:
+    runtime, sink = watched
+
+    await runtime.labware.register("plate_96", location="pad1", turned=True, confirm=True)
+
+    [moved] = [
+        e.context for e in sink.events
+        if isinstance(e.context, LabwareRecordContext) and e.status == "MOVED" and e.context.position_id == "pad1"
+    ]
+    assert (moved.turned, moved.held_by) == (True, None)
+
+
+async def test_a_run_taking_a_labware_is_announced_with_that_run() -> None:
+    store = InMemoryLabwareStore()
+    plate = LabwareInstance("plate_1", "96_well")
+    await store.register(plate)
+    sink = CollectorSink()
+    events = ServerEvents()
+    events.add_sink(sink)
+
+    await AnnouncedLabwareService(LabwareService(store), events).mark_used_by(plate, "run-1")
+
+    assert [(e.event_name, e.execution_id) for e in sink.events] == [(f"LABWARE.{plate.id}.SAVED", "run-1")]

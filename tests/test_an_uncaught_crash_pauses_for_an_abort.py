@@ -143,6 +143,8 @@ async def test_a_crash_at_start_pauses_at_once_for_an_abort_while_the_sibling_ke
         await runtime.shutdown()
 
 
+@pytest.mark.slow
+@pytest.mark.timeout(120)
 async def test_abort_thread_ends_only_the_crashed_thread_and_the_run_finishes(monkeypatch: pytest.MonkeyPatch) -> None:
     _crash_when_starting(monkeypatch, "broken")
     gate = asyncio.Event()

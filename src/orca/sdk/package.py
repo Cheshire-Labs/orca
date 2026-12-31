@@ -21,8 +21,11 @@ from orca.driver_management.device_factory_protocol import IDeviceDriverProvider
 from orca.runtime.store_factory import IRuntimeStoreFactory
 from orca.state.ops_store import IOpsHistoryStore
 from orca.events.event_bus_interface import IEventBus
+from orca.runtime.package_import import PackageFileError
 from orca.runtime.startup import in_memory_labware_service, in_memory_unsaved_positions
-from orca.sdk.build import SystemBuild, Topology, add_workflow_template, build_system_over
+from orca.runtime.system_build import SystemBuild, Topology
+from orca.sdk.build import add_workflow_template, build_system_over
+from orca.system.workflow_registration import LabwareTemplateConflictError
 from orca.workflow_models.workflow_templates import WorkflowTemplate
 
 
@@ -93,7 +96,10 @@ def _import_workflow_modules(package_name: str) -> list[ModuleType]:
     for info in pkgutil.iter_modules(workflows.__path__):
         if info.name.startswith("_"):
             continue
-        module = importlib.import_module(f"{workflows_name}.{info.name}")
+        try:
+            module = importlib.import_module(f"{workflows_name}.{info.name}")
+        except Exception as exc:
+            raise PackageFileError(f"workflows/{info.name}.py", exc) from exc
         if callable(getattr(module, "build_workflow", None)):
             modules.append(module)
     return modules
@@ -127,6 +133,23 @@ def _system_description(topology_module: ModuleType) -> str:
     return description
 
 
+def _workflow_file(module: ModuleType) -> str:
+    return f"workflows/{module.__name__.rsplit('.', 1)[-1]}.py"
+
+
+def _reservoirs_of(workflow_modules: Sequence[ModuleType]) -> list[LabwareTemplate]:
+    listed: dict[str, tuple[LabwareTemplate, str]] = {}
+    for module in workflow_modules:
+        file = _workflow_file(module)
+        for reservoir in getattr(module, "reservoirs", []):
+            known, known_file = listed.setdefault(reservoir.name, (reservoir, file))
+            if known is not reservoir and known.kind != reservoir.kind:
+                raise PackageFileError(file, LabwareTemplateConflictError(
+                    known, f"the reservoirs list of {known_file}", reservoir, f"the reservoirs list of {file}",
+                ))
+    return [reservoir for reservoir, _file in listed.values()]
+
+
 async def build_system_from_package(
     package_name: str,
     stores: IRuntimeStoreFactory,
@@ -146,18 +169,18 @@ async def build_system_from_package(
     # Imports are inside the binding too: a device a module builds at import must get the server's driver.
     with use_device_factory(device_factory):
         _import_package(package_name)
-        topology_module = importlib.import_module(f"{package_name}.topology")
-        topology = build_topology_from_module(topology_module)
+        try:
+            topology_module = importlib.import_module(f"{package_name}.topology")
+            topology = build_topology_from_module(topology_module)
+        except Exception as exc:
+            raise PackageFileError("topology.py", exc) from exc
         workflow_modules = _import_workflow_modules(package_name)
-    reservoirs: list[LabwareTemplate] = []
-    for module in workflow_modules:
-        reservoirs.extend(getattr(module, "reservoirs", []))
 
     build = await build_system_over(
         name=_system_name(topology_module, package_name),
         topology=topology,
         stores=stores,
-        labwares=reservoirs,
+        labwares=_reservoirs_of(workflow_modules),
         description=_system_description(topology_module),
         event_bus=event_bus,
         ops_history_store=ops_history_store,
@@ -166,5 +189,8 @@ async def build_system_from_package(
         config=config,
     )
     for module in workflow_modules:
-        await add_workflow_template(build.system, _build_workflow(module, topology))
+        try:
+            await add_workflow_template(build.system, _build_workflow(module, topology))
+        except Exception as exc:
+            raise PackageFileError(_workflow_file(module), exc) from exc
     return build

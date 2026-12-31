@@ -18,7 +18,7 @@ from tests.sdk_features.test_wait_for_holds_the_thread_until_the_event import (
     _waiter_and_emitter,
 )
 
-pytestmark = [pytest.mark.asyncio, pytest.mark.timeout(120)]
+pytestmark = [pytest.mark.asyncio, pytest.mark.timeout(120), pytest.mark.slow]
 
 
 async def test_a_timeout_pauses_and_retry_waits_again_without_resending_earlier_commands() -> None:

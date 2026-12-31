@@ -19,6 +19,7 @@ docstring and DeckLayoutConfig's validator.
 
 from orca.modes.run_modes import OUT_OF_RUN_BASE
 from orca.events.event_bus import EventBus
+from orca.modes.sim_pacing import DefaultSimSpeedup
 from orca.runtime.startup import build_device_gateway
 import pytest
 from pydantic import ValidationError
@@ -35,7 +36,7 @@ from orca.resource_models.device_deck_site import DeviceDeckSite
 from orca.resource_models.plate_pad import PlatePad
 from orca.resource_models.transporter import Transporter
 from tests.no_devices import NullDeviceConnectionSource
-from orca.sdk.build import SystemBuild, Topology
+from orca.runtime.system_build import SystemBuild, Topology
 from orca.sdk.package import build_system
 from tests.setup_package import package_stores, write_deck_layouts, write_teachpoints
 from tests.setup_package import with_teachpoints, with_deck_layouts
@@ -144,17 +145,16 @@ class TestDeriveChildLocationsFromCarriers:
             "lh/carrier-7-1", "lh/carrier-7-2"
         ).name == "lh/gripper"
 
-    async def test_arm_teachpoint_naming_an_unknown_site_raises(self) -> None:
-        """An arm point that names no derived deck site fails LOUD at wiring
-        rather than auto-creating a node the plate could never actually reach."""
+    async def test_arm_teachpoint_naming_an_unknown_site_is_a_waypoint(self) -> None:
+        """An arm point that names no derived deck site is a waypoint: no node is made for it."""
         layout = DeckLayoutConfig(
             deck_type="STARlet",
             resources=[
                 DeckResourceConfig(name="carrier-7", catalog_ref="PLT_CAR_L5AC_A00", rail=7),
             ],
         )
-        with pytest.raises(ValueError, match="neither a registered location"):
-            await _build_with_lh(layout, arm_teaches="lh/carrier-7-99")
+        build = await _build_with_lh(layout, arm_teaches="lh/carrier-7-99")
+        assert "lh/carrier-7-99" not in {loc.position_id for loc in build.system.system_map.locations}
 
     async def test_arm_teachpoint_naming_the_bare_multi_site_device_raises(self) -> None:
         """A deck LH has many physical arm coordinates, so the bare device name
@@ -261,7 +261,7 @@ class TestFacadeListsDeckSites:
             list_reservations_fn=lambda eid: [],
             cancel_reservation_fn=lambda eid, rid: None,
             connections=NullDeviceConnectionSource(),
-            faults=build_device_gateway(ServerEvents(), None).controller,
+            faults=build_device_gateway(ServerEvents(), DefaultSimSpeedup(None)).controller,
             base_mode=lambda: OUT_OF_RUN_BASE,
         )
         locs = {loc.name: loc for loc in facade.list_locations()}

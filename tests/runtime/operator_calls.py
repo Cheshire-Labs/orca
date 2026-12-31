@@ -7,8 +7,8 @@ from unittest.mock import AsyncMock, MagicMock
 
 from pydantic import JsonValue
 
-from orca.gateway.device_command_runner import NamedCommandResult
-from orca.gateway.registry.snapshot import DeviceSnapshot
+from orca.runtime.operator.runner import NamedCommandResult
+from orca.device_commands.snapshot import DeviceSnapshot
 from orca.operations.operator_device import DeviceBatchExecuteOperation
 from orca.operations.operator_device_models import BatchExecuteRequest, BatchExecuteResponse
 from orca.runtime.facades.devices import DeviceFacade

@@ -15,6 +15,8 @@ from collections.abc import AsyncGenerator
 
 import pytest
 
+from orca.modes.run_modes import WorkflowRunMode
+
 from orca.state.confirm_refusals import NothingToConfirmError
 from orca.resource_models.labware import LabwareInstance, TipRackInstance
 from orca.state.contents import LabwareContentsLedger
@@ -273,7 +275,7 @@ class TestSeedFromHistory:
         ))
         instance.bind_contents(LabwareContentsLedger(history))
 
-        state = await instance.driver_well_state()
+        state = await instance.driver_well_state(WorkflowRunMode.SIM)
         assert state is not None
         assert state.tips == {"A1": False, "A2": True}
 
@@ -284,7 +286,7 @@ class TestSeedFromHistory:
         assert isinstance(instance, LabwareInstance)
 
         instance.bind_contents(LabwareContentsLedger(OpsHistory(store=memory_ops_store())))
-        state = await instance.driver_well_state()
+        state = await instance.driver_well_state(WorkflowRunMode.SIM)
         assert state is None  # nothing has said what it holds; no claim rides the wire
 
 
@@ -583,7 +585,7 @@ class TestRackSurvivesRestart:
 
             instance = next(i for i in system_b.labwares if i.id == snap.id)
             template = system_b.get_labware_template("tips_96")
-            driver_state = await instance.driver_well_state()
+            driver_state = await instance.driver_well_state(WorkflowRunMode.SIM)
             assert driver_state is not None
             assert driver_state.tips == {"A1": True, "A2": True}
 

@@ -169,6 +169,13 @@ class Action(ActionTemplate):
                     f"deck_positions on {self.name!r} names {strangers!r}, which are not among "
                     f"its inputs or outputs; a deck position is only for labware the action handles"
                 )
+            names = [key.name for key in deck_positions]
+            repeated = sorted({name for name in names if names.count(name) > 1})
+            if repeated:
+                raise TypeError(
+                    f"deck_positions on {self.name!r} holds two labware templates named {repeated!r}; a labware is "
+                    f"matched to its deck position by its template's name, so each name takes one position"
+                )
             self._deck_positions = deck_positions
 
     def _refuse_tubes_on_a_liquid_handler(self, deck_positions: Optional[Dict[LabwareTemplate, str]]) -> None:

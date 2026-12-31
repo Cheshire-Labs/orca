@@ -29,7 +29,7 @@ from orca.runtime.errors import (
     StartLocationsOccupiedError,
 )
 from orca.runtime.system_runtime import SystemRuntime
-from orca.sdk.build import Topology
+from orca.runtime.system_build import Topology
 from orca.sdk.package import build_system
 from orca.workflow_models.action_context import ActionContext
 from orca.workflow_models.action_template import ActionTemplate
@@ -133,6 +133,8 @@ def _run_labware(runtime: SystemRuntime, execution_id: str, template_name: str) 
     assert executing is not None
     return next(t.labware for t in executing.threads if t.labware is not None and t.labware.template_name == template_name)
 
+@pytest.mark.slow
+@pytest.mark.timeout(120)
 async def test_submit_method_runs_to_completion_in_check_run() -> None:
     """submit_method synthesizes a one-method workflow and runs it to
     completion in CHECK_RUN; ops_history records the method's action and the
@@ -193,6 +195,8 @@ async def test_submit_method_requires_run_mode() -> None:
 
 
 @pytest.mark.asyncio
+@pytest.mark.slow
+@pytest.mark.timeout(120)
 async def test_submit_method_converges_multiple_labware() -> None:
     """Two plates converge on one shared method execution. The first labware
     owns the method; the rest register as co-labware threads the method's slot

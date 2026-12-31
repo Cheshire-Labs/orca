@@ -92,6 +92,7 @@ async def _detail(daemon: AsyncClient, execution_id: str) -> _Detail:
 
 
 @pytest.mark.timeout(120)
+@pytest.mark.slow
 async def test_a_finished_runs_detail_threads_and_thread_detail_read_after_a_clear_all(
     daemon: AsyncClient, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -119,6 +120,7 @@ async def test_a_finished_runs_detail_threads_and_thread_detail_read_after_a_cle
 
 
 @pytest.mark.timeout(120)
+@pytest.mark.slow
 async def test_the_execution_list_reads_after_a_clear_all(daemon: AsyncClient, monkeypatch: pytest.MonkeyPatch) -> None:
     """The list reads every run's threads, so one thread with no position must not fail the whole list."""
     execution_id = await _finished_run(daemon)

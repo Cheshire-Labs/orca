@@ -6,6 +6,7 @@ Both servers send the same words. Each passes its own remedy and its own hint fo
 from collections.abc import Callable
 from dataclasses import dataclass
 
+from orca.runtime.package_import import described, message_without_type, root_error
 from orca.runtime.blockers import Blocker, BlockerKind, BlockerSeverity
 from orca.runtime.remedies import Remedy
 
@@ -22,8 +23,8 @@ class NoRuntime:
             headline = "There is no runtime. Nothing can run until one is built."
             detail = "No runtime is built, and no build error was recorded. The remedy says how to build one."
         else:
-            headline = f"The runtime is not built: {type(build_error).__name__}: {_message(build_error)}"
-            detail = self.hint(build_error)
+            headline = f"The runtime is not built: {described(build_error)}"
+            detail = self.hint(root_error(build_error))
         return Blocker(
             id="runtime_not_built",
             kind=BlockerKind.RUNTIME_NOT_BUILT,
@@ -38,11 +39,8 @@ class NoRuntime:
         if build_error is None:
             return None
         return {
-            "type": type(build_error).__name__,
-            "message": _message(build_error),
-            "hint": self.hint(build_error),
+            "type": type(root_error(build_error)).__name__,
+            "message": message_without_type(build_error),
+            "hint": self.hint(root_error(build_error)),
         }
 
-
-def _message(error: BaseException) -> str:
-    return str(error) or repr(error)

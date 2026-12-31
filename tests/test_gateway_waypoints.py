@@ -27,19 +27,6 @@ class TestTeachpointGateway:
         assert tp.gateway == "safe_zone"
 
 
-# `TestGatewayResolution` (formerly here) tested gateway-path resolution
-# inside `PLRTransporterBackendWrapper._resolve_gateway_path`. Gateway-path
-# resolution moved upstream into orca-core's
-# `Transporter._resolve_gateway_path`. The same scenarios (single-hop,
-# multi-hop chain, circular reference, missing gateway, missing
-# destination) are covered at `tests/test_transporter_resolution.py`
-# (`TestGatewayChainResolution` + `TestResolutionFailures`). The wrapper-
-# bound test class is removed because the methods it tested no longer
-# exist on the driver. Device-gateway handoff (`LabwareStagingBridge`
-# + `Device._do_notify_placed`) is a separate concern and is covered by
-# `tests/test_device_gateway_deck.py`, which is unaffected.
-
-
 class TestASiteBecomesMoveParameters:
     """How a taught position narrows a move.
 

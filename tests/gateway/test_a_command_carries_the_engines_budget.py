@@ -15,12 +15,12 @@ from cheshire_drivers.sims import SimTransporterDriver
 from cheshire_drivers.teachpoints import JointCoordinates, Teachpoint
 from cheshire_drivers.homing_models import HomeRequest
 from cheshire_drivers.transporter_models import PickAtCoordsRequest
-from orca.gateway.operator_commands import OperatorControl
+from orca.runtime.operator.commands import OperatorControl
 from orca.resource_models.reach_in import reaching_in
 from tests.gateway._control_scope import KeptCommands, empty_runtime
 from orca.gateway.controller import DeviceController
 from tests.gateway_parts import new_controller
-from orca.gateway.registry.snapshot import DeviceSnapshot
+from orca.device_commands.snapshot import DeviceSnapshot
 from orca.gateway.remote_transporter_driver import RemoteTransporterDriver
 from orca.runtime.step_pacer import nominal_seconds_for
 from orca.modes.run_modes import WorkflowRunMode

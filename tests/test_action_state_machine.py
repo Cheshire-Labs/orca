@@ -23,6 +23,8 @@ from orca.workflow_models.action_state_machine import (
     InvalidActionTransition,
 )
 from orca.workflow_models.status_enums import ActionStatus
+from orca.workflow_models.actions.move_action import ThreadMoveStatusPublisher
+from tests.test_helpers import thread_move_owner
 
 
 # Independent oracle: hand-written, NOT read from ACTION_TRANSITION_TABLE, so a
@@ -246,8 +248,8 @@ class TestF25ExecutableMoveActionEventsThroughSharedMachine:
         lls = MagicMock()
 
         wrapper = ExecutableMoveAction(
-            status_manager=status_manager,
-            context=context,
+            status_publisher=ThreadMoveStatusPublisher(status_manager, context),
+            owner=thread_move_owner(context),
             action=action,
             labware_location_service=lls,
             command_pipeline=make_command_pipeline(lls),

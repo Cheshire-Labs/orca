@@ -136,9 +136,9 @@ class LabwareSlot:
 
     close/is_closed: the contribution-window flag + wakeup sentinel for the
     adaptive submission opportunity window. ExecutingWorkflow._evaluate_slot_closures
-    fires close() once the slot's contribution window is over (its declared
-    contributes_to feeders have terminated, or an unfed receiver has quiesced
-    or been drained); the sentinel wakes a receiver blocked on queue.get().
+    fires close() once the slot's contribution window is over (no live thread
+    lists it in ``uses``, directly or through a chain, or an unfed receiver has
+    quiesced or been drained); the sentinel wakes a receiver blocked on queue.get().
     Work queued behind the sentinel is still served: ctx.has_more_work()
     returns True while the queue is non-empty even on a closed slot, and
     turns False only once the slot is closed AND drained (see close()).
@@ -230,7 +230,7 @@ class LabwareSlot:
     def has_room(self) -> bool:
         if self.policy is None:
             return True
-        return self.contributions_to_active < self.policy.max_contributions
+        return self.contributions_to_active < self.policy.max_uses
 
     def hands_off_when_full(self) -> bool:
         """True under OverflowAction.NEW: a receiver that stops taking contributions hands the slot on at once.

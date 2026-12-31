@@ -1,8 +1,10 @@
-"""A position remembers what it was taught with, and its per-labware exceptions.
+"""A position remembers its per-labware exceptions.
 
-Both fields are useless if they do not survive storage: the resolver reads them
-off a teachpoint that came back out of the database on every single move.
+They are useless if they do not survive storage: the resolver reads them off a
+teachpoint that came back out of its file on every single move.
 """
+
+import json
 
 import pytest
 from cheshire_drivers.move_parameters import MoveParameterPatch
@@ -11,6 +13,7 @@ from cheshire_drivers.teachpoints import AccessConfig, CartesianCoordinates, Tea
 from orca.runtime.teachpoint_wire import build_teachpoint
 from tests.setup_package import fresh_teachpoints
 from orca.runtime.setup_file_stores import TeachpointFileStore
+from orca.runtime.setup_files import SetupFileError
 
 
 pytestmark = pytest.mark.asyncio
@@ -26,7 +29,6 @@ _DEFAULT_VERTICAL = AccessConfig(
 
 
 def _tp(
-    taught_with: str | None = None,
     by_labware: dict[str, MoveParameterPatch] | None = None,
 ) -> Teachpoint:
     return Teachpoint(
@@ -34,7 +36,6 @@ def _tp(
         coordinates=CartesianCoordinates(x=42.0, y=0, z=0, yaw=0, pitch=90, roll=180),
         orientation="right",
         access=_DEFAULT_VERTICAL,
-        taught_with=taught_with,
         by_labware=by_labware,
     )
 
@@ -44,14 +45,6 @@ def _store() -> TeachpointFileStore:
 
 
 class TestTheyRoundTripThroughTheStore:
-    async def test_taught_with_comes_back(self) -> None:
-        store = _store()
-        await store.add(_tp(taught_with="costar_96"))
-
-        loaded = await store.get("hotel_3")
-
-        assert loaded is not None
-        assert loaded.taught_with == "costar_96"
 
     async def test_the_per_labware_overrides_come_back_as_patches(self) -> None:
         store = _store()
@@ -62,16 +55,13 @@ class TestTheyRoundTripThroughTheStore:
         assert loaded is not None
         assert loaded.by_labware == {"deep_well": MoveParameterPatch(clearance=45.0)}
 
-    async def test_a_position_that_names_neither_reads_back_empty(self) -> None:
-        """Every teachpoint written before these fields existed takes this path,
-        so it has to be indistinguishable from one that opted out."""
+    async def test_a_position_with_no_overrides_reads_back_empty(self) -> None:
         store = _store()
         await store.add(_tp())
 
         loaded = await store.get("hotel_3")
 
         assert loaded is not None
-        assert loaded.taught_with is None
         assert loaded.by_labware == {}
 
     async def test_only_the_named_fields_are_stored_per_labware(self) -> None:
@@ -98,8 +88,22 @@ class TestTheyRoundTripThroughTheStore:
         assert list(loaded.by_labware) == ["tip_box"]
 
 
+class TestAFileStillNamingTaughtWith:
+    async def test_is_refused_naming_the_file(self) -> None:
+        """Every teachpoint is taught on the teaching plate, so a teachpoint no longer records what it was taught with."""
+        store = _store()
+        await store.add(_tp())
+        path = store._path
+        entries = json.loads(path.read_text(encoding="utf-8"))
+        entries["hotel_3"]["taught_with"] = "costar_96"
+        path.write_text(json.dumps(entries), encoding="utf-8")
+
+        with pytest.raises(SetupFileError, match="taught_with"):
+            await store.get("hotel_3")
+
+
 class TestTheWireBuilderCarriesThem:
-    async def test_build_teachpoint_accepts_both(self) -> None:
+    async def test_build_teachpoint_accepts_overrides(self) -> None:
         """The REST/CLI write path goes through this builder, so a field it
         drops is a field an operator cannot set however good the DTO is."""
         built = build_teachpoint(
@@ -109,14 +113,12 @@ class TestTheWireBuilderCarriesThem:
             access=None,
             orientation="left",
             gateway=None,
-            taught_with="costar_96",
             by_labware={"deep_well": {"clearance": 45.0}},
         )
 
-        assert built.taught_with == "costar_96"
         assert built.by_labware["deep_well"] == MoveParameterPatch(clearance=45.0)
 
-    async def test_build_teachpoint_without_them_is_unchanged(self) -> None:
+    async def test_build_teachpoint_without_overrides_has_none(self) -> None:
         built = build_teachpoint(
             coord_type="cartesian",
             position_id="hotel_3",
@@ -126,5 +128,4 @@ class TestTheWireBuilderCarriesThem:
             gateway=None,
         )
 
-        assert built.taught_with is None
         assert built.by_labware == {}

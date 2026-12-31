@@ -20,9 +20,9 @@ from orca.operations.device_models import (
     SetMountedTipsRequest,
 )
 from orca.state.mounted import (
-    Head,
+    EVERY_HEAD,
     MalformedTipRecord,
-    head_a_failed_command_leaves_unknown,
+    heads_a_failed_command_leaves_in_doubt,
     MountedTip,
     MountedTips,
     MountedTipsLedger,
@@ -31,6 +31,7 @@ from orca.state.mounted import (
 from orca.state.ops_history import OpsHistory
 from orca.state.provenance import Provenance
 from orca.state.records import (
+    Head,
     DeviceOperation,
     GenericOperationDetails,
     MountedTipsAssertedDetails,
@@ -240,7 +241,7 @@ class TestThe96Head:
         A channel discard then settles the channels and must not make the whole read known."""
         cut_off = _op(
             HeadObservationGapDetails(
-                device_name=_LH, cause=ObservationGapCause.OPERATIONS_DROPPED, head=Head.HEAD96.value,
+                device_name=_LH, cause=ObservationGapCause.OPERATIONS_DROPPED, head=Head.HEAD96,
             ),
             DeviceOperation.OBSERVATION_GAP, at=1.0,
         )
@@ -256,7 +257,7 @@ class TestThe96Head:
     def test_a_cut_off_channel_command_does_not_put_the_96_head_in_doubt(self) -> None:
         cut_off = _op(
             HeadObservationGapDetails(
-                device_name=_LH, cause=ObservationGapCause.OPERATIONS_DROPPED, head=Head.CHANNELS.value,
+                device_name=_LH, cause=ObservationGapCause.OPERATIONS_DROPPED, head=Head.CHANNELS,
             ),
             DeviceOperation.OBSERVATION_GAP, at=2.0,
         )
@@ -265,14 +266,17 @@ class TestThe96Head:
         assert mounted.provenance is Provenance.KNOWN
         assert len(mounted.head96) == 96
 
-    @pytest.mark.parametrize("command, head", [
-        ("pick_up_tips96", Head.HEAD96), ("drop_tips96", Head.HEAD96), ("return_tips96", Head.HEAD96),
-        ("pick_up_tips", Head.CHANNELS), ("drop_tips", Head.CHANNELS), ("discard_tips", Head.CHANNELS),
-        ("aspirate96", None), ("dispense96", None), ("aspirate", None), ("dispense", None), ("mix", None),
-        ("initialize", None), ("move_plate", None), ("a_vendor_command", None),
+    @pytest.mark.parametrize("command, heads", [
+        ("pick_up_tips96", {Head.HEAD96}), ("drop_tips96", {Head.HEAD96}), ("return_tips96", {Head.HEAD96}),
+        ("pick_up_tips", {Head.CHANNELS}), ("drop_tips", {Head.CHANNELS}), ("discard_tips", {Head.CHANNELS}),
+        ("run_protocol", EVERY_HEAD),
+        ("aspirate96", set()), ("dispense96", set()), ("aspirate", set()), ("dispense", set()), ("mix", set()),
+        ("initialize", set()), ("move_plate", set()), ("a_vendor_command", set()),
     ])
-    def test_only_a_failed_tip_command_leaves_its_head_unknown(self, command: str, head: Head | None) -> None:
-        assert head_a_failed_command_leaves_unknown(command) is head
+    def test_only_a_failed_tip_command_or_vendor_method_leaves_a_head_in_doubt(
+        self, command: str, heads: set[Head],
+    ) -> None:
+        assert heads_a_failed_command_leaves_in_doubt(command) == heads
 
     async def test_the_read_says_which_head_each_tip_is_on(self) -> None:
         runtime = MagicMock()
@@ -281,7 +285,7 @@ class TestThe96Head:
         ))
         answer = await GetMountedTipsOperation(runtime).run(GetMountedTipsRequest(device_id=_LH))
         assert isinstance(answer, GetMountedTipsResponse)
-        assert [(tip.head, tip.channel) for tip in answer.mounted[:2]] == [("channels", 0), ("head96", 0)]
+        assert [(tip.head, tip.channel) for tip in answer.mounted[:2]] == [(Head.CHANNELS, 0), (Head.HEAD96, 0)]
         assert len(answer.mounted) == 97
 
     async def test_stating_the_head_keeps_the_two_heads_apart(self) -> None:
@@ -289,7 +293,7 @@ class TestThe96Head:
         runtime.devices.set_mounted_tips = AsyncMock()
         await SetMountedTipsOperation(runtime).run(SetMountedTipsRequest(device_id=_LH, mounted=[
             MountedTipDTO(channel=0, tip_rack="tips_a", position="A1"),
-            MountedTipDTO(channel=0, tip_rack="tips_96", position="A1", head="head96"),
+            MountedTipDTO(channel=0, tip_rack="tips_96", position="A1", head=Head.HEAD96),
         ]))
         runtime.devices.set_mounted_tips.assert_awaited_once_with(
             _LH, {0: ("tips_a", "A1")}, head96={0: ("tips_96", "A1")}, reason=None, confirm=True,

@@ -40,6 +40,10 @@ def test_the_case_that_opens_each_world_has_time_for_the_boot_both_runs_and_a_re
     assert REQUEST_LIMIT_S <= again < opens
 
 
+def test_a_standalone_case_has_time_to_open_its_world() -> None:
+    _, standalone = _limits(case_params(["lab", "lab"], standalone={1}))
+
+    assert standalone == OPENS_A_WORLD_LIMIT_S
 
 
 _SURFACE = Path(__file__).resolve().parent

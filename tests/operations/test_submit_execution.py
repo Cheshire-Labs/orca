@@ -15,17 +15,18 @@ import pytest
 import pytest_asyncio
 from httpx import ASGITransport, AsyncClient
 
+from tests.operation_answers import answered
 from orca.daemon.app import InjectedSystem, create_app
-from orca.operations.protocol import OperationError
-from orca.operations.error_codes import ErrorCode
+from orca.operator_error import ErrorCode
 from orca.operations.submission import SubmitExecutionOperation, SubmitMethodExecutionOperation
 from orca.operations.submission_models import MethodExecutionRequest, SubmitExecutionRequest
 from orca.operations.wire_models import LabwareGroupDTO
 from orca.runtime.execution_record import ExecutionRecord, ExecutionState
 from orca.modes.run_modes import WorkflowRunMode
 from orca.runtime.status_models import SubmissionSnapshot, SubmissionStatus
-from orca.runtime.system_runtime import SystemRuntime
 from orca.variables.errors import SubmissionInputsRefusedError, VariableValidationError
+from orca.runtime.errors import SubmissionRefusedError, SubmissionRequestRefusedError, ThreadTemplateNotFoundError
+from orca.system.errors import WorkflowNotFoundError
 from orca.workflow_models.labware_group import AcquisitionValidationError
 from orca.workflow_models.submission import BatchMode
 
@@ -125,7 +126,7 @@ async def test_a_refused_submit_on_the_default_path_answers_validation_error(ref
     runtime.submissions.submit_group = AsyncMock(side_effect=refusal)
     op = SubmitExecutionOperation(runtime=runtime)
 
-    with pytest.raises(OperationError) as raised:
+    with answered() as raised:
         await op.run(SubmitExecutionRequest(workflow_name="hello", run_mode="CHECK_RUN"))
 
     assert raised.value.code is ErrorCode.VALIDATION_ERROR
@@ -145,7 +146,7 @@ async def test_a_refused_submit_on_the_group_path_answers_validation_error(refus
     runtime.submissions.submit_group = AsyncMock(side_effect=refusal)
     op = SubmitExecutionOperation(runtime=runtime)
 
-    with pytest.raises(OperationError) as raised:
+    with answered() as raised:
         await op.run(SubmitExecutionRequest(
             workflow_name="hello", batch_mode=BatchMode.JOIN_EXISTING, run_mode="CHECK_RUN",
         ))
@@ -161,7 +162,7 @@ async def test_a_refused_standalone_method_run_answers_validation_error(refusal:
     runtime.submissions.submit_method = AsyncMock(side_effect=refusal)
     op = SubmitMethodExecutionOperation(runtime=runtime)
 
-    with pytest.raises(OperationError) as raised:
+    with answered() as raised:
         await op.run(MethodExecutionRequest(
             workflow_name="hello", method_name="add", labware_start={}, labware_end={}, run_mode="CHECK_RUN",
         ))
@@ -244,10 +245,10 @@ async def test_run_mode_string_parsed_to_enum() -> None:
 @pytest.mark.asyncio
 async def test_no_groups_keyerror_maps_to_not_found() -> None:
     runtime = MagicMock()
-    runtime.submissions.submit_group = AsyncMock(side_effect=KeyError("unknown_workflow"))
+    runtime.submissions.submit_group = AsyncMock(side_effect=WorkflowNotFoundError("unknown_workflow"))
     op = SubmitExecutionOperation(runtime=runtime)
 
-    with pytest.raises(OperationError) as excinfo:
+    with answered() as excinfo:
         await op.run(SubmitExecutionRequest(
             workflow_name="unknown_workflow", run_mode="CHECK_RUN",
         ))
@@ -257,10 +258,10 @@ async def test_no_groups_keyerror_maps_to_not_found() -> None:
 @pytest.mark.asyncio
 async def test_no_groups_runtime_error_maps_to_conflict() -> None:
     runtime = MagicMock()
-    runtime.submissions.submit_group = AsyncMock(side_effect=RuntimeError("invalid state"))
+    runtime.submissions.submit_group = AsyncMock(side_effect=SubmissionRefusedError("invalid state"))
     op = SubmitExecutionOperation(runtime=runtime)
 
-    with pytest.raises(OperationError) as excinfo:
+    with answered() as excinfo:
         await op.run(SubmitExecutionRequest(
             workflow_name="hello", run_mode="CHECK_RUN",
         ))
@@ -270,10 +271,10 @@ async def test_no_groups_runtime_error_maps_to_conflict() -> None:
 @pytest.mark.asyncio
 async def test_multi_group_keyerror_maps_to_not_found() -> None:
     runtime = MagicMock()
-    runtime.submissions.submit_group = AsyncMock(side_effect=KeyError("missing_template"))
+    runtime.submissions.submit_group = AsyncMock(side_effect=ThreadTemplateNotFoundError("missing_template", "hello", []))
     op = SubmitExecutionOperation(runtime=runtime)
 
-    with pytest.raises(OperationError) as excinfo:
+    with answered() as excinfo:
         await op.run(SubmitExecutionRequest(
             workflow_name="hello",
             groups=[LabwareGroupDTO.model_validate({"id": "g1", "members": [
@@ -287,10 +288,10 @@ async def test_multi_group_keyerror_maps_to_not_found() -> None:
 @pytest.mark.asyncio
 async def test_multi_group_valueerror_maps_to_invalid_input() -> None:
     runtime = MagicMock()
-    runtime.submissions.submit_group = AsyncMock(side_effect=ValueError("bad input"))
+    runtime.submissions.submit_group = AsyncMock(side_effect=SubmissionRequestRefusedError("bad input"))
     op = SubmitExecutionOperation(runtime=runtime)
 
-    with pytest.raises(OperationError) as excinfo:
+    with answered() as excinfo:
         await op.run(SubmitExecutionRequest(
             workflow_name="hello",
             groups=[LabwareGroupDTO.model_validate({"id": "g1", "members": [
@@ -308,7 +309,7 @@ async def test_barcode_acquisition_without_barcode_raises_invalid_input() -> Non
     runtime.submissions.submit_group = AsyncMock()
     op = SubmitExecutionOperation(runtime=runtime)
 
-    with pytest.raises(OperationError) as excinfo:
+    with answered() as excinfo:
         await op.run(SubmitExecutionRequest(
             workflow_name="hello",
             groups=[LabwareGroupDTO.model_validate({"id": "g1", "members": [

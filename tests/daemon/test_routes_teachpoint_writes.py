@@ -384,3 +384,49 @@ async def test_a_teachpoint_for_a_device_that_is_not_a_transporter_says_so(tp_cl
 
     assert resp.status_code == 422, resp.text
     assert "not a transporter" in resp.json()["detail"]["message"]
+
+
+async def test_a_teachpoint_created_with_a_gripper_at_and_a_site_reads_them_back(tp_client: AsyncClient) -> None:
+    assert (await _create(tp_client, _row("pad2_flipped", gripper_at="COLUMN_LAST", site="pad2"))).status_code == 201
+
+    got = (await tp_client.get("/api/teachpoints/robot1/pad2_flipped")).json()
+
+    assert (got["gripper_at"], got["site"]) == ("COLUMN_LAST", "pad2")
+
+
+async def test_a_teachpoint_at_a_site_created_with_no_gripper_at_reads_column_1(tp_client: AsyncClient) -> None:
+    assert (await _create(tp_client, _row("pad2_left", site="pad2", orientation="left"))).status_code == 201
+
+    got = (await tp_client.get("/api/teachpoints/robot1/pad2_left")).json()
+
+    assert (got["gripper_at"], got["site"]) == ("COLUMN_1", "pad2")
+
+
+async def test_a_gripper_at_that_is_not_one_of_the_four_is_refused(tp_client: AsyncClient) -> None:
+    resp = await _create(tp_client, _row("slot_x", gripper_at="NW"))
+
+    assert resp.status_code == 422, resp.text
+
+
+async def test_an_update_of_coordinates_keeps_the_gripper_at_and_the_site(tp_client: AsyncClient) -> None:
+    """An update rewrites the whole entry, so what it does not name must be carried over."""
+    assert (await _create(tp_client, _row("pad2_flipped", gripper_at="COLUMN_LAST", site="pad2"))).status_code == 201
+
+    resp = await tp_client.put(
+        "/api/teachpoints/robot1/pad2_flipped", json={"coords": {**_CARTESIAN_COORDS, "x": 99.0}},
+    )
+
+    assert resp.status_code == 200, resp.text
+    assert (resp.json()["gripper_at"], resp.json()["site"]) == ("COLUMN_LAST", "pad2")
+
+
+async def test_an_update_changes_the_gripper_at_only_when_told_to(tp_client: AsyncClient) -> None:
+    assert (await _create(tp_client, _row("pad2_x", gripper_at="COLUMN_LAST", site="pad2"))).status_code == 201
+
+    resp = await tp_client.put(
+        "/api/teachpoints/robot1/pad2_x",
+        json={"coords": dict(_CARTESIAN_COORDS), "gripper_at": "ROW_LAST", "update_gripper_at": True},
+    )
+
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["gripper_at"] == "ROW_LAST"

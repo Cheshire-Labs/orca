@@ -2,12 +2,12 @@
 
 from unittest.mock import MagicMock
 
-from orca.gateway.device_command_runner import IDeviceCommandRunner
+from orca.runtime.operator.runner import IOperatorDeviceCommands
 from orca.operations.operator_device import NamedCommands
 from orca.modes.run_modes import WorkflowRunMode
 
 
-def named_commands(runner: IDeviceCommandRunner, device_id: str) -> NamedCommands:
+def named_commands(runner: IOperatorDeviceCommands, device_id: str) -> NamedCommands:
     """No operator hold, and every name sent as given."""
     runtime = MagicMock()
     runtime.devices.command_name = MagicMock(side_effect=lambda device, name: name)

@@ -62,7 +62,7 @@ class RejectStrategy:
     def on_overflow(self, slot: LabwareSlot, method: ExecutingMethod,
                     workflow: IWorkflowRef) -> None:
         _emit_slot_event(workflow, slot.slot_key, "REJECTED")
-        max_str = str(slot.policy.max_contributions) if slot.policy else "?"
+        max_str = str(slot.policy.max_uses) if slot.policy else "?"
         raise CapacityExceededError(
             f"Slot '{slot.slot_key}' at capacity (max={max_str}); "
             f"method '{method.name}' paused per OverflowAction.REJECT"

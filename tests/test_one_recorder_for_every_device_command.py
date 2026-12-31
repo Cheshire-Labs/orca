@@ -21,12 +21,12 @@ from pydantic import BaseModel
 
 from orca.events.event_bus import EventBus
 from tests.no_devices import NullGatewayRegistry
-from orca.plugins.liquid_handler_interpreter import _REQUEST_BUILDERS, LiquidHandlerInterpreter
+from orca.devices.liquid_handler_interpreter import _REQUEST_BUILDERS, LiquidHandlerInterpreter
 from orca.resource_models.tracking_interpreter import DefaultInterpreter
-from orca.gateway.operator_recorder import record_operator_command
+from orca.runtime.operator.recorder import record_operator_command
 from orca.modes.run_modes import WorkflowRunMode, mode_scope
 from orca.runtime.runtime_interface import ISystemRuntime
-from orca.sdk.build import Topology
+from orca.runtime.system_build import Topology
 from orca.sdk.package import build_system
 from orca.state import command_operations
 from orca.state.command_operations import (
@@ -47,9 +47,11 @@ from datetime import datetime, timezone
 from unittest.mock import AsyncMock, patch
 
 from orca.gateway.device_gateway import DeviceGateway
+from orca.modes.sim_pacing import DefaultSimSpeedup
 from orca.runtime.startup import build_device_gateway
-from orca.gateway.operator_commands import OperatorDeviceCommands
-from orca.gateway.registry.snapshot import DeviceSnapshot
+from orca.runtime.operator.commands import OperatorDeviceCommands
+from orca.operations.error_mapping import error_label
+from orca.device_commands.snapshot import DeviceSnapshot
 from orca.operations.device import ConnectDeviceOperation, DisconnectDeviceOperation, InitializeDeviceOperation
 from orca.operations.device_models import ConnectDeviceRequest, DisconnectDeviceRequest, InitializeDeviceRequest
 from tests.memory_activity import memory_ops_store, memory_runtime
@@ -128,7 +130,7 @@ async def _commands_on_record(runtime: ISystemRuntime) -> list[tuple[str, Tracki
 
 @pytest.mark.timeout(30)
 async def test_an_operators_initialize_connect_and_disconnect_are_recorded() -> None:
-    gateway = build_device_gateway(ServerEvents(), None)
+    gateway = build_device_gateway(ServerEvents(), DefaultSimSpeedup(None))
     connected = DeviceSnapshot(
         type="shaker", name=SHAKER, interfaces=[], capabilities=[], provides_state=False, methods={},
         site="test", lab="test", workcell=None, status="ready", last_seen=datetime.now(timezone.utc),
@@ -142,7 +144,7 @@ async def test_an_operators_initialize_connect_and_disconnect_are_recorded() -> 
 
 async def _lifecycle_verbs_on_record(gateway: DeviceGateway) -> None:
     runtime = await _shaker_runtime(gateway)
-    runner = OperatorDeviceCommands(gateway, lambda: runtime)
+    runner = OperatorDeviceCommands(gateway, lambda: runtime, error_label)
     try:
         await InitializeDeviceOperation(runtime=runtime, devices=runner).run(InitializeDeviceRequest(device_id=SHAKER))
         await ConnectDeviceOperation(runtime=runtime, devices=runner).run(ConnectDeviceRequest(device_id=SHAKER))
@@ -163,7 +165,7 @@ async def test_bringing_a_device_up_for_a_run_is_recorded() -> None:
     runtime = await _shaker_runtime()
     try:
         with mode_scope(WorkflowRunMode.SIM):
-            assert await runtime.system.bring_up_for_a_run({}) == []
+            assert await runtime.system.device_bring_up.bring_up_for_a_run({}) == []
 
         assert await _commands_on_record(runtime) == [("initialize", TrackingSource.OBSERVED)]
     finally:

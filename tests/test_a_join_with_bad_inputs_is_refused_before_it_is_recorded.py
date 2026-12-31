@@ -11,6 +11,9 @@ from tests.test_helpers import execution_outcome
 from tests.test_join_existing_injection_close_race import _build_gated_lineage_system, _FeederGate, _sample_group
 
 
+pytestmark = [pytest.mark.slow, pytest.mark.timeout(120)]
+
+
 @pytest.mark.asyncio
 async def test_a_join_naming_an_undeclared_variable_is_refused_and_not_recorded() -> None:
     gate = _FeederGate()

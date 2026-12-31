@@ -53,13 +53,12 @@ async def _created(client: AsyncClient, rows: list[JsonValue], overwrite: bool =
 
 async def test_a_create_saves_what_each_row_says(tp_client: AsyncClient) -> None:
     result = await _created(tp_client, [
-        _row("slot_a", taught_with="costar_96", by_labware={"costar_96": {"z_offset": 3.0}}),
+        _row("slot_a", by_labware={"costar_96": {"z_offset": 3.0}}),
         _row("slot_b"),
     ])
 
     assert (result["total"], result["created"], result["updated"]) == (2, 2, 0)
     got = (await tp_client.get("/api/teachpoints/robot1/slot_a")).json()
-    assert got["taught_with"] == "costar_96"
     assert got["by_labware"] == {"costar_96": {"z_offset": 3.0}}
 
 
@@ -91,7 +90,7 @@ async def test_a_taken_name_is_refused_unless_overwrite_is_set(tp_client: AsyncC
 
 
 async def test_a_listed_row_is_the_get_row_and_creates_as_it_is(tp_client: AsyncClient) -> None:
-    await _created(tp_client, [_row("slot_a", taught_with="costar_96")])
+    await _created(tp_client, [_row("slot_a", by_labware={"costar_96": {"z_offset": 3.0}})])
 
     listed = await tp_client.get("/api/teachpoints", params={"device_id": "robot1"})
     assert listed.status_code == 200, listed.text

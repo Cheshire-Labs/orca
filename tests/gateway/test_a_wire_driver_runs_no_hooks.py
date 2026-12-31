@@ -5,7 +5,7 @@ import inspect
 from cheshire_drivers.driver_hooks import DriverHooks, is_hooked
 
 from orca.gateway import remote_drivers, remote_transporter_driver
-from orca.gateway.gateway_backed_driver import GatewayBackedDriver
+from orca.device_commands.gateway_backed_driver import GatewayBackedDriver
 
 
 def _wire_driver_classes() -> list[type[GatewayBackedDriver]]:

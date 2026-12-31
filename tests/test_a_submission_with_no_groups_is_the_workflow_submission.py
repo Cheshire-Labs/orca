@@ -21,7 +21,7 @@ from tests.daemon.daemon_test_fixture_topology import build_topology, build_work
 from tests.memory_activity import memory_ops_store, memory_runtime
 from tests.setup_package import package_stores
 
-pytestmark = pytest.mark.positions_bound_by_the_build
+pytestmark = [pytest.mark.positions_bound_by_the_build, pytest.mark.slow, pytest.mark.timeout(120)]
 
 _TERMINAL = {"completed", "failed", "aborted", "stopped"}
 _AN_ID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|[0-9a-f]{32}|[0-9a-f]{8}")

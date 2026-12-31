@@ -3,6 +3,7 @@
 from unittest.mock import AsyncMock, patch
 
 import pytest
+from cheshire_drivers.plate_side import PlateOrientation
 
 from orca.resource_models.labware import LabwareInstance
 from orca.resource_models.labware_location_service import InMemoryLabwareLocationService, PlacementState
@@ -48,6 +49,21 @@ async def test_a_move_the_device_refuses_leaves_the_plate_where_it_was() -> None
 
     assert (source.labware, target.labware) == (plate, None)
     assert service.get(plate) is source
+
+
+async def test_a_move_the_device_refuses_leaves_the_plate_at_the_orientation_it_had() -> None:
+    service = InMemoryLabwareLocationService(this_tests_placements())
+    placer = LabwarePlacer(service, memory_labware_service(), memory_unsaved_positions(), _UnreachableDeck(), _no_staling, _no_staling, _no_rebuild, no_forgetting)
+    source, target = _pad("source"), _pad("target")
+    plate = LabwareInstance("plate", "96_well")
+    await source.place_labware(plate)
+    service.update(plate, source)
+    service.turn(plate, PlateOrientation(turned=True))
+
+    with pytest.raises(RuntimeError, match="did not answer"):
+        await placer.relocate(plate, source, target, Relocation.STATED)
+
+    assert service.orientation_of(plate) == PlateOrientation(turned=True)
 
 
 async def test_a_spawned_plate_stays_recorded_when_the_device_cannot_be_told() -> None:

@@ -32,7 +32,7 @@ from collections.abc import Callable, Sequence
 from datetime import datetime
 from typing import Protocol
 
-from orca.runtime.db.base import utc_now
+from orca.state.clock import utc_now
 from orca.runtime.incident_store import (
     IIncidentStore,
     IncidentCategory,
@@ -42,6 +42,7 @@ from orca.runtime.incident_store import (
     SystemIncident,
     build_incident,
 )
+from orca.runtime.errors import IncidentNotFoundError
 from orca.runtime.save_queue import SaveQueue
 from orca.runtime.unsaved_record import RETRY_DELAYS_SECONDS, IUnsavedRecordReporter, UnsavedRecord
 
@@ -151,7 +152,7 @@ class IncidentService:
                 return kept
             incident = await self._store.get(incident_id)
         if incident is None:
-            raise KeyError(f"No incident with id '{incident_id}'")
+            raise IncidentNotFoundError(incident_id)
         return incident
 
     async def list(

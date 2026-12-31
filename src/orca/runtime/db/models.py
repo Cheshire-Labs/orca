@@ -11,7 +11,8 @@ from pydantic import JsonValue
 from sqlalchemy import BigInteger, Boolean, Float, ForeignKey, Integer, JSON, String, Text, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column
 
-from orca.runtime.db.base import Base, utc_now
+from orca.runtime.db.base import Base
+from orca.state.clock import utc_now
 
 
 class ExecutionRecordRow(Base):
@@ -79,7 +80,10 @@ class LabwareInstanceRow(Base):
     labware_type: Mapped[str] = mapped_column(String(255), default="unknown")
     barcode: Mapped[Optional[str]] = mapped_column(String(255), default=None, index=True)
     position_id: Mapped[Optional[str]] = mapped_column(String(255), default=None)
-    execution_id: Mapped[Optional[str]] = mapped_column(String(36), default=None, index=True)
+    # Which way round it is at `position_id`: REFERENCE or TURNED at a site, the plate side held in a gripper.
+    orientation: Mapped[str] = mapped_column(String(16), default="REFERENCE", server_default="REFERENCE")
+    # The run whose thread took this labware. Saving the labware again never clears it.
+    used_by_execution_id: Mapped[Optional[str]] = mapped_column(String(36), default=None, index=True)
     # How this labware is carried, over every other move-parameter layer. A
     # restart that dropped it would carry a lidded plate as a bare one.
     carry_override: Mapped[Optional[dict[str, JsonValue]]] = mapped_column(JSON, default=None)

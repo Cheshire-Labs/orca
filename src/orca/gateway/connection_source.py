@@ -33,11 +33,9 @@ from orca.runtime.status_models import (
     ReportedDeviceLink,
 )
 
-from orca.gateway.registry.connection_tracker import (
-    HEARTBEAT_TOLERANCE_SECONDS as _HEARTBEAT_TOLERANCE_SECONDS,
-    IDeviceConnectionTracker,
-)
-from orca.gateway.registry.snapshot import DeviceSnapshot
+from orca.gateway.registry.connection_tracker import HEARTBEAT_TOLERANCE_SECONDS as _HEARTBEAT_TOLERANCE_SECONDS
+from orca.device_commands.gateway_interfaces import IDeviceConnectionTracker
+from orca.device_commands.snapshot import DeviceSnapshot
 
 
 def _entry_from_snapshot(snapshot: DeviceSnapshot) -> GatewayDeviceEntry:

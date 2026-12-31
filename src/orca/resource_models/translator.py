@@ -22,3 +22,4 @@ class Translator(Transporter):
     """
 
     KIND: ClassVar[str] = "translator"
+    GRIPS_AT_ITS_TAUGHT_HEIGHT: ClassVar[bool] = False

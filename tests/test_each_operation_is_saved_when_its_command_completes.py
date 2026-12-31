@@ -31,7 +31,7 @@ from orca.resource_models.labware import LabwareInitialState, TipRackInstance
 from orca.resource_models.plate_pad import PlatePad
 from orca.resource_models.transporter import Transporter
 from orca.modes.run_modes import WorkflowRunMode
-from orca.sdk.build import SystemBuild, Topology
+from orca.runtime.system_build import SystemBuild, Topology
 from orca.sdk.labware import PlateTemplate, TipRackTemplate
 from orca.spawn import DISPENSE, LEAVE_IN_PLACE, REUSE_EXISTING
 from orca.state.ops_store import IOpsHistoryStore
@@ -140,6 +140,7 @@ async def _run(body: Body, *, until_paused: bool = False) -> tuple[RecordingLiqu
         await runtime.shutdown()
 
 
+@pytest.mark.slow
 @pytest.mark.asyncio
 @pytest.mark.timeout(120)
 async def test_each_pick_in_one_action_takes_the_next_tips() -> None:
@@ -154,6 +155,7 @@ async def test_each_pick_in_one_action_takes_the_next_tips() -> None:
     assert _picks(recorder) == [["A1", "B1"], ["C1", "D1"], ["E1", "F1"]]
 
 
+@pytest.mark.slow
 @pytest.mark.asyncio
 @pytest.mark.timeout(120)
 async def test_the_rack_is_down_a_tip_as_soon_as_the_pick_returns() -> None:
@@ -188,6 +190,7 @@ async def test_picking_the_same_position_twice_in_one_action_is_refused() -> Non
     assert "A1" in message
 
 
+@pytest.mark.slow
 @pytest.mark.asyncio
 @pytest.mark.timeout(120)
 async def test_an_aspirate_is_on_the_plates_record_before_the_next_command() -> None:
@@ -211,6 +214,7 @@ async def test_an_aspirate_is_on_the_plates_record_before_the_next_command() -> 
     assert aspirates_seen == [0, 1]
 
 
+@pytest.mark.slow
 @pytest.mark.asyncio
 @pytest.mark.timeout(120)
 async def test_a_tip_returned_to_the_rack_can_be_picked_again_in_the_same_action() -> None:
@@ -331,6 +335,7 @@ class _CountsSaves:
             self.saves += 1
 
 
+@pytest.mark.slow
 @pytest.mark.asyncio
 @pytest.mark.timeout(120)
 async def test_a_save_is_announced_before_the_next_command_can_run() -> None:
@@ -367,6 +372,7 @@ async def _tips_left(runtime: SystemRuntime) -> int:
 
 @pytest.mark.asyncio
 @pytest.mark.timeout(120)
+@pytest.mark.slow
 async def test_a_standalone_method_saves_each_pick_as_a_workflow_does() -> None:
     async def body(ctx: ActionContext) -> None:
         lh = ctx.device(ILiquidHandler)
@@ -395,6 +401,7 @@ async def test_a_standalone_method_saves_each_pick_as_a_workflow_does() -> None:
 
 @pytest.mark.asyncio
 @pytest.mark.timeout(120)
+@pytest.mark.slow
 async def test_an_action_retry_counts_each_real_pick_once() -> None:
     passes: list[int] = []
 
@@ -440,6 +447,7 @@ class _DiscardFailsOnceAfterDropping(RecordingHandler):
 
 @pytest.mark.asyncio
 @pytest.mark.timeout(120)
+@pytest.mark.slow
 async def test_a_step_retry_of_a_discard_that_dropped_the_tips_repeats_no_pick() -> None:
     """RETRY re-sends only the discard. The tips are already gone, so it fails
     again and the thread pauses again; CONTINUE, which says the call really
@@ -501,6 +509,7 @@ class _PickFailsOnce(RecordingHandler):
 
 @pytest.mark.asyncio
 @pytest.mark.timeout(120)
+@pytest.mark.slow
 async def test_a_failed_pick_saves_nothing_and_its_retry_saves_once() -> None:
     async def body(ctx: ActionContext) -> None:
         lh = ctx.device(ILiquidHandler)
@@ -538,6 +547,7 @@ def _arm_commands(records: list[TrackingRecord]) -> list[str]:
 
 @pytest.mark.asyncio
 @pytest.mark.timeout(120)
+@pytest.mark.slow
 async def test_a_runs_picks_and_places_are_saved_in_its_history() -> None:
     store = memory_ops_store()
     build = await _build(RecordingHandler(), _nothing_to_do, store)

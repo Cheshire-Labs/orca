@@ -29,6 +29,11 @@ End-side (release labware at thread completion):
 Used as the second element of `@orca.thread(..., start=("loc", SENTINEL))`
 or `end=("loc", SENTINEL)`. Plain string constants instead of strategy
 classes.
+
+`BACK_TO_START` is not a sentinel. It stands where the end location goes and
+means "the spot this thread's labware started at", which for a group whose
+member has a location acquisition is that group's own spot. Write
+`end=BACK_TO_START` or `end=(BACK_TO_START, LEAVE_IN_PLACE)`. With `start=[...]`, it is the spot that thread took.
 """
 
 REUSE_EXISTING = "reuse_existing"
@@ -37,6 +42,8 @@ MANUAL_PLACE = "manual_place"
 
 LEAVE_IN_PLACE = "leave_in_place"
 MANUAL_REMOVE = "manual_remove"
+
+BACK_TO_START = "back_to_start"
 
 _VALID_START_SENTINELS = frozenset({REUSE_EXISTING, DISPENSE, MANUAL_PLACE})
 _VALID_END_SENTINELS = frozenset({LEAVE_IN_PLACE, MANUAL_REMOVE})

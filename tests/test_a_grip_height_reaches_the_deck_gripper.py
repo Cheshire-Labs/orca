@@ -16,7 +16,7 @@ import pytest
 from cheshire_drivers.liquid_handler_models import MovePlateRequest
 from cheshire_drivers.move_parameters import MoveParameterPatch
 
-from orca.gateway.controller.command_pipeline import DeviceCommandPipeline
+from orca.device_commands.pipeline import DeviceCommandPipeline
 from orca.devices.deck_gripper_transporter import DeckGripperTransporter
 from orca.devices.devices import LiquidHandler
 from orca.resource_models.labware import LabwareInstance
@@ -24,6 +24,8 @@ from orca.resource_models.location import Location
 from orca.resource_models.plate_pad import PlatePad
 from orca.resource_models.resources import EngineCommandLog
 from orca.resource_models.tracked_lock import TrackedLock
+from orca.resource_models.arm_paths import NO_WAYPOINTS
+from tests.arm_reach import pick_by_its_own_path
 
 PLATE_TYPE = "Cor_96_wellplate_360ul_Fb"
 
@@ -110,7 +112,7 @@ async def _gripper_holding(
     plate = LabwareInstance("r6_source", labware_type)
     source = Location("flex_1/B4-slot", PlatePad("flex_1/B4-slot"))
     source.initialize_labware(plate)
-    await gripper.pick(source)
+    await pick_by_its_own_path(gripper, source)
     # The deck gripper's pick actuates nothing, so it moves no plate and
     # records none. In a real move the placer writes it into the jaws.
     gripper.gripper_location.initialize_labware(plate)
@@ -128,7 +130,7 @@ async def test_a_profiles_grip_height_rides_the_move() -> None:
     )
     gripper, handler = await _gripper_holding(profiles)
 
-    await gripper._do_place(_target())
+    await gripper._do_place(_target(), None, NO_WAYPOINTS)
 
     assert handler.driver.moves[0].grip_distance_from_top == CORNING_BELOW_TOP
 
@@ -140,7 +142,7 @@ async def test_the_profile_is_looked_up_by_the_labware_being_carried() -> None:
         profiles, labware_type="nest_96_wellplate_2ml_deep",
     )
 
-    await gripper._do_place(_target())
+    await gripper._do_place(_target(), None, NO_WAYPOINTS)
 
     assert profiles.asked_for == ["nest_96_wellplate_2ml_deep"]
 
@@ -151,7 +153,7 @@ async def test_no_profile_leaves_the_height_to_the_definition() -> None:
     robot's own definition decides. It is NOT a number this layer invents."""
     gripper, handler = await _gripper_holding(_RecordingProfiles())
 
-    await gripper._do_place(_target())
+    await gripper._do_place(_target(), None, NO_WAYPOINTS)
 
     assert handler.driver.moves[0].grip_distance_from_top is None
 
@@ -163,7 +165,7 @@ async def test_a_profile_about_other_things_does_not_invent_a_height() -> None:
     )
     gripper, handler = await _gripper_holding(profiles)
 
-    await gripper._do_place(_target())
+    await gripper._do_place(_target(), None, NO_WAYPOINTS)
 
     assert handler.driver.moves[0].grip_distance_from_top is None
 
@@ -176,9 +178,9 @@ async def test_an_unbound_store_still_moves() -> None:
     plate = LabwareInstance("r6_source", PLATE_TYPE)
     source = Location("flex_1/B4-slot", PlatePad("flex_1/B4-slot"))
     source.initialize_labware(plate)
-    await gripper.pick(source)
+    await pick_by_its_own_path(gripper, source)
     gripper.gripper_location.initialize_labware(plate)
 
-    await gripper._do_place(_target())
+    await gripper._do_place(_target(), None, NO_WAYPOINTS)
 
     assert handler.driver.moves[0].grip_distance_from_top is None

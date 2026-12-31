@@ -18,7 +18,6 @@ from orca.sdk.devices import (
     Sealer,
     Shaker,
     Storage,
-    Thermocycler,
     Translator,
     Transporter,
     Waste,
@@ -32,15 +31,16 @@ SYSTEM_DESCRIPTION = "IL-6 SMC assay on two Opentrons Flexes: flex_1 captures an
 
 def build_topology() -> Topology:
     """
-      DDR-1 (zone 1): biotek_1, flex_1, waste_1, pads 1-3
+      DDR-1 (zone 1): biotek_1, flex_1, waste_1, sealer, pads 1-3
         |
       translator_1
         |
-      DDR-2 (zone 2): centrifuge, sealer, delidder, stackers 1-8, shakers 1-10, thermocyclers 1-4, pads 4-6
+      DDR-2 (zone 2): centrifuge with shakers 1-10 in three hotel columns on a table over it, delidder,
+                      stackers 1-8 on two levels, pads 4-6
         |
       translator_2
         |
-      DDR-3 (zone 3): biotek_2, flex_2, plate_hotel, smc_pro, waste_2, pads 7-9
+      DDR-3 (zone 3): biotek_2, flex_2, plate_hotel (on a shelf over biotek_2), smc_pro, waste_2, pads 7-9
     """
 
     biotek_1 = PlateWasher("biotek_1")
@@ -63,10 +63,10 @@ def build_topology() -> Topology:
 
     stackers = {f"stacker_{i}": Storage(f"stacker_{i}") for i in range(1, 9)}
     shakers = {f"shaker_{i}": Shaker(f"shaker_{i}") for i in range(1, 11)}
-    thermocyclers = {f"thermocycler_{i}": Thermocycler(f"thermocycler_{i}") for i in range(1, 5)}
 
-    # Three pads per arm. Orca parks a blocked plate on a pad to free a route.
-    parking_pads = {f"pad_{i}": PlatePad(f"pad_{i}") for i in range(1, 10)}
+    # Three pads per arm. Pads 3, 4, 6 and 9 are where a plate is regripped, so Orca never parks a plate on them.
+    regrip_pads = {3, 4, 6, 9}
+    parking_pads = {f"pad_{i}": PlatePad(f"pad_{i}", supports_deadlock_resolution=i not in regrip_pads) for i in range(1, 10)}
 
     # The ends of each translator. Orca never parks a plate on them.
     translator_1_start = PlatePad("translator_1_start", supports_deadlock_resolution=False)
@@ -92,7 +92,6 @@ def build_topology() -> Topology:
         "waste_1": waste_1, "waste_2": waste_2,
         **stackers,
         **shakers,
-        **thermocyclers,
         **parking_pads,
         "translator_1_start": translator_1_start, "translator_1_end": translator_1_end,
         "translator_2_start": translator_2_start, "translator_2_end": translator_2_end,

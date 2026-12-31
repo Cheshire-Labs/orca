@@ -8,7 +8,7 @@ from orca.resource_models.plate_pad import PlatePad
 from orca.resource_models.resource_pool import ResourcePool
 from orca.resource_models.transporter import Transporter
 from orca.resource_models.store_interfaces import IMoveDefaultsStore
-from orca.sdk.build import Topology
+from orca.runtime.system_build import Topology
 from tests.setup_package import package_stores, with_teachpoints, write_teachpoints
 from tests.test_helpers import create_test_device, create_test_teachpoints, create_test_transporter
 
@@ -20,12 +20,12 @@ class ArmThatRefusesItsMoveDefaults(Transporter):
         raise RuntimeError(f"{self.name} refuses its move defaults")
 
 
-def build_topology_with_an_unknown_teachpoint() -> Topology:
-    """The arm is taught a location that nothing registers. The builder refuses it."""
+def build_topology_with_a_pad_named_like_the_arms_gripper() -> Topology:
+    """A pad whose id is the arm's gripper position. The system map refuses it as the topology is built."""
     shaker = create_test_device("shaker1")
-    arm = create_test_transporter("robot1", ["shaker1", "pad1", "nowhere"])
+    arm = create_test_transporter("robot1", ["shaker1"])
     return Topology(
-        locations={"shaker1": shaker, "pad1": PlatePad("pad1")},
+        locations={"shaker1": shaker, "robot1/gripper": PlatePad("robot1/gripper")},
         transporters=[arm],
         pools=[ResourcePool("shaker1", [shaker])],
     )

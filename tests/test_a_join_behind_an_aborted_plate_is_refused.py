@@ -17,7 +17,7 @@ from orca.runtime.labware_service import LabwareService
 from orca.runtime.labware_store import InMemoryLabwareStore
 from orca.runtime.system_runtime import SystemRuntime
 from orca.runtime.blockers import BlockerKind
-from orca.sdk.build import Topology
+from orca.runtime.system_build import Topology
 from orca.sdk.labware import PlateTemplate
 from orca.sdk.workflow import WorkflowTemplate
 from orca.workflow_models.action_context import ActionContext

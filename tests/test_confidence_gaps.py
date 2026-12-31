@@ -133,6 +133,8 @@ async def _build_auto_spawn_system(
 class TestAutoSpawnErrorRecovery:
 
     @pytest.mark.asyncio
+    @pytest.mark.slow
+    @pytest.mark.timeout(120)
     async def test_auto_spawn_retry_does_not_duplicate(self) -> None:
         """Retry after failure must not create a second auto-spawned child.
         Both owner and contributor pause on shared action failure.
@@ -160,6 +162,8 @@ class TestAutoSpawnErrorRecovery:
         await runtime.shutdown()
 
     @pytest.mark.asyncio
+    @pytest.mark.slow
+    @pytest.mark.timeout(120)
     async def test_auto_spawn_skip_does_not_duplicate(self) -> None:
         """ABORT_ACTION after failure must not create a second child.
         Both threads pause; user recovers all. Second thread's recovery
@@ -194,6 +198,8 @@ class TestAutoSpawnErrorRecovery:
 class TestRecursiveAutoSpawn:
 
     @pytest.mark.asyncio
+    @pytest.mark.slow
+    @pytest.mark.timeout(120)
     async def test_recursive_auto_spawn_depth_2(self) -> None:
         """Thread A spawns B (needs labware_B), B spawns C (needs labware_C)."""
         device = UniversalMockDevice("shaker1", site_names=["site-1", "site-2", "site-3"])
@@ -425,6 +431,8 @@ class TestActionTag:
 class TestMethodAutoRegistration:
 
     @pytest.mark.asyncio
+    @pytest.mark.slow
+    @pytest.mark.timeout(120)
     async def test_methods_registered_after_execution(self) -> None:
         """Methods are auto-registered in TemplateRegistry during execution."""
         device = UniversalMockDevice("shaker1")

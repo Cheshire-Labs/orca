@@ -149,6 +149,8 @@ async def test_the_sample_pauses_naming_the_left_out_plate_and_the_action() -> N
         await runtime.shutdown()
 
 
+@pytest.mark.slow
+@pytest.mark.timeout(120)
 async def test_abort_action_skips_the_combine_and_the_sample_carries_on() -> None:
     runtime, execution_id, combiner = await _a_sample_whose_combine_needs_the_optional_control(combines=True)
     try:
@@ -187,6 +189,8 @@ async def test_retry_is_refused_because_the_plate_will_never_come() -> None:
         await runtime.shutdown()
 
 
+@pytest.mark.slow
+@pytest.mark.timeout(120)
 async def test_a_method_whose_if_skips_the_combine_completes_without_the_control() -> None:
     runtime, execution_id, combiner = await _a_sample_whose_combine_needs_the_optional_control(combines=False)
     try:

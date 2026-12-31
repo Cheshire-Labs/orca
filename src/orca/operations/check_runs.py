@@ -10,7 +10,7 @@ from orca.operations.check_run_models import (
     GetCheckRunLabwareRequest,
     GetCheckRunLabwareResponse,
 )
-from orca.operations.error_codes import ErrorCode
+from orca.operator_error import ErrorCode
 from orca.operations.protocol import OperationError
 from orca.runtime.check_runs import CheckRuns, ICheckRunStore
 from orca.state.contents import LabwareContentsLedger

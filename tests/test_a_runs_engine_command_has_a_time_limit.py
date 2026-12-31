@@ -6,9 +6,9 @@ from collections.abc import Awaitable, Callable
 import pytest
 from cheshire_drivers.sims import SimTransporterDriver
 
-from orca.gateway.controller.command_pipeline import DeviceCommandPipeline
+from orca.device_commands.pipeline import DeviceCommandPipeline
 from orca.resource_models.resources import EngineCommandLog, engine_time_limit
-from orca.runtime.recoverable_timeout import recoverable_timeout_coordinator, within_the_time_limit
+from orca.device_commands.time_limit import recoverable_timeout_coordinator, within_the_time_limit
 from orca.modes.run_modes import current_execution_id
 from orca.state.records import OperationRecord
 

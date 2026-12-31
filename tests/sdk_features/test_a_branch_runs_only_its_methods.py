@@ -9,7 +9,7 @@ from orca.workflow_models.method_template import IMethodTemplate, MethodTemplate
 from tests.sdk_features.event_world import event_workflow
 from tests.sdk_features.kit import build_world, close_world, new_lab, run_to_end, speeds
 
-pytestmark = [pytest.mark.asyncio, pytest.mark.timeout(120)]
+pytestmark = [pytest.mark.asyncio, pytest.mark.timeout(120), pytest.mark.slow]
 
 
 def _branch(choices: dict[str, MethodTemplate]) -> IMethodTemplate:

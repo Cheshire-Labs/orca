@@ -63,6 +63,8 @@ def _combine(lab: Lab, *, join_allows_combine: bool) -> WorkflowTemplate:
     return workflow
 
 
+@pytest.mark.slow
+@pytest.mark.timeout(120)
 async def test_both_threads_share_one_run_of_the_method() -> None:
     lab = new_lab()
     world = await build_world(lab, _combine(lab, join_allows_combine=True))

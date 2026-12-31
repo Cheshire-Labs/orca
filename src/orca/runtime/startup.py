@@ -13,12 +13,14 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Protocol, TypedDict
 
+from orca.runtime.runtime_state import LastStop
 from orca.runtime.event_saves import EventSaves
 from orca.config import SYSTEM_CONFIG_FILE, OrcaConfig
 from orca.runtime.setup_files import read_system_config
 from orca.variables.variable_definition import GLOBAL_VARIABLES_FILE
 from orca.runtime.global_variable_service import GlobalVariableService, IGlobalVariableService
 from orca.events.event_bus import EventBus
+from orca.operations.error_mapping import error_label
 from orca.events.event_bus_interface import IEventBus
 from orca.gateway.connection_source import DeviceConnectionSource
 from orca.gateway.controller.command_clock import DeviceCommandClock
@@ -26,15 +28,14 @@ from orca.gateway.controller.controller import DeviceController
 from orca.gateway.controller.disconnect_grace import DisconnectGrace
 from orca.gateway.device_gateway import DeviceGateway, ServerDeviceGateway
 from orca.gateway.in_process_client import InProcessClient
-from orca.gateway.mode_resolution import HasSystem, system_mode_resolver
-from orca.gateway.device_command_runner import IDeviceCommandRunner
-from orca.gateway.operator_commands import OperatorDeviceCommands
+from orca.device_commands.mode_resolution import HasSystem, system_mode_resolver
+from orca.runtime.operator.runner import IOperatorDeviceCommands
+from orca.runtime.operator.commands import OperatorDeviceCommands
 from orca.gateway.registry.connection_tracker import DeviceConnectionTracker
 from orca.gateway.remote_device_factory import RemoteDeviceFactory
 from orca.gateway.websocket.assignments import DeviceAssignments
 from orca.gateway.websocket.connection_events import ConnectionEventBus
 from orca.gateway.websocket.manager import ConnectionManager, IClientChannel
-from orca.plugins.async_offloading import AsyncOffloadingPlugin
 from orca.plugins.base import OrcaPlugin
 from orca.plugins.config import PluginConfig
 from orca.plugins.webhook import WebhookPlugin
@@ -68,12 +69,12 @@ from orca.runtime.grip_profile_service import GripProfileService, IGripProfileSe
 from orca.runtime.incident_service import IIncidentService, IncidentService
 from orca.runtime.incident_store import IIncidentStore
 from orca.resource_models.store_interfaces import IDeviceSetupStore, ILabwareStore
-from orca.events.emitter import IEventEmitter, IEventSink, IServerEvents
+from orca.events.emitter import IEventEmitter, IEventSink
 from orca.runtime.labware_catalog import StoreBackedLabwareCatalog
 from orca.resource_models.labware_catalog_protocol import ILabwareCatalog
 from orca.runtime.labware_catalog_service import ILabwareCatalogService, LabwareCatalogService
 from orca.resource_models.labware import LabwareInstance
-from orca.resource_models.labware_placement import IUnsavedPositions, PositionNotSavedError
+from orca.resource_models.labware_placement import PositionNotSavedError
 from orca.resource_models.labware_service_interface import ILabwareService
 from orca.runtime.labware_service import AnnouncedLabwareService, LabwareService
 from orca.runtime.labware_store import InMemoryLabwareStore
@@ -83,12 +84,17 @@ from orca.runtime.move_defaults_service import IMoveDefaultsService, MoveDefault
 from orca.runtime.profile_store import FileDeploymentProfileStore
 from orca.runtime.registries import DeviceRegistryImpl, SystemTopologyRegistry
 from orca.modes.run_modes import OUT_OF_RUN_BASE, BaseMode, WorkflowRunMode
-from orca.runtime.registry_protocols import (
-    IDeviceConnectionSource,
-    IGatewayRegistry,
-)
+from orca.modes.sim_pacing import DefaultSimSpeedup, ISimSpeedup
 from orca.runtime.runtime_interface import (
     ISystemRuntime,
+)
+from orca.runtime.server_parts import (
+    BuildStep,
+    ConfiguredPlugins,
+    DeviceConnections,
+    IActivityServices,
+    RuntimeSettings,
+    StartedRuntime,
 )
 from orca.runtime.setup_file_stores import (
     GlobalVariableFileStore,
@@ -105,7 +111,6 @@ from orca.runtime.system_event_bus import SystemEventBus
 from orca.runtime.system_runtime import SystemRuntime
 from orca.runtime.teachpoint_service import ITeachpointService, TeachpointService
 from orca.variables.variable_store import IVariableService, VariableService, VariableStore
-from orca.sdk.build import SystemBuild
 from orca.state.ops_store import IOpsHistoryStore
 from orca.system.system_interface import ISystem
 
@@ -121,18 +126,7 @@ _ABANDON_TIMEOUT_SECONDS = 15.0
 CurrentRuntime = Callable[[], ISystemRuntime | None]
 
 
-@dataclass(frozen=True)
-class RuntimeSettings:
-    """How a server runs its runtime. Each server builds one at startup from its own config."""
-
-    default_sim_speedup: float | None
-    start_timeout: float
-    # None turns the stall detector off.
-    stall_check_interval: float | None
-    stall_required_stable_ticks: int
-
-
-def runtime_settings(default_sim_speedup: float | None) -> RuntimeSettings:
+def runtime_settings(default_sim_speedup: DefaultSimSpeedup) -> RuntimeSettings:
     """The settings both servers run with."""
     return RuntimeSettings(
         default_sim_speedup=default_sim_speedup,
@@ -140,31 +134,6 @@ def runtime_settings(default_sim_speedup: float | None) -> RuntimeSettings:
         stall_check_interval=STALL_CHECK_INTERVAL_SECONDS,
         stall_required_stable_ticks=STALL_REQUIRED_STABLE_TICKS,
     )
-
-
-class IActivityServices(Protocol):
-    """What the lab does: plates, incidents, run records, the operation record and each device's sim or live setting."""
-
-    @property
-    def labware(self) -> ILabwareService: ...
-
-    @property
-    def incidents(self) -> IIncidentService: ...
-
-    @property
-    def execution_records(self) -> IExecutionRecordService: ...
-
-    @property
-    def ops_history(self) -> IOpsHistoryStore: ...
-
-    @property
-    def device_modes(self) -> IDeviceModes: ...
-
-    @property
-    def unsaved_records(self) -> IUnsavedRecordReporter: ...
-
-    @property
-    def event_saves(self) -> EventSaves: ...
 
 
 @dataclass(frozen=True)
@@ -300,35 +269,6 @@ class CheckRunServices:
         await self._release()
 
 
-class ConfiguredPlugins:
-    """The plugins a server's config declares.
-
-    Each is a sink of the server's event hub from `start` to `stop`, so it hears every event the server sends,
-    with or without a runtime. Each runtime the server builds lists them.
-    """
-
-    def __init__(self, plugins: Sequence[AsyncOffloadingPlugin] = ()) -> None:
-        self._plugins = tuple(plugins)
-        self._events: IServerEvents | None = None
-
-    @property
-    def plugins(self) -> Sequence[AsyncOffloadingPlugin]:
-        return self._plugins
-
-    def start(self, events: IServerEvents) -> None:
-        for plugin in self._plugins:
-            plugin.start()
-            events.add_sink(plugin)
-        self._events = events
-
-    async def stop(self) -> None:
-        events, self._events = self._events, None
-        for plugin in self._plugins:
-            if events is not None:
-                events.remove_sink(plugin)
-            await plugin.stop()
-
-
 def load_plugins(configs: Sequence[PluginConfig]) -> ConfiguredPlugins:
     """One plugin per config entry. A plugin is enabled by config, never by submitted code."""
     return ConfiguredPlugins([
@@ -361,15 +301,6 @@ def start_log_store_writers(
     return writers
 
 
-@dataclass(frozen=True)
-class DeviceConnections:
-    """Which device bridges are connected, as the runtime's gateway and registry read it, and the gateway that drives them."""
-
-    gateway_registry: IGatewayRegistry
-    connection_source: IDeviceConnectionSource
-    gateway: DeviceGateway
-
-
 class _GatewayParts(TypedDict):
     tracker: DeviceConnectionTracker
     connections: IClientChannel
@@ -378,10 +309,10 @@ class _GatewayParts(TypedDict):
     assignments: DeviceAssignments
 
 
-def build_device_gateway(events: IEventEmitter, default_sim_speedup: float | None) -> ServerDeviceGateway:
+def build_device_gateway(events: IEventEmitter, default_sim_speedup: ISimSpeedup) -> ServerDeviceGateway:
     """The concrete gateway, sending each device command's events to `events`. Each server calls this once, in its startup code.
 
-    `default_sim_speedup` paces a simulated device's command that no run paces; None waits for nothing.
+    `default_sim_speedup` paces a simulated device's command that no run paces. Pass the object the runtime settings hold.
     """
     sockets = ConnectionManager()
     parts = _gateway_parts(
@@ -392,7 +323,7 @@ def build_device_gateway(events: IEventEmitter, default_sim_speedup: float | Non
 
 def _gateway_parts(
     tracker: DeviceConnectionTracker, connections: IClientChannel, events: IEventEmitter, *, serves_check_runs: bool,
-    default_sim_speedup: float | None,
+    default_sim_speedup: ISimSpeedup,
 ) -> _GatewayParts:
     return _GatewayParts(
         tracker=tracker,
@@ -434,7 +365,7 @@ def build_check_run_devices(
     tracker = DeviceConnectionTracker()
     client = client_over(tracker)
     # A check run is never paced.
-    gateway = DeviceGateway(**_gateway_parts(tracker, client, events, serves_check_runs=True, default_sim_speedup=None))
+    gateway = DeviceGateway(**_gateway_parts(tracker, client, events, serves_check_runs=True, default_sim_speedup=DefaultSimSpeedup(None)))
     client.answer_to(gateway)
     return CheckRunDevices(
         connections=connections_over(gateway),
@@ -474,16 +405,6 @@ class UnsavedPositionsInMemory:
 def in_memory_unsaved_positions() -> UnsavedPositionsInMemory:
     """Where a system built outside a server, such as in a test, keeps the positions it could not save."""
     return UnsavedPositionsInMemory()
-
-
-# Builds the package over the bus the runtime will share and the labware record its placer saves to.
-BuildStep = Callable[[IEventBus, ILabwareService, IUnsavedPositions], Awaitable[SystemBuild]]
-
-
-@dataclass(frozen=True)
-class StartedRuntime:
-    build: SystemBuild
-    runtime: ISystemRuntime
 
 
 class PackageSetupStoreFactory:
@@ -615,9 +536,9 @@ def _operator_base_of(current_runtime: CurrentRuntime) -> BaseMode:
     return base_mode
 
 
-def operator_device_commands(gateway: DeviceGateway, current_runtime: CurrentRuntime) -> IDeviceCommandRunner:
+def operator_device_commands(gateway: DeviceGateway, current_runtime: CurrentRuntime) -> IOperatorDeviceCommands:
     """The one operator path to this server's devices."""
-    return OperatorDeviceCommands(gateway, current_runtime)
+    return OperatorDeviceCommands(gateway, current_runtime, error_label)
 
 
 class RuntimeStartTimeoutError(RuntimeError):
@@ -673,6 +594,7 @@ def build_runtime(
         default_sim_speedup=settings.default_sim_speedup,
         stall_check_interval=settings.stall_check_interval,
         stall_required_stable_ticks=settings.stall_required_stable_ticks,
+        error_label=error_label,
     )
     built.append(runtime)
     return runtime
@@ -688,11 +610,11 @@ async def start_runtime(
     labware_events: IEventEmitter,
     plugins: Sequence[OrcaPlugin],
     settings: RuntimeSettings,
-    after_reload: bool = False,
+    last_stop: LastStop = LastStop.RESTART,
 ) -> StartedRuntime:
     """Run `build_step`, build the runtime over its result, register every sink and plugin, and start it.
 
-    `after_reload` says the previous runtime was shut down in this process just before, so nothing went unwatched.
+    `last_stop` says how the runtime before this one stopped, so start knows what went unwatched.
 
     `plugins` are the server's configured plugins: the runtime lists them, and they hear events on the server's hub.
     `labware_events` takes the LABWARE event of each write to the runtime's labware record.
@@ -728,7 +650,7 @@ async def start_runtime(
         for plugin in plugins:
             # Listed only: a configured plugin hears every event on the server's event hub.
             runtime.register_plugin(plugin, subscribe=False)
-        await runtime.start(after_reload=after_reload)
+        await runtime.start(last_stop=last_stop)
         return StartedRuntime(build=build, runtime=runtime)
 
     try:

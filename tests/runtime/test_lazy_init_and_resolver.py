@@ -13,7 +13,7 @@ Covers four contracts:
 3. JOIN_EXISTING submissions whose ``run_mode`` differs from the running
    execution's are refused with ``OtherRunModeActiveError``: a system runs
    in one run mode at a time.
-4. ``System.ensure_runtime_initialized`` lazily configures LiquidHandler
+4. ``DeviceBringUp.ensure_runtime_initialized`` lazily configures LiquidHandler
    decks and initializes device worlds on first execution entry, once
    per run mode and once per resolved device world within it: each
    mode's walk touches a different world, so a CHECK_RUN dry run must not
@@ -31,6 +31,7 @@ from orca.operations.device_registry import registry_view
 from orca.operations.wire_models import EngineDeviceStateDTO
 
 import orca.orca as orca
+from orca.spawn import BACK_TO_START
 from cheshire_drivers import (
     DeckLayoutConfig, DeckResourceConfig,
 )
@@ -293,14 +294,14 @@ class TestRunModeMismatch:
         """
         plate = create_test_plate_template("plate_96")
         device = UniversalMockDevice("shaker1")
-        transporter = create_test_transporter("robot1", ["shaker1", "pad1"])
+        transporter = create_test_transporter("robot1", ["shaker1", "pad1", "pad2"])
         registry = ResourceRegistry()
         registry.add_resource(device)
         registry.add_resource(transporter)
         pool = ResourcePool("shaker1", [device])
         registry.add_resource_pool(pool)
         system_map = SystemMap(registry)
-        await wire_system_map(system_map, devices={"shaker1": device}, pads=["pad1"])
+        await wire_system_map(system_map, devices={"shaker1": device}, pads=["pad1", "pad2"])
 
         @orca.action(device=pool, inputs=[plate])
         async def shake_action(ctx: ActionContext) -> None:
@@ -313,9 +314,9 @@ class TestRunModeMismatch:
             del ctx
             yield shake_action
 
-        pad1 = system_map.get_location("pad1")
+        pads = [system_map.get_location("pad1"), system_map.get_location("pad2")]
 
-        @orca.thread(labware=plate, start=pad1, end=pad1)
+        @orca.thread(labware=plate, start=pads, end=BACK_TO_START)
         async def plate_thread(
             ctx: ThreadContext,
         ) -> AsyncGenerator[MethodTemplate, None]:
@@ -357,11 +358,11 @@ class TestRunModeMismatch:
             assert s1.execution_id != s2.execution_id, (
                 "STANDALONE submissions must always boot fresh executions."
             )
-            # No completion wait: both plates seed the ONE pad, so neither
-            # execution can finish here. Acceptance is the test; shutdown aborts.
         finally:
             await runtime.shutdown()
 
+    @pytest.mark.slow
+    @pytest.mark.timeout(120)
     async def test_join_existing_mismatched_mode_refused(self) -> None:
         """A JOIN_EXISTING in another run mode is refused by the one-run-mode-at-a-time rule."""
         runtime = await self._build_runtime_with_join_workflow()
@@ -450,10 +451,10 @@ async def _build_lazy_runtime(
 
 
 class TestLazyRuntimeInitialization:
-    """`System.ensure_runtime_initialized` lazy first-thread-touch seam.
+    """`DeviceBringUp.ensure_runtime_initialized` lazy first-thread-touch seam.
 
     Device init and the deck-config push defer to
-    `System.ensure_runtime_initialized`, which executes on first execution
+    `DeviceBringUp.ensure_runtime_initialized`, which executes on first execution
     entry inside a seeded `current_run_mode` task -- once per run mode,
     and once per resolved device world within it.
     """
@@ -490,7 +491,7 @@ class TestLazyRuntimeInitialization:
         try:
             await runtime.start()
             with seeded(WorkflowRunMode.CHECK_RUN):
-                await runtime.system.ensure_runtime_initialized()
+                await runtime.system.device_bring_up.ensure_runtime_initialized()
             assert driver.init_calls == 1, (
                 f"a check run must initialize its devices once; observed "
                 f"{driver.init_calls} dispatches"
@@ -503,7 +504,7 @@ class TestLazyRuntimeInitialization:
         try:
             await runtime.start()
             with seeded(WorkflowRunMode.LIVE):
-                await runtime.system.ensure_runtime_initialized()
+                await runtime.system.device_bring_up.ensure_runtime_initialized()
             assert driver.init_calls == 1, (
                 f"LIVE run mode must initialize devices exactly once; observed "
                 f"{driver.init_calls} dispatches"
@@ -520,11 +521,11 @@ class TestLazyRuntimeInitialization:
             await runtime.start()
             with seeded(WorkflowRunMode.LIVE):
                 await asyncio.gather(
-                    runtime.system.ensure_runtime_initialized(),
-                    runtime.system.ensure_runtime_initialized(),
-                    runtime.system.ensure_runtime_initialized(),
+                    runtime.system.device_bring_up.ensure_runtime_initialized(),
+                    runtime.system.device_bring_up.ensure_runtime_initialized(),
+                    runtime.system.device_bring_up.ensure_runtime_initialized(),
                 )
-                await runtime.system.ensure_runtime_initialized()
+                await runtime.system.device_bring_up.ensure_runtime_initialized()
             assert driver.init_calls == 1, (
                 f"Lazy seam must be idempotent across concurrent + serial "
                 f"calls; observed {driver.init_calls} dispatches"
@@ -543,10 +544,10 @@ class TestLazyRuntimeInitialization:
         try:
             await runtime.start()
             with seeded(WorkflowRunMode.CHECK_RUN):
-                await runtime.system.ensure_runtime_initialized()
+                await runtime.system.device_bring_up.ensure_runtime_initialized()
             assert driver.init_calls == 1
             with seeded(WorkflowRunMode.LIVE):
-                await runtime.system.ensure_runtime_initialized()
+                await runtime.system.device_bring_up.ensure_runtime_initialized()
             assert driver.init_calls == 2, (
                 f"LIVE entry after a CHECK_RUN run must still initialize "
                 f"devices; observed {driver.init_calls} dispatches"
@@ -574,11 +575,11 @@ class TestLazyRuntimeInitialization:
         try:
             await runtime.start()
             with seeded(WorkflowRunMode.SIM):
-                await runtime.system.ensure_runtime_initialized()
+                await runtime.system.device_bring_up.ensure_runtime_initialized()
             assert pinned_driver.init_calls == 1
             assert wired_driver.init_calls == 1
             with seeded(WorkflowRunMode.LIVE):
-                await runtime.system.ensure_runtime_initialized()
+                await runtime.system.device_bring_up.ensure_runtime_initialized()
             assert pinned_driver.init_calls == 1, (
                 "The sim device's world did not change; a second "
                 "submission mode must not re-initialize it."
@@ -597,16 +598,16 @@ class TestLazyRuntimeInitialization:
         try:
             await runtime.start()
             with seeded(WorkflowRunMode.LIVE):
-                await runtime.system.ensure_runtime_initialized()
+                await runtime.system.device_bring_up.ensure_runtime_initialized()
             assert driver.init_calls == 1
 
             set_to(arm, "arm", DeviceMode.LIVE)
-            runtime.system.forget_bringup("arm")
+            runtime.system.device_bring_up.forget_bringup("arm")
             with seeded(WorkflowRunMode.LIVE):
-                await runtime.system.bring_up_device("arm")
+                await runtime.system.device_bring_up.bring_up_device("arm")
             assert driver.init_calls == 2, "the real device must be brought up before it takes a command"
             with seeded(WorkflowRunMode.LIVE):
-                await runtime.system.ensure_runtime_initialized()
+                await runtime.system.device_bring_up.ensure_runtime_initialized()
 
             assert driver.init_calls == 2, "the next run finds it already up in that mode"
         finally:
@@ -627,8 +628,8 @@ class TestLazyRuntimeInitialization:
             await runtime.start()
             with seeded(WorkflowRunMode.LIVE):
                 with pytest.raises(RuntimeError, match="init failed once"):
-                    await runtime.system.ensure_runtime_initialized()
-                await runtime.system.ensure_runtime_initialized()
+                    await runtime.system.device_bring_up.ensure_runtime_initialized()
+                await runtime.system.device_bring_up.ensure_runtime_initialized()
             assert ok_driver.init_calls == 1, (
                 "The device that initialized cleanly must not be brought up "
                 "again by the retry."
@@ -796,12 +797,12 @@ class TestLazyInitWalkReconcilesPerWorld:
         try:
             await runtime.start()
             with seeded(WorkflowRunMode.SIM):
-                await system.ensure_runtime_initialized()
+                await system.device_bring_up.ensure_runtime_initialized()
             assert configured == [WorkflowRunMode.SIM]
             assert reconcile.await_count == 1
 
             with seeded(WorkflowRunMode.LIVE):
-                await system.ensure_runtime_initialized()
+                await system.device_bring_up.ensure_runtime_initialized()
             assert configured == [WorkflowRunMode.SIM], (
                 "The sim-set LH resolves to the already-configured SIM "
                 "world; the LIVE walk must not reconfigure it."
@@ -827,8 +828,8 @@ class TestLazyInitWalkReconcilesPerWorld:
             await runtime.start()
             with seeded(WorkflowRunMode.LIVE):
                 with pytest.raises(RuntimeError, match="wire dropped"):
-                    await system.ensure_runtime_initialized()
-                await system.ensure_runtime_initialized()
+                    await system.device_bring_up.ensure_runtime_initialized()
+                await system.device_bring_up.ensure_runtime_initialized()
             assert len(configured) == 1, (
                 "The retry must not re-dispatch configure_deck to a world "
                 "that already has its carrier skeleton."

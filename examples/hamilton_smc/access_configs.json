@@ -4,7 +4,7 @@
     "gripper_offset": 20.0,
     "horizontal_clearance": 100.0,
     "name": "default_horizontal",
-    "vertical_clearance": 20.0
+    "vertical_clearance": 10.0
   },
   "default_vertical": {
     "access_type": "vertical",

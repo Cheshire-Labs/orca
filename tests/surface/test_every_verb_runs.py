@@ -9,6 +9,9 @@ from tests.surface.in_order import InOrder
 from tests.surface.worlds import Worlds, case_params
 
 
+_STANDALONE = {i for i, c in enumerate(CLI_CASES) if c.standalone}
+
+
 @pytest.fixture(scope="module")
 def worlds(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Worlds]:
     opened = Worlds(tmp_path_factory.mktemp("cli"), paused_run=True)
@@ -18,10 +21,10 @@ def worlds(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Worlds]:
 
 @pytest.fixture(scope="module")
 def in_order() -> InOrder:
-    return InOrder([c.world for c in CLI_CASES])
+    return InOrder([c.world for c in CLI_CASES], _STANDALONE)
 
 
-@pytest.mark.parametrize("index", case_params([c.world for c in CLI_CASES]), ids=[c.case_id for c in CLI_CASES])
+@pytest.mark.parametrize("index", case_params([c.world for c in CLI_CASES], _STANDALONE), ids=[c.case_id for c in CLI_CASES])
 def test_the_verb_runs(index: int, worlds: Worlds, in_order: InOrder) -> None:
     in_order.start(index)
     case = CLI_CASES[index]

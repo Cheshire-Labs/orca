@@ -20,7 +20,7 @@ from tests.sdk_features.kit import (
     wait_for_the_end,
 )
 
-pytestmark = [pytest.mark.asyncio, pytest.mark.timeout(120)]
+pytestmark = [pytest.mark.asyncio, pytest.mark.timeout(120), pytest.mark.slow]
 
 
 async def test_retry_runs_the_body_again_and_resends_the_commands_before_the_raise() -> None:

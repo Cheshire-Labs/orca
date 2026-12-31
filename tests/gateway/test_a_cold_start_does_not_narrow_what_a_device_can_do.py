@@ -20,7 +20,7 @@ from tests.registry_entries import registry_entry, registry_holding
 
 from orca.devices.devices import LiquidHandlerProtocol
 from orca.devices.shaker import Shaker
-from orca.gateway import operator_commands
+from orca.runtime.operator import commands as operator_commands
 from orca.gateway.controller.controller import DeviceController
 from orca.gateway.registry.capabilities import validate_capability_for_device
 from orca.gateway.remote_device_factory import RemoteDeviceFactory
@@ -29,7 +29,7 @@ from orca.runtime.registries.topology_registry import SystemTopologyRegistry
 from orca.modes.run_modes import WorkflowRunMode
 from orca.resource_models.devices import Device
 from orca.runtime.status_models import TopologyDeviceEntry
-from orca.gateway.gateway_backed_driver import GatewayBackedDriver
+from orca.device_commands.gateway_backed_driver import GatewayBackedDriver
 from tests.gateway.mode_doubles import fixed_mode
 from tests.mock import UniversalMockDevice
 

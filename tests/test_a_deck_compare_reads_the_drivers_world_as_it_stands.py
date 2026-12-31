@@ -9,7 +9,7 @@ from unittest.mock import patch
 import pytest
 from cheshire_drivers.liquid_handler_models import DeckResourceConfig, ReconcileDeckOccupancyRequest
 
-from orca.system.system_interface import DeckConflictReason
+from orca.system.deck_reconcile import DeckConflictReason
 from tests.test_a_clear_survives_a_handler_that_is_down import (
     _DriverThatCanGoDown,
     _deck_names,

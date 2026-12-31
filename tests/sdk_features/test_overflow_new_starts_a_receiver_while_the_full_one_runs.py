@@ -17,7 +17,7 @@ from tests.sdk_features.kit import (
 )
 from tests.test_helpers import wait_until
 
-pytestmark = [pytest.mark.asyncio, pytest.mark.timeout(180)]
+pytestmark = [pytest.mark.asyncio, pytest.mark.timeout(180), pytest.mark.slow]
 
 
 async def test_the_second_receiver_takes_a_contribution_while_the_first_is_still_shaking() -> None:
@@ -26,7 +26,7 @@ async def test_the_second_receiver_takes_a_contribution_while_the_first_is_still
     lab.log("shaker_2").holds["shake"] = hold
     transfers = Transfers()
     world = await build_world(lab, capacity_workflow(
-        lab, transfers, capacity=CapacityPolicy(max_contributions=1), receiver_shakes_when_full=True,
+        lab, transfers, capacity=CapacityPolicy(max_uses=1), receiver_shakes_when_full=True,
     ))
     try:
         execution_id = await submit(world, groups=sample_groups(2))

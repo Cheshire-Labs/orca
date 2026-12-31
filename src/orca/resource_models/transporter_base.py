@@ -1,10 +1,13 @@
 import logging
 from abc import ABC, abstractmethod
 from contextlib import asynccontextmanager
-from typing import AsyncIterator, Awaitable, Optional
+from dataclasses import dataclass
+from typing import AsyncIterator, Optional
 
+from cheshire_drivers.plate_side import DEFAULT_GRIPPER_AT, PlateSide
 from cheshire_drivers.move_parameters import MoveParameterPatch
 
+from orca.resource_models.arm_paths import NO_WAYPOINTS, MovePaths, ReachAsked, ReachPath
 from orca.resource_models.deck_access import device_behind
 from orca.resource_models.device_error import MoverAlreadyHoldingError
 from orca.resource_models.gripper_pad import GripperPad
@@ -16,6 +19,24 @@ from orca.resource_models.transporter_interface import ITransporter
 from orca.resource_models.store_interfaces import IGripProfileStore
 
 orca_logger = logging.getLogger("orca")
+
+
+
+NO_TEACHPOINT_GRIPPER_SIDES: tuple[PlateSide, ...] = (DEFAULT_GRIPPER_AT,)
+"""A mover with no teachpoints, a deck gripper or a stacker, acts as if every site had one teachpoint at COLUMN_1:
+it holds a plate by COLUMN_1, or COLUMN_LAST when the plate sat turned, and sets it down the way it sat."""
+
+@dataclass(frozen=True)
+class TeachpointReach:
+    """The position a teachpoint reaches, its gripper side there, and the teachpoint the mover uses from that side.
+
+    ``used`` differs from the teachpoint asked about when another one reaches the same position from the same gripper side
+    and comes first by name.
+    """
+
+    position_id: str
+    gripper_at: PlateSide
+    used: str
 
 
 class TransporterBase(ITransporter, ILabwareLocationObserver, ABC):
@@ -33,6 +54,8 @@ class TransporterBase(ITransporter, ILabwareLocationObserver, ABC):
         self._external_control_scopes = 0
         self._external_control_hold: str | None = None
         self._picked_from: str | None = None
+        # The place ran; the origin is forgotten once the record takes the plate out of the jaws.
+        self._placed = False
         # Never a map node: not a place labware rests, and staying off the
         # graph keeps observer wire ops out of the mover lock on every pick.
         self._gripper_location = Location(
@@ -78,7 +101,10 @@ class TransporterBase(ITransporter, ILabwareLocationObserver, ABC):
     def picked_from_position_id(self) -> str | None:
         """Where the plate in these jaws was picked from, or None when the jaws
         are empty. Survives a failed place so a retry re-issues the same move,
-        and so a deck projection can name the site the plate left."""
+        and so a deck projection can name the site the plate left. After a place
+        it lasts until the record sets the plate down."""
+        if self._placed and self.labware is None:
+            return None
         return self._picked_from
 
     @property
@@ -130,7 +156,31 @@ class TransporterBase(ITransporter, ILabwareLocationObserver, ABC):
         there is only ever one answer to keep true."""
         return self._gripper_location.labware
 
-    async def pick(self, location: Location) -> None:
+    async def reach_of_teachpoint(self, teachpoint_name: str) -> TeachpointReach | None:
+        """Where a teachpoint of this name reaches, for a mover that has one. None for a name it does not have."""
+        return None
+
+    async def sites_without_a_row_side_jaw_width(self, labware: LabwareInstance) -> frozenset[str]:
+        """A mover with no teachpoints grips by a column side only, which always has a width."""
+        return frozenset()
+
+    async def refuse_a_grip_with_no_jaw_width(self, site: Location, through: PlateSide, labware: LabwareInstance) -> None:
+        return None
+
+    async def gripper_sides_at(self, position_id: str) -> tuple[PlateSide, ...]:
+        """The gripper sides this mover can reach ``position_id`` through, first by name first."""
+        return NO_TEACHPOINT_GRIPPER_SIDES
+
+    async def paths_for(
+        self, labware: LabwareInstance | None, pick: ReachAsked | None, place: ReachAsked | None,
+    ) -> MovePaths:
+        """The waypoints for each end asked for. A mover with no teachpoints goes through none."""
+        return MovePaths(
+            pick=None if pick is None else NO_WAYPOINTS, place=None if place is None else NO_WAYPOINTS,
+        )
+
+    async def pick(self, location: Location, through: PlateSide | None = None, *, path: ReachPath) -> None:
+        """Pick through the teachpoint on gripper side ``through``, or the mover's first one there when none is named."""
         held = self.labware
         if held is not None:
             # Before actuating: a guard against closing on a second plate is
@@ -139,17 +189,21 @@ class TransporterBase(ITransporter, ILabwareLocationObserver, ABC):
         if location.labware is None:
             raise ValueError(f"{location} does not contain labware")
         labware = location.labware
-        await self.refuse_unless_it_can_hold(labware, location.position_id)
+        await self.refuse_unless_it_can_hold(labware, location.position_id, through)
         orca_logger.info(f"{self._name} pick {labware} from {location}: picking...")
         async with self.reach_into(location, "pick"):
-            await self._do_pick(location)
-        self._picked_from = location.position_id
+            await self._do_pick(location, through, path)
+        self._picked_from, self._placed = location.position_id, False
         orca_logger.info(f"{self._name} pick {labware} from {location}: picked")
 
-    async def refuse_unless_it_can_hold(self, labware: LabwareInstance, position_id: str) -> None:
-        """Raise when this mover cannot hold `labware` at `position_id`. Asked before any device is told to get ready."""
+    async def refuse_unless_it_can_hold(
+        self, labware: LabwareInstance, position_id: str, through: PlateSide | None = None,
+    ) -> None:
+        """Raise when this mover cannot hold `labware` at `position_id`, gripped from ``through``. Asked before any
+        device is told to get ready."""
 
-    async def place(self, location: Location) -> None:
+    async def place(self, location: Location, through: PlateSide | None = None, *, path: ReachPath) -> None:
+        """Place through the teachpoint on gripper side ``through``, or the mover's first one there when none is named."""
         held = self.labware
         if held is None:
             raise ValueError(f"{self} does not contain labware")
@@ -157,26 +211,30 @@ class TransporterBase(ITransporter, ILabwareLocationObserver, ABC):
             raise ValueError(f"{location} already contains labware")
         orca_logger.info(f"{self._name} place {held} to {location}: placing...")
         async with self.reach_into(location, "place"):
-            await self._do_place(location)
+            await self._do_place(location, through, path)
         # Only once it ran, so a failed place keeps what a retry re-issues from.
-        self._picked_from = None
+        self._placed = True
         orca_logger.info(f"{self._name} place {held} to {location}: placed")
 
-    async def pick_with_nothing_on_record(self, location: Location) -> None:
+    async def pick_with_nothing_on_record(
+        self, location: Location, through: PlateSide | None = None, *, path: ReachPath,
+    ) -> None:
         """An operator's pick where the record has no plate: the device's default grip, and the jaws stay empty."""
         held = self.labware
         if held is not None:
             raise MoverAlreadyHoldingError(self._name, held.id, held.name, held.template_name)
         async with self.reach_into(location, "pick"):
-            await self._do_pick(location)
-        self._picked_from = location.position_id
+            await self._do_pick(location, through, path)
+        self._picked_from, self._placed = location.position_id, False
 
-    async def place_with_nothing_on_record(self, location: Location) -> None:
+    async def place_with_nothing_on_record(
+        self, location: Location, through: PlateSide | None = None, *, path: ReachPath,
+    ) -> None:
         """An operator's place with nothing in the jaws on record: the device's default grip."""
         if location.labware is not None:
             raise ValueError(f"{location} already contains labware")
         async with self.reach_into(location, "place"):
-            await self._do_place(location)
+            await self._do_place(location, through, path)
         self._picked_from = None
 
     @asynccontextmanager
@@ -215,7 +273,7 @@ class TransporterBase(ITransporter, ILabwareLocationObserver, ABC):
         `ILabwareStateHolder` so the clear-all panic button can free a mover
         left holding a plate by an abandoned move; without it such a mover
         rejects every later pick."""
-        self._picked_from = None
+        self._picked_from, self._placed = None, False
         held = self.labware
         if held is not None:
             await self._gripper_location.dispose_labware(held)
@@ -233,12 +291,12 @@ class TransporterBase(ITransporter, ILabwareLocationObserver, ABC):
         return None
 
     @abstractmethod
-    async def _do_pick(self, location: Location) -> None:
+    async def _do_pick(self, location: Location, through: PlateSide | None, path: ReachPath) -> None:
         """Actuate the physical pick; base handles guards and held state."""
         raise NotImplementedError
 
     @abstractmethod
-    async def _do_place(self, location: Location) -> None:
+    async def _do_place(self, location: Location, through: PlateSide | None, path: ReachPath) -> None:
         """Actuate the physical place; base handles guards and held state."""
         raise NotImplementedError
 

@@ -22,6 +22,8 @@ DEFINITIONS = {
 }
 
 
+@pytest.mark.slow
+@pytest.mark.timeout(120)
 async def test_every_context_reads_the_default_when_nothing_is_submitted() -> None:
     lab = new_lab()
     reads = Reads("speed")

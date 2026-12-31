@@ -4,7 +4,7 @@ import re
 
 import pytest
 
-from orca.resource_models.device_error import MoverAlreadyHoldingError, TipsNotPresentError, TipsOnTheHeadError
+from orca.resource_models.device_error import MoverAlreadyHoldingError, TipsNotPresentError, HeadNotReadyError
 from orca.runtime.errors import LocationReservedError
 from tests.test_every_remedy_cli_hint_runs_as_printed import _why_the_cli_refuses
 
@@ -16,7 +16,7 @@ _COMMAND = re.compile(r"`(orca [^`]+)`")
     LocationReservedError("deck/1", "res-1", "t-1", "plate"),
     MoverAlreadyHoldingError("arm", "lw-1", "plate-1", "plate"),
     TipsNotPresentError("rack", "rack-1", ["A1", "B1"], 0),
-    TipsOnTheHeadError("lh", "nothing has said the head is empty"),
+    HeadNotReadyError("lh", "nothing has ever stated what it carries"),
 ], ids=lambda error: type(error).__name__)
 def test_every_command_the_message_names_parses(error: Exception) -> None:
     commands = _COMMAND.findall(str(error))

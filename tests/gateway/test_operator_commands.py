@@ -1,4 +1,4 @@
-"""Unit tests for :mod:`orca.gateway.operator_commands`, the one operator device-command path.
+"""Unit tests for :mod:`orca.runtime.operator.commands`, the one operator device-command path.
 
 It raises the controller exceptions straight through and answers a :class:`DriverAnswer`.
 
@@ -23,14 +23,14 @@ from tests.registry_entries import registry_entry, registry_holding
 from orca.modes.device_modes import DeviceMode
 from orca.modes.run_modes import WorkflowRunMode, current_run_mode
 
-from orca.gateway.operator_commands import DriverAnswer
-from orca.gateway.controller.exceptions import (
+from orca.runtime.operator.commands import DriverAnswer
+from orca.device_commands.exceptions import (
     DeviceOfflineError,
     DeviceUnknownError,
     ModeUnresolvableError,
 )
-from orca.gateway.registry.snapshot import DeviceSnapshot
-from orca.gateway import operator_commands, operator_recorder
+from orca.device_commands.snapshot import DeviceSnapshot
+from orca.runtime.operator import commands as operator_commands, recorder as operator_recorder
 from tests.gateway._operator_command import run_operator_command
 from orca.gateway.device_gateway import DeviceGateway
 from tests.gateway.mode_doubles import DeclaredDevice, unseeded_await

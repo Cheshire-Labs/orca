@@ -1,5 +1,6 @@
 """LIVE: labware an operator places ahead of a run is the labware each thread takes; none of them asks for a placement."""
 
+import pytest
 from collections.abc import AsyncGenerator
 
 import orca.orca as orca
@@ -30,6 +31,9 @@ from tests.test_helpers import (
 )
 
 WORKFLOW = "wf_placed_ahead"
+
+
+pytestmark = [pytest.mark.slow, pytest.mark.timeout(120)]
 
 
 async def _runtime() -> SystemRuntime:

@@ -30,7 +30,7 @@ from tests.sdk_features.kit import (
     wells_named,
 )
 
-pytestmark = [pytest.mark.asyncio, pytest.mark.timeout(120)]
+pytestmark = [pytest.mark.asyncio, pytest.mark.timeout(120), pytest.mark.slow]
 
 
 async def test_a_transfer_between_two_wells_of_a_described_plate_moves_the_volume_in_the_record() -> None:

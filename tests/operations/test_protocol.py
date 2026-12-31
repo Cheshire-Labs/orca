@@ -5,7 +5,7 @@ from enum import unique
 
 import pytest
 
-from orca.operations.error_codes import ErrorCode, WireErrorCode
+from orca.operator_error import ErrorCode, WireErrorCode
 from orca.operations.protocol import OperationError
 
 

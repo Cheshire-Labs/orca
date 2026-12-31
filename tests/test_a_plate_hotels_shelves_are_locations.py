@@ -7,7 +7,7 @@ from cheshire_drivers import CartesianCoordinates, Teachpoint
 from orca.resource_models.plate_hotel import PlateHotel
 from orca.resource_models.plate_pad import PlatePad
 from orca.resource_models.transporter import Transporter
-from orca.sdk.build import SystemBuild, Topology
+from orca.runtime.system_build import SystemBuild, Topology
 from orca.sdk.package import build_system
 from tests.memory_activity import memory_ops_store
 from tests.setup_package import package_stores, with_teachpoints, write_teachpoints

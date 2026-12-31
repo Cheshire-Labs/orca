@@ -3,7 +3,7 @@
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from orca.modes.device_modes import DeviceMode
-from orca.runtime.db.base import utc_now
+from orca.state.clock import utc_now
 from orca.runtime.db.models import DeviceModeRow
 
 

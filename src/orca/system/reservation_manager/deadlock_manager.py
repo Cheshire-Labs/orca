@@ -45,7 +45,6 @@ class ThreadDeadlockDetector:
         thread_registry: IThreadRegistry,
         starvation_registry: DeadlockStarvationRegistry,
         reservation_at: Callable[[str], LocationReservation | None],
-        owned_sites_of: Callable[[str], List[Location]] | None = None,
         exclusion_siblings_of: Callable[[str], List[Location]] | None = None,
         hand_over: Callable[[str, str], None] | None = None,
         promised_to: Callable[[str], str | None] | None = None,
@@ -55,9 +54,6 @@ class ThreadDeadlockDetector:
         # Read-only holder lookup: the detector observes reservations, never
         # mutates them. Required, so a new call site cannot silently miss a blocker.
         self._reservation_at = reservation_at
-        # Flat model keeps plates on child sites, so a mutex candidate's own
-        # labware is always None; site occupants must cast the blocker edges.
-        self._owned_sites_of = owned_sites_of
         # Single-occupancy carriages: a candidate can be blocked by a SIBLING
         # position's occupant/holder even while the candidate itself is empty.
         self._exclusion_siblings_of = exclusion_siblings_of
@@ -122,6 +118,30 @@ class ThreadDeadlockDetector:
         """
         deadlock = self._find_deadlock(queue)
         return deadlock.yielding_thread_id if deadlock is not None else None
+
+    def stuck_with_no_yield(
+        self, peer_waits: Dict[str, List[Set[str]]], waiting: Set[str],
+    ) -> Dict[str, Set[str]]:
+        """Every thread in a deadlock no yield can break, with the stuck threads it waits for.
+
+        `peer_waits` holds the waits this detector is not told about, each as its candidates:
+        a plate parked at a join waits for any thread that feeds it, and a plate following a
+        shared action waits for the action's owner. `waiting` names the threads that are
+        waiting right now, so a request left over from a thread that moved on is not counted.
+        """
+        carry = list(self._rejected_carry.values())
+        if self._find_deadlock(carry) is not None:
+            return {}
+        blockers_by_thread = {
+            thread_id: candidates
+            for thread_id, candidates in {**self._blockers_by_thread(carry, frozenset(waiting)), **peer_waits}.items()
+            if thread_id in waiting
+        }
+        stuck = self._stuck_among(blockers_by_thread)
+        return {
+            thread_id: {blocker for blockers in blockers_by_thread[thread_id] for blocker in blockers} & stuck
+            for thread_id in stuck
+        }
 
     def _find_deadlock(self, queue: Sequence[IReservationCollection]) -> _Deadlock | None:
         """The yield that breaks the deadlock among these requests and the registered waits, or None.
@@ -362,18 +382,21 @@ class ThreadDeadlockDetector:
         self._deadlocked_threads.add(yielding_thread_id)
         self._rejected_carry.pop(yielding_thread_id, None)
 
-    def _blockers_by_thread(self, queue: Sequence[IReservationCollection]) -> Dict[str, List[Set[str]]]:
+    def _blockers_by_thread(
+        self, queue: Sequence[IReservationCollection], also_standing: frozenset[str] = frozenset(),
+    ) -> Dict[str, List[Set[str]]]:
         """Every waiting thread's candidates, each as the set of threads blocking it.
 
         A queued request has one candidate per location it would take. A placement wait has
         one candidate, its location. A co-labware wait has one candidate blocked by the thread
         of every plate still missing: it needs all of them, so one stuck plate makes it stuck.
+        A plate standing on a candidate blocks it when its thread is one of these waiters or
+        is named in `also_standing`.
         """
         outside_the_queue = self._location_waits.keys() | self._co_labware_waits.keys()
         queued = [collection for collection in queue if collection.thread_id not in outside_the_queue]
-        labware_to_thread = self._labware_to_thread(
-            [collection.thread_id for collection in queued] + sorted(outside_the_queue)
-        )
+        waiters = [collection.thread_id for collection in queued] + sorted(outside_the_queue)
+        labware_to_thread = self._labware_to_thread(waiters + sorted(also_standing - set(waiters)))
         blockers_by_thread: Dict[str, List[Set[str]]] = {}
         for collection in queued:
             thread_id = collection.thread_id
@@ -442,7 +465,8 @@ class ThreadDeadlockDetector:
         nothing is waiting for. The mutex holder and the carriage siblings are
         NOT ranked, because the gate does not rank them either. A mutex holder
         whose action takes the requester's plate is no blocker: the gate lets
-        that plate onto the device's sites.
+        that plate onto the device's sites. A plate standing on a device blocks
+        a request for the device only while a departed hold waits for it to leave.
         """
         blockers: Set[str] = set()
         location = reservation.requested_location
@@ -451,24 +475,20 @@ class ThreadDeadlockDetector:
             holder = self._reservation_at(mutex_key)
             if holder is not None and holder.thread_id is not None and not self._lets_in(holder, reservation):
                 blockers.add(holder.thread_id)
-        blocker = self._blocking_thread(
-            reservation, self._reservation_at(location.position_id),
-        )
+        position_holder = self._reservation_at(location.position_id)
+        blocker = self._blocking_thread(reservation, position_holder)
         if blocker is not None:
             blockers.add(blocker)
         promised = self._promised_to(location.position_id) if self._promised_to is not None else None
         if promised is not None:
             blockers.add(promised)
 
-        candidates: List[LabwareInstance] = []
+        candidates: List[LabwareInstance] = list(reservation.plates_in_the_way())
         if location.labware is not None:
             candidates.append(location.labware)
         candidates.extend(location.loaded_labware)
-        if self._owned_sites_of is not None:
-            for site in self._owned_sites_of(location.position_id):
-                if site.labware is not None:
-                    candidates.append(site.labware)
-                candidates.extend(site.loaded_labware)
+        if position_holder is not None:
+            candidates.extend(position_holder.plates_it_drains())
         if self._exclusion_siblings_of is not None:
             # Mirrors the reservation gate: without sibling edges a
             # sibling-blocked waiter reads escapable and bridge knots vanish.

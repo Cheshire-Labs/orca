@@ -17,7 +17,7 @@ from cheshire_drivers.liquid_handler_models import (
 )
 
 from orca.devices.devices import LiquidHandler
-from orca.plugins.liquid_handler_interpreter import LiquidHandlerInterpreter
+from orca.devices.liquid_handler_interpreter import LiquidHandlerInterpreter
 from orca.state.projections import op_count
 from orca.state.records import (
     AspirateDetails,

@@ -22,7 +22,7 @@ from tests.sdk_features.kit import (
     run_to_end,
 )
 
-pytestmark = [pytest.mark.asyncio, pytest.mark.timeout(120)]
+pytestmark = [pytest.mark.asyncio, pytest.mark.timeout(120), pytest.mark.slow]
 
 
 async def test_a_declared_transfer_moves_volume_on_the_record() -> None:

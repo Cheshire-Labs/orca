@@ -11,11 +11,13 @@ import pytest_asyncio
 from httpx import ASGITransport, AsyncClient
 
 from orca.daemon.app import create_app
+from orca.runtime.store_factory import default_package_root
 
 
 @pytest_asyncio.fixture
 async def client() -> AsyncIterator[AsyncClient]:
-    """A fresh daemon with NO system mounted."""
+    """A fresh daemon with NO system mounted, in a package with no grip profiles."""
+    (default_package_root() / "grip_profiles.json").unlink()
     app = create_app()
     async with AsyncClient(
         transport=ASGITransport(app=app), base_url="http://daemon.test",
@@ -74,10 +76,10 @@ class TestEditing:
         )
 
         resp = await client.patch(
-            "/api/grip-profiles/costar_96", json={"set": {"z_offset": 2.5}},
+            "/api/grip-profiles/costar_96", json={"set": {"grip_distance_from_top": 2.5}},
         )
 
-        assert resp.json()["patch"] == {"resource_width": 76.0, "z_offset": 2.5}
+        assert resp.json()["patch"] == {"resource_width": 76.0, "grip_distance_from_top": 2.5}
 
     @pytest.mark.asyncio
     async def test_clear_hands_a_field_back_in_the_same_request(
@@ -85,12 +87,12 @@ class TestEditing:
     ) -> None:
         await client.patch(
             "/api/grip-profiles/costar_96",
-            json={"set": {"resource_width": 76.0, "z_offset": 2.5}},
+            json={"set": {"resource_width": 76.0, "grip_distance_from_top": 2.5}},
         )
 
         resp = await client.patch(
             "/api/grip-profiles/costar_96",
-            json={"set": {"resource_width": 80.0}, "clear": ["z_offset"]},
+            json={"set": {"resource_width": 80.0}, "clear": ["grip_distance_from_top"]},
         )
 
         assert resp.json()["patch"] == {"resource_width": 80.0}

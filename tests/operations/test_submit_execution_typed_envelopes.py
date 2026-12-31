@@ -17,7 +17,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
-from orca.operations.protocol import OperationError
+from tests.operation_answers import answered
 from orca.operations.submission import SubmitExecutionOperation
 from orca.operations.submission_models import SubmitExecutionRequest
 from orca.modes.run_modes import WorkflowRunMode
@@ -30,6 +30,8 @@ from orca.runtime.errors import (
     SubmissionToPausedExecutionError,
 )
 from orca.workflow_models.errors import ReuseThreadCannotBeEntryError, SpawnIncompatibleError
+from orca.runtime.start_plan_lines import SpotVerdict, StartPlan, StartPlanLine
+from orca.workflow_models.start_candidates import StartSpotsTakenError
 
 
 def _make_runtime(submit_workflow_side_effect: Exception) -> Any:
@@ -64,7 +66,7 @@ async def test_start_locations_occupied_surfaces_typed_409_envelope() -> None:
     exc = StartLocationsOccupiedError(occupied=[slot])
     op = SubmitExecutionOperation(runtime=_make_runtime(exc))
 
-    with pytest.raises(OperationError) as exc_info:
+    with answered() as exc_info:
         await op.run(_legacy_request())
 
     raised = exc_info.value
@@ -96,7 +98,7 @@ async def test_spawn_incompatible_surfaces_typed_409_envelope() -> None:
     )
     op = SubmitExecutionOperation(runtime=_make_runtime(exc))
 
-    with pytest.raises(OperationError) as exc_info:
+    with answered() as exc_info:
         await op.run(_legacy_request())
 
     raised = exc_info.value
@@ -118,7 +120,7 @@ async def test_reuse_thread_cannot_be_entry_surfaces_typed_409_envelope() -> Non
     exc = ReuseThreadCannotBeEntryError(thread_name="reagent_journey")
     op = SubmitExecutionOperation(runtime=_make_runtime(exc))
 
-    with pytest.raises(OperationError) as exc_info:
+    with answered() as exc_info:
         await op.run(_legacy_request())
 
     raised = exc_info.value
@@ -140,7 +142,7 @@ async def test_run_mode_mismatch_surfaces_typed_409_envelope() -> None:
     )
     op = SubmitExecutionOperation(runtime=_make_runtime(exc))
 
-    with pytest.raises(OperationError) as exc_info:
+    with answered() as exc_info:
         await op.run(_legacy_request())
 
     raised = exc_info.value
@@ -167,7 +169,7 @@ async def test_submission_to_paused_execution_surfaces_typed_409_envelope() -> N
     )
     op = SubmitExecutionOperation(runtime=_make_runtime(exc))
 
-    with pytest.raises(OperationError) as exc_info:
+    with answered() as exc_info:
         await op.run(_legacy_request())
 
     raised = exc_info.value
@@ -192,7 +194,7 @@ async def test_other_run_mode_active_surfaces_typed_409_envelope() -> None:
     )
     op = SubmitExecutionOperation(runtime=_make_runtime(exc))
 
-    with pytest.raises(OperationError) as exc_info:
+    with answered() as exc_info:
         await op.run(_legacy_request())
 
     raised = exc_info.value
@@ -213,7 +215,7 @@ async def test_a_run_refused_for_devices_that_are_not_ready_names_each_device() 
     exc = DevicesNotReadyError([DeviceInitializationError("pf400_1", ConnectionError("no answer"))])
     op = SubmitExecutionOperation(runtime=_make_runtime(exc))
 
-    with pytest.raises(OperationError) as exc_info:
+    with answered() as exc_info:
         await op.run(_legacy_request())
 
     raised = exc_info.value
@@ -221,3 +223,23 @@ async def test_a_run_refused_for_devices_that_are_not_ready_names_each_device() 
     assert raised.surface_code() == "devices_not_ready"
     assert raised.http_status == 409
     assert raised.extras == {"devices": {"pf400_1": "no answer"}}
+
+
+@pytest.mark.asyncio
+async def test_a_start_spot_refusal_carries_the_plan_lines_and_how_many_fit() -> None:
+    held = {"shelf_1": "thread a", "shelf_2": "thread b"}
+    runtime = _make_runtime(StartSpotsTakenError("plate_journey", held))
+    runtime.submissions.plan = AsyncMock(return_value=StartPlan(
+        lines=(StartPlanLine("shelf_3", "plate_journey", SpotVerdict.EMPTY),), refusal="no free spot", fits=1,
+    ))
+
+    with answered() as exc_info:
+        await SubmitExecutionOperation(runtime=runtime).run(_legacy_request())
+
+    extras = exc_info.value.extras
+    assert extras is not None
+    assert (exc_info.value.surface_code(), extras["held_by"], extras["fits"]) == ("start_location_occupied", held, 1)
+    assert extras["lines"] == [{
+        "position_id": "shelf_3", "thread_template_name": "plate_journey", "verdict": "EMPTY",
+        "reason": None, "labware": None, "group_id": None,
+    }]

@@ -33,6 +33,8 @@ async def _status_at_the_end(client: AsyncClient, execution_id: str) -> str:
 
 
 @pytest.mark.asyncio
+@pytest.mark.slow
+@pytest.mark.timeout(120)
 async def test_a_check_run_sends_a_users_commands_to_the_users_simulator(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     install_user_driver_package(tmp_path, monkeypatch)
     user_device_package.READINGS.clear()
@@ -75,6 +77,8 @@ async def test_the_device_list_shows_a_users_device_with_its_own_kind(tmp_path: 
 
 
 @pytest.mark.asyncio
+@pytest.mark.slow
+@pytest.mark.timeout(120)
 async def test_a_check_run_on_a_server_without_the_users_package_runs_the_device_on_a_stand_in() -> None:
     """The package is only on the lab PC. The check run still runs to the end, and one event says which device stood in."""
     user_device_package.READINGS.clear()

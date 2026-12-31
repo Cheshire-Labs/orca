@@ -8,24 +8,23 @@ import asyncio
 import logging
 import time
 import uuid
-from collections.abc import Collection, Iterator, Sequence
+from collections import Counter
+from collections.abc import Iterator, Sequence
 from contextlib import AbstractAsyncContextManager, nullcontext
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from typing import Awaitable, Callable, Mapping, TypeVar
 
 from cheshire_drivers.gateway_protocol import DeviceConnectInfo, DeviceStatusInfo
 
+from orca.system.reservation_manager.errors import ReservationNotFoundError
 from orca.runtime.labware_catalog_service import ILabwareCatalogService
-from orca.devices.devices import LiquidHandler
 from orca.events.event_bus_interface import IEventBus
-from orca.gateway.controller.command_pipeline import NoAnswer
-from orca.resource_models.sharing import GroupSharing, SubmissionBatching
+from orca.device_commands.pipeline import NoAnswer
 from orca.resource_models.command_effects import CommandStatement, stated_after_a_failure, stored_command
 from orca.resource_models.labware_placement import Arrival
-from orca.operations.error_mapping import error_label
-from orca.gateway.controller.exceptions import DeviceError, DeviceLockedError
-from orca.gateway.device_fault import DeviceFault
+from orca.device_commands.exceptions import DeviceError, DeviceLockedError
+from orca.device_commands.device_fault import DeviceFault
 from orca.modes.device_modes import DeviceMode
 from orca.runtime.facades.device_modes import (
     IDeviceModeFacade,
@@ -35,8 +34,8 @@ from orca.runtime.facades.device_modes import (
     bring_up_error,
     mode_switch_warning,
 )
-from orca.gateway.device_gateway import DeviceGateway
-from orca.gateway.operator_commands import resolve_effective_interfaces
+from orca.device_commands.gateway_interfaces import IDeviceGateway
+from orca.runtime.operator.commands import resolve_effective_interfaces
 from orca.events.event_handler_interface import IEventHandler
 from orca.events.execution_context import (
     DeviceFaultContext,
@@ -50,9 +49,24 @@ from orca.events.execution_context import (
 )
 from orca.events.runtime_event import RuntimeEvent
 from orca.plugins.base import OrcaPlugin
+from orca.runtime.admission import (
+    UNPACED_REASON,
+    SubmissionAdmission,
+    check_sim_speedup_applies,
+    occupied_slot,
+    refuse_a_second_profile,
+    refuse_naming_a_partner_every_group_shares,
+    validate_group_coverage,
+)
 from orca.runtime.event_forwarder import _SystemEventForwarder
+from orca.runtime.start_plan import RunSoFar, StartPlanner, groups_or_one, holds_its_start
+from orca.runtime.start_plan_lines import StartPlan
+from orca.workflow_models.start_candidates import StartSpotsTakenError
+from orca.workflow_models.start_claim import StartClaim
 from orca.runtime.execution import Execution, ExecutionPhase, StopOutcome
-from orca.modes.sim_pacing import SimPacer, validate_optional_sim_speedup, validate_sim_speedup
+from orca.runtime.routed_move import RoutedMove
+from orca.system.plate_routes import PlateRoutes
+from orca.modes.sim_pacing import ISimSpeedup, SimPacer, validate_sim_speedup
 from orca.runtime.execution_record import ExecutionRecord, ExecutionState
 from orca.runtime.facades.devices import DeviceFacade
 from orca.runtime.facades.incidents import IncidentFacade
@@ -86,20 +100,14 @@ from orca.events.emitter import IEventSink
 from orca.resource_models.labware_service_interface import ILabwareService
 from orca.resource_models.labware import LabwareInstance, TipRackInstance
 from orca.resource_models.location import Location
-from orca.workflow_models.labware_group import (
-    AcquisitionValidationError,
-    BarcodeAcquisition,
-    LabwareGroup,
-    LabwareGroupMember,
-    LocationAcquisition,
-)
+from orca.workflow_models.labware_group import LabwareGroup
 from orca.state.projections import (
     contents_provenance,
     has_tip_baseline,
     has_volume_history,
     unsettled_gaps,
 )
-from orca.state.mounted import head_a_failed_command_leaves_unknown
+from orca.state.mounted import heads_a_failed_command_leaves_in_doubt
 from orca.state.provenance import Provenance
 from orca.state.unsettled import (
     SettleNoun,
@@ -108,7 +116,7 @@ from orca.state.unsettled import (
     set_verb,
     settle_verb,
 )
-from orca.state.records import ObservationGapCause, OperationRecord, TrackingRecord
+from orca.state.records import ObservationGapCause, OperationRecord, TrackingRecord, any_lost_work, why_work_was_lost
 from orca.state.ops_store import SYSTEM_ID
 from orca.modes.run_modes import (
     OUT_OF_RUN_BASE,
@@ -120,22 +128,29 @@ from orca.modes.sim_diagnostics import (
     maybe_enable_sim_coroutine_diagnostics_from_env,
 )
 from orca.runtime.errors import (
+    ManualStepNotFoundError,
+    ExecutionStateRefusedError,
+    SubmissionRefusedError,
+    SubmissionRequestRefusedError,
     EventHooksNotInTheWorkflowError,
+    LabwareTheMethodDoesNotTakeError,
     NoLabwareCanOwnTheMethodError,
-    DeckLayoutRequiredError,
     OtherRunModeActiveError,
     RunModeMismatchError,
-    OccupiedSlot,
     RunModeRequiredError,
     StartLocationsOccupiedError,
     SubmissionBlockedByOrphanedBacklogError,
     SimSpeedupNotApplicableError,
     SubmissionToPausedExecutionError,
-    DeploymentProfileNotFoundError,
     ExecutionNotFoundError,
+    SpawnLabwareMismatchError,
+    ThreadFinishedError,
+    ThreadNotFoundError,
+    ThreadRequestRefusedError,
     LabwareTemplateNotFoundError,
     LabwareNotFoundError,
     MethodNotFoundError,
+    NotEnoughSpotsError,
     ThreadTemplateNotFoundError,
     UnknownLocationError,
 )
@@ -158,8 +173,15 @@ from orca.runtime.registry_protocols import (
     IGatewayRegistry,
     ITopologyRegistry,
 )
-from orca.runtime.runtime_state import RuntimeState
-from orca.runtime.stall_detector import StallDetector, StallReport, SystemStallError, ThreadStallSnapshot, snapshot_in_flight
+from orca.runtime.runtime_state import LastStop, RuntimeState
+from orca.runtime.stall_detector import (
+    StallDetector,
+    StallReport,
+    SystemStallError,
+    ThreadStallSnapshot,
+    is_internally_blocked,
+    snapshot_in_flight,
+)
 from orca.runtime.blockers import Blocker, LabwareOccupant, derive_blockers
 from orca.runtime.stored_labware import adopt_stored_labware
 from orca.runtime.status_models import (
@@ -175,17 +197,16 @@ from orca.runtime.status_builders import _build_thread_snapshot, derive_waiting_
 from orca.workflow_models.submission import BatchMode, ResolvedAcquisition, Submission, SubmissionStatus
 from orca.runtime.system_event_bus import SystemEventBus
 from orca.system.errors import DeviceInitializationError, DevicesNotReadyError
-from orca.system.system_interface import (
+from orca.system.deck_reconcile import (
     DeckConflictReason,
     DeckReconcileConflict,
     NOTHING_ON_RECORD_WAS_MOVED,
-    ISystem,
 )
+from orca.system.system_interface import ISystem
 from orca.variables.deployment_profile import DeploymentProfile
-from orca.variables.errors import OptionValue, SubmissionInputsRefusedError
-from orca.variables.submission_inputs import SubmittedInputs, refusals_for
+from orca.variables.errors import OptionValue
 from orca.workflow_models.labware_threads.executing_labware_thread import ExecutingLabwareThread
-from orca.workflow_models.method_template import MethodTemplate
+from orca.workflow_models.method_template import MethodTemplate, labware_a_method_takes
 from orca.workflow_models.standalone_method_workflow import (
     StandaloneThreadSpec,
     build_standalone_method_workflow,
@@ -193,8 +214,7 @@ from orca.workflow_models.standalone_method_workflow import (
     with_the_workflows_kinds,
 )
 from orca.workflow_models.status_enums import LabwareThreadStatus, RecoveryDecision, WorkflowStatus
-from orca.workflow_models.thread_template import ThreadTemplate, thread_named, threads_a_group_names
-from orca.workflow_models.acquisition import MemberFacts, no_stated_tips, refusal_for
+from orca.workflow_models.thread_template import ThreadTemplate, thread_named
 from orca.workflow_models.workflow_templates import EventHookInfo, WorkflowTemplate
 from orca.workflow_models.workflows.executing_workflow import ExecutingWorkflow
 
@@ -303,32 +323,6 @@ _TERMINAL_PHASES = frozenset({
 })
 
 
-_UNPACED_REASON: dict[WorkflowRunMode, str] = {
-    WorkflowRunMode.LIVE: "a LIVE run is paced by its hardware",
-    WorkflowRunMode.CHECK_RUN: "a check run is never paced",
-}
-
-
-def _check_sim_speedup_applies(mode: WorkflowRunMode, sim_speedup: float | None) -> None:
-    """A speed-up is a number in SIM_SPEEDUP_RANGE, and only a sim run can carry one."""
-    if sim_speedup is None:
-        return
-    validate_sim_speedup(sim_speedup)
-    if mode is not WorkflowRunMode.SIM:
-        raise SimSpeedupNotApplicableError(_UNPACED_REASON[mode])
-
-
-def _refuse_a_second_profile(existing: Execution, deployment_profile: str | None) -> None:
-    """An execution loads one profile, when it starts."""
-    started_with = existing.submissions[0].deployment_profile if existing.submissions else None
-    if deployment_profile is not None and deployment_profile != started_with:
-        raise ValueError(
-            f"execution {existing.id} started with deployment profile {started_with!r}, so a "
-            f"JOIN_EXISTING submission cannot load {deployment_profile!r}. Submit STANDALONE "
-            "to start a new execution.",
-        )
-
-
 _END_STATUS: dict[ExecutionPhase, str] = {
     ExecutionPhase.COMPLETED: "COMPLETED",
     ExecutionPhase.PARTIAL_COMPLETED: "PARTIAL_COMPLETED",
@@ -408,19 +402,15 @@ def _contents_detail(
 ) -> str:
     if provenance is Provenance.UNKNOWN:
         return f"nothing has ever said what {name!r} holds, which is not the same as empty"
-    if ObservationGapCause.OPERATIONS_DROPPED in gaps:
-        return _dropped_detail(f"what {name!r} holds", settle_with)
+    if any_lost_work(gaps):
+        return _dropped_detail(gaps, f"what {name!r} holds", settle_with)
     return f"{name!r} was known, then a stretch passed with nobody watching it"
 
 
-def _dropped_detail(subject: str, settle_with: str) -> str:
-    """A stop, a timeout or a failure cut a command off at the device, so nobody knows what it did.
-
-    Only stating what is really there settles it, which is why the confirm
-    verbs refuse here.
-    """
+def _dropped_detail(gaps: frozenset[ObservationGapCause], subject: str, settle_with: str) -> str:
+    """Only stating what is really there settles lost work, which is why the confirm verbs refuse here."""
     return (
-        f"a stop, a timeout or a failure cut a command off at the device, so {subject} "
+        f"{why_work_was_lost(gaps)}, so {subject} "
         f"may be wrong by an amount nothing can state; look and state what is "
         f"there with {settle_with} rather than confirming what the record shows"
     )
@@ -454,15 +444,13 @@ def _head_detail(
 ) -> str:
     if provenance is Provenance.UNKNOWN:
         return f"nothing has ever said what {name!r} is carrying"
-    if ObservationGapCause.OPERATIONS_DROPPED in gaps:
-        return _dropped_detail(
-            f"what {name!r} is carrying", set_verb("mounted-tips"),
-        )
+    if any_lost_work(gaps):
+        return _dropped_detail(gaps, f"what {name!r} is carrying", set_verb("mounted-tips"))
     return f"what {name!r} is carrying was known, then nobody was watching"
 
 
 def _what_to_state(command: str) -> str:
-    if head_a_failed_command_leaves_unknown(command) is None:
+    if not heads_a_failed_command_leaves_in_doubt(command):
         return "the labware it used"
     return "the labware it used and its head"
 
@@ -484,71 +472,6 @@ def _outcome_unknown_message(device_name: str, command: str, seconds: float, why
     )
 
 
-def _moves_off(
-    workflow: WorkflowTemplate,
-    claims: Sequence[tuple[tuple[str, str], ResolvedAcquisition]],
-    labware_id: str,
-    start: Location,
-    past_their_starts: frozenset[str],
-) -> bool:
-    """Whether named labware standing on `start` will be carried off it.
-
-    A thread that has not reached its start yet first carries its plate there, so that start must clear in turn.
-    A chain that comes back to a start it already passed never clears: each plate waits for the next. A plate in
-    `past_their_starts` belongs to a thread already working, which carries it on to its next step.
-    """
-    destinations: dict[str, tuple[ThreadTemplate, Location]] = {}
-    for (_, thread_name), claim in claims:
-        template = _entry_thread_named(workflow, thread_name)
-        if claim.labware_instance is not None and template is not None:
-            destinations[claim.labware_instance.id] = (template, claim.start_location or template.start_location)
-    passed: set[str] = set()
-    here = start
-    while True:
-        entry = destinations.get(labware_id)
-        if entry is None:
-            return False
-        template, own_start = entry
-        if template.end_leave_in_place and any(end.position_id == here.position_id for end in template.end_locations):
-            return False
-        if labware_id in past_their_starts or own_start.position_id == here.position_id or own_start.is_plate_source:
-            return True
-        passed.add(here.position_id)
-        if own_start.position_id in passed:
-            return False
-        occupant = own_start.labware
-        if occupant is None:
-            return True
-        labware_id, here = occupant.id, own_start
-
-
-_ADOPTED_GROUP_ID = "operator-placed"
-
-
-def _occupied_slot(loc: Location) -> OccupiedSlot | None:
-    """The slot record for a start location that is already holding labware.
-
-    Plate sources hold many plates by design, so a non-empty output slot means
-    "next plate ready", not "stage blocked", and refusing on it would reject a
-    legitimate resubmit against the same source.
-    """
-    if loc.is_plate_source:
-        return None
-    labware = loc.labware
-    if labware is None:
-        return None
-    return OccupiedSlot(
-        position_id=loc.position_id,
-        existing_labware_id=labware.id,
-        existing_labware_name=labware.name,
-        existing_template_name=labware.template_name,
-    )
-
-
-def _entry_thread_named(workflow: WorkflowTemplate, name: str) -> ThreadTemplate | None:
-    return thread_named(workflow.entry_thread_templates, name)
-
-
 def _the_hooks_to_carry(workflow: WorkflowTemplate, chosen: Sequence[str] | None) -> list[EventHookInfo]:
     """The workflow's ``wf.on`` handlers a standalone run of one of its methods fires."""
     if chosen is None:
@@ -558,6 +481,20 @@ def _the_hooks_to_carry(workflow: WorkflowTemplate, chosen: Sequence[str] | None
     if unknown:
         raise EventHooksNotInTheWorkflowError(workflow.name, unknown, declared)
     return [hook for hook in workflow.event_hooks if hook.event_name in chosen]
+
+
+@dataclass(frozen=True)
+class _Admitted:
+    """A submission whose labware is resolved and whose start spots are picked and claimed."""
+
+    run_groups: Sequence[LabwareGroup]
+    resolved: dict[tuple[str, str], ResolvedAcquisition]
+    adopted: set[str]
+
+
+def _named_labware(resolved: Mapping[tuple[str, str], ResolvedAcquisition]) -> set[str]:
+    """The labware a submission names, which its own threads carry off."""
+    return {r.labware_instance.id for r in resolved.values() if r.labware_instance is not None}
 
 
 class SystemRuntime:
@@ -582,7 +519,7 @@ class SystemRuntime:
         labware_catalog_store: ILabwareCatalogService,
         gateway_registry: IGatewayRegistry,
         connection_source: IDeviceConnectionSource,
-        device_gateway: DeviceGateway,
+        device_gateway: IDeviceGateway,
         event_bus: IEventBus,
         system_event_bus: SystemEventBus,
         topology_registry: ITopologyRegistry,
@@ -594,11 +531,13 @@ class SystemRuntime:
         device_modes: IDeviceModeFacade,
         stall_check_interval: float | None,
         stall_required_stable_ticks: int,
-        default_sim_speedup: float | None,
+        default_sim_speedup: ISimSpeedup,
+        error_label: Callable[[BaseException], str],
     ) -> None:
         self._system = system
-        # What a simulated submission runs at when it names no speed-up of its own; None does not wait.
-        self._default_sim_speedup = validate_optional_sim_speedup(default_sim_speedup)
+        self._error_label = error_label
+        # What a simulated submission starts at when it names no speed-up of its own.
+        self._default_sim_speedup = default_sim_speedup
         self._labware_service: ILabwareService = system.labware_service
         # Activity services are opened and closed by whoever built them.
         self._incident_service = incident_service
@@ -640,7 +579,7 @@ class SystemRuntime:
         self._state = RuntimeState.CREATED
         self._executions: dict[str, Execution] = {}
         # Every plate a run has bound, kept after its run is removed; a restart forgets them.
-        self._plates_used_by_runs: set[str] = set()
+        self._plates_taken_by_submissions: set[str] = set()
         # Index of live, group-bearing executions keyed by workflow.name.
         # Populated on first grouped submit; cleared in _on_task_done.
         # Enables mid-run submission injection: a second submit() with groups
@@ -648,11 +587,26 @@ class SystemRuntime:
         # a fresh one. Groupless submits (legacy one-shot) bypass this index
         # and always get independent executions.
         self._active_executions: dict[str, Execution] = {}
+        self._admission = SubmissionAdmission(
+            system=system,
+            labware_service=self._labware_service,
+            profile_store=profile_store,
+            executions=self._executions,
+            active_executions=self._active_executions,
+            plates_taken_by_submissions=self._plates_taken_by_submissions,
+            execution_details=self.blocker_execution_details,
+            list_threads=self.list_threads,
+        )
+        self._start_planner = StartPlanner(
+            system=system, start_spots=system.start_spots, held_by_runs=self._admission.labware_live_runs_hold,
+        )
         self._background_tasks: set[asyncio.Task[None]] = set()
         self._stall_detectors: dict[str, StallDetector] = {}
         self._stall_check_interval = stall_check_interval
         self._stall_required_stable_ticks = stall_required_stable_ticks
         self._stall_task: asyncio.Task[None] | None = None
+        self._deadlock_seen: dict[str, frozenset[str]] = {}
+        self._deadlock_ticks = 0
         self._plugins: list[OrcaPlugin] = []
         self._plugin_listeners: dict[int, Callable[[RuntimeEvent], None]] = {}
         self._executing_workflows: list[ExecutingWorkflow] = []
@@ -670,7 +624,10 @@ class SystemRuntime:
         # instance across calls so a hosted deployment (later) can layer per-facade
         # org-scoping. Some facades close over self; be careful with ordering.
         self._variables = variables
-        self._labware = LabwareFacade(system, self._labware_service, self)
+        self._labware = LabwareFacade(
+            system, self._labware_service, self,
+            RoutedMove(system, self._system_event_bus, self.operator_sim_pacer, PlateRoutes(system.system_map)),
+        )
         self._devices = DeviceFacade(system, self._connection_source, self, device_gateway)
         self._threads = ThreadFacade(self, system)
         # Evict per-thread mutation locks once the thread reaches a
@@ -1016,6 +973,11 @@ class SystemRuntime:
             last_error=last_error, pause_reason=pause_reason, group_id=group_id,
         )
 
+    async def record_labware_taken(self, execution_id: str, labware: LabwareInstance) -> None:
+        if execution_id not in self._executions:
+            return
+        await self._labware_service.mark_used_by(labware, execution_id)
+
     @property
     def plugins(self) -> list[OrcaPlugin]:
         return list(self._plugins)
@@ -1027,15 +989,15 @@ class SystemRuntime:
                 return p
         raise KeyError(f"No plugin of type {plugin_type.__name__} registered")
 
-    async def start(self, *, after_reload: bool = False) -> None:
+    async def start(self, *, last_stop: LastStop = LastStop.RESTART) -> None:
         """Mark the runtime RUNNING; defer device dispatch to first-thread-touch.
 
-        ``after_reload``: the previous runtime in this process shut down just now, so the
-        record was watched throughout and boot writes no restart gap. A process start leaves it False.
+        ``last_stop``: how the runtime before this one stopped. After a reload nothing went unwatched, so boot
+        writes no gap. After a crash every head is in doubt, since a command may have been cut off.
 
         Boot does not walk LiquidHandler decks or initialize devices. The
         execution entrypoint, `_run_workflow`, calls
-        `System.ensure_runtime_initialized` at its top, handing it the
+        `DeviceBringUp.ensure_runtime_initialized` at its top, handing it the
         workflow so the walk covers what that workflow declares rather
         than every device in the topology. The first call for a given
         (mode, scope) triggers the configure + initialize walk for that
@@ -1048,18 +1010,19 @@ class SystemRuntime:
         graph-state restore (not a device dispatch) and must happen
         before any thread observes the system.
         """
-        await self._rehydrate_labware_locations(note_restart_gap=not after_reload)
+        await self._rehydrate_labware_locations(last_stop)
+        await self._close_run_timeouts_nothing_holds()
         self._device_controller.set_fault_listener(self._on_device_fault_changed)
-        self._system.read_faults_from(self._device_controller.fault)
+        self._system.device_bring_up.read_faults_from(self._device_controller.fault)
         self._device_controller.check_interfaces_with(
             lambda device_id: resolve_effective_interfaces(self._device_registry, device_id),
         )
-        self._system.command_pipeline.report_to(self._device_controller.command_events, self, error_label)
+        self._system.command_pipeline.report_to(self._device_controller.command_events, self, self._error_label)
         if not self._location_listener_registered:
             self._system.labware_location_service.add_expectation_dropped_listener(
                 self._on_expectation_dropped
             )
-            self._system.add_deck_reconcile_conflict_listener(
+            self._system.deck_reconcile.add_deck_reconcile_conflict_listener(
                 self._on_deck_reconcile_conflict
             )
             self._location_listener_registered = True
@@ -1088,6 +1051,19 @@ class SystemRuntime:
         self._state = RuntimeState.RUNNING
         if self._stall_check_interval is not None and self._stall_task is None:
             self._stall_task = asyncio.create_task(self._stall_watch_loop())
+
+    async def _close_run_timeouts_nothing_holds(self) -> None:
+        # An incident the store cannot read must not stop the start; it is logged and the start goes on.
+        try:
+            open_timeouts = await self._incident_service.list(
+                unacknowledged_only=True, category=IncidentCategory.RECOVERABLE_TIMEOUT,
+            )
+        except Exception:
+            logger.exception("could not read the open timeout incidents, so none was closed at start")
+            return
+        closed = self._recoverable_timeouts.close_those_nothing_holds(open_timeouts)
+        if closed:
+            logger.info("%d timeout incident(s) closed at start: no run holds their command any more", len(closed))
 
     async def _validate_topology_gateway_collisions(self) -> None:
         """Log kind drift between topology declarations and connected gateway entries.
@@ -1120,7 +1096,7 @@ class SystemRuntime:
                     gw.name, expected, gw.driver_class_observed,
                 )
 
-    async def _rehydrate_labware_locations(self, *, note_restart_gap: bool) -> None:
+    async def _rehydrate_labware_locations(self, last_stop: LastStop) -> None:
         """Re-place persisted labware on the System graph at boot.
 
         After a crash, the labware store knows where each plate was, but the
@@ -1133,12 +1109,14 @@ class SystemRuntime:
         the tip-depletion checks all read the PLR object, and a labware that
         cannot answer them is the difference between resuming and 503ing.
         """
+        note_restart_gap = last_stop is not LastStop.RELOAD
         # The heads were unwatched for exactly as long as the labware was.
         if note_restart_gap:
+            head_gap = (
+                ObservationGapCause.RUNTIME_CRASHED if last_stop is LastStop.CRASH else ObservationGapCause.RUNTIME_RESTART
+            )
             for handler in self._system.handlers_with_a_head():
-                await self._system.mounted_tips.note_observation_gap(
-                    handler, ObservationGapCause.RUNTIME_RESTART,
-                )
+                await self._system.mounted_tips.note_observation_gap(handler, head_gap)
         pairs = await self._labware_service.list_active_locations()
         for labware_id, position_id in pairs:
             instance = await self._labware_service.get_by_id(labware_id)
@@ -1168,7 +1146,10 @@ class SystemRuntime:
                 await self._system.labware_contents.note_observation_gap(
                     instance.ref, ObservationGapCause.RUNTIME_RESTART,
                 )
-            await self._system.labware_placer.arrived(instance, location, Arrival.RESTORED)
+            await self._system.labware_placer.arrived(
+                instance, location, Arrival.RESTORED,
+                orientation=await self._labware_service.get_orientation(labware_id),
+            )
 
     async def _restore_labware_its_workflow_declares(self) -> None:
         """A daemon restores plates at mount, before a workflow declares their templates."""
@@ -1188,7 +1169,10 @@ class SystemRuntime:
                 self._system.system_map.find_gripper_location(position_id)
                 or self._system.system_map.get_location(position_id)
             )
-            await self._system.labware_placer.arrived(restored, location, Arrival.PLACED)
+            await self._system.labware_placer.arrived(
+                restored, location, Arrival.PLACED,
+                orientation=await self._labware_service.get_orientation(restored.id),
+            )
 
     def _on_expectation_dropped(self, labware: LabwareInstance) -> None:
         """A labware that was expected and never arrived leaves nothing behind.
@@ -1240,7 +1224,7 @@ class SystemRuntime:
         next command to it rebuilds its world from the record.
         """
         self._devices.forget_driver_session(device_name)
-        self._system.forget_bringup(device_name)
+        self._system.device_bring_up.forget_bringup(device_name)
         self._system.device_worlds.mark_every_world(device_name)
 
     async def _reseed_reconnected_device(self, device_name: str) -> None:
@@ -1264,7 +1248,7 @@ class SystemRuntime:
             ]
             if runs:
                 raise ModeSwitchDuringRunError(device_name, runs)
-            busy = self._system.device_in_use_by(device_name)
+            busy = self._system.device_bring_up.device_in_use_by(device_name)
             if busy is not None:
                 raise DeviceLockedError(f"{device_name}: {busy}. Switch it once that finishes.")
             warning = mode_switch_warning(device_name, mode)
@@ -1272,10 +1256,13 @@ class SystemRuntime:
                 return ModeSwitch(switched=False, warning=warning)
             # STALE before the switch: a flag with no switch only asks for a second look; a switch with no flag trusts unwatched state.
             await self._note_gap_for_labware_on(device_name, ObservationGapCause.MODE_SWITCHED)
+            if mode is DeviceMode.LIVE and device_name in self._system.handlers_with_a_head():
+                # Until sim and live keep separate records, a sim run's tips are written on the real head's record.
+                await self._system.mounted_tips.note_observation_gap(device_name, ObservationGapCause.SWITCHED_TO_LIVE)
             await self._device_modes.set(device_name, mode)
             self._forget_agent_session(device_name)
             try:
-                await self._system.bring_up_device(device_name)
+                await self._system.device_bring_up.bring_up_device(device_name)
             except Exception as exc:
                 cause = exc.cause if isinstance(exc, DeviceInitializationError) else exc
                 failure = bring_up_error(device_name, mode, cause)
@@ -1312,10 +1299,10 @@ class SystemRuntime:
 
         A run's bring-up waits here so its initialize does not meet a reseed's command on the wire. A reseed skips a
         device another task holds, so this wait is one deck rebuild at most, never a run's long command."""
-        while self._deck_reseed_tasks:
-            await asyncio.gather(
-                *list(self._deck_reseed_tasks), return_exceptions=True,
-            )
+        # A finished reseed stays in the set until its done callback runs, so only unfinished ones are waited on.
+        # asyncio.wait, not gather: a cancelled wait must not cancel a reseed mid-command, which faults the device.
+        while pending := [task for task in self._deck_reseed_tasks if not task.done()]:
+            await asyncio.wait(pending)
 
     def _on_deck_reconcile_conflict(self, conflict: DeckReconcileConflict) -> None:
         """The ledger and a deck disagree and nothing can settle it but a human,
@@ -1445,9 +1432,6 @@ class SystemRuntime:
         if live:
             await asyncio.gather(*live, return_exceptions=True)
 
-    def _liquid_handlers(self) -> list[LiquidHandler]:
-        return [d for d in self._system.devices if isinstance(d, LiquidHandler)]
-
     async def _stall_watch_loop(self) -> None:
         """Backstop for co-labware waits the reservation-cycle detector cannot see.
 
@@ -1466,14 +1450,78 @@ class SystemRuntime:
                 return
             if self._state is not RuntimeState.RUNNING:
                 return
+            # A detector bug must never take down the runtime or the other check;
+            # the next tick re-evaluates from a fresh snapshot.
+            knot: dict[str, str] = {}
             try:
-                self._check_for_stalls()
+                knot = self._check_for_deadlocks()
             except Exception:
-                # A detector bug must never take down the runtime; the next tick
-                # re-evaluates from a fresh snapshot.
-                logger.exception("Stall detector tick failed")
+                logger.exception("Stall detector tick failed in the deadlock check")
+            try:
+                self._check_for_stalls(knot)
+            except Exception:
+                logger.exception("Stall detector tick failed in the stall check")
 
-    def _check_for_stalls(self) -> None:
+    def _can_still_be_reported(self, execution_id: str) -> bool:
+        execution = self._executions[execution_id]
+        return not execution.stall_event.is_set() and execution.phase not in _TERMINAL_PHASES
+
+    def _check_for_deadlocks(self) -> dict[str, str]:
+        """Report every execution with a thread in a deadlock no yield can break, once it has stood still.
+
+        Returns what each thread in the deadlock seen this tick waits for, stood still or not.
+        """
+        workflows = {
+            execution_id: execution.executing_workflow
+            for execution_id, execution in self._executions.items()
+            if execution.executing_workflow is not None
+        }
+        peer_waits: dict[str, list[set[str]]] = {}
+        threads: dict[str, ExecutingLabwareThread] = {}
+        for workflow in workflows.values():
+            peer_waits.update(workflow.peer_waits())
+            threads.update({thread.id: thread for thread in workflow.threads})
+        waiting = set(peer_waits) | {
+            thread_id for thread_id, thread in threads.items() if is_internally_blocked(thread.status)
+        }
+        any_workflow = next(iter(workflows.values()), None)
+        stuck = any_workflow.stuck_with_no_yield(peer_waits, waiting) if any_workflow is not None else {}
+        seen = {thread_id: frozenset(blockers) for thread_id, blockers in stuck.items()}
+        self._deadlock_ticks = self._deadlock_ticks + 1 if seen and seen == self._deadlock_seen else 1
+        self._deadlock_seen = seen
+        waits = {
+            thread_id: (
+                f"{threads[thread_id].name} [{threads[thread_id].status.value}] waits for "
+                + ", ".join(sorted(threads[blocker].name for blocker in blockers if blocker in threads))
+            )
+            for thread_id, blockers in stuck.items() if thread_id in threads
+        }
+        if seen and self._deadlock_ticks == self._stall_required_stable_ticks:
+            for execution_id in workflows:
+                if self._can_still_be_reported(execution_id):
+                    self._report_deadlock(execution_id, waits)
+        return waits
+
+    def _report_deadlock(self, execution_id: str, waits: dict[str, str]) -> bool:
+        """Report this execution's threads in the deadlock. False when none of them is in it."""
+        members = sorted(thread.id for thread in self._get_execution_threads(execution_id) if thread.id in waits)
+        if not members:
+            return False
+        report = StallReport(thread_ids=tuple(members), waits=tuple(waits[member] for member in members))
+        self._handle_stall(execution_id, report, (
+            f"Deadlock: {len(members)} plates wait for each other and none of them can step aside. "
+            f"Stop the run and change the workflow so none of them holds a device or a site while it "
+            f"waits for another. {report.detail}"
+        ), fail_a_check_run=True)
+        return True
+
+    def _check_for_stalls(self, knot: dict[str, str]) -> None:
+        """Report every execution that has stood still with all its threads blocked.
+
+        A stall whose threads are in ``knot`` is reported as that deadlock. The deadlock
+        check's own count can start a tick later than this one, and the verdict must not
+        depend on which count gets there first.
+        """
         live_ids = set(self._executions)
         for gone in self._stall_detectors.keys() - live_ids:
             del self._stall_detectors[gone]
@@ -1489,13 +1537,15 @@ class SystemRuntime:
             for snapshot in snapshots
         )
         for execution_id in live_ids:
+            if not self._can_still_be_reported(execution_id):
+                continue
             detector = self._stall_detectors.setdefault(
                 execution_id, StallDetector(self._stall_required_stable_ticks),
             )
             report = detector.evaluate(
                 snapshots_by_id[execution_id], system_quiescent=system_quiescent,
             )
-            if report is not None:
+            if report is not None and not self._report_deadlock(execution_id, knot):
                 self._handle_stall(execution_id, report)
 
     def _build_execution_snapshots(
@@ -1517,19 +1567,22 @@ class SystemRuntime:
             execution.stall_event.clear()
             execution.stall_report = None
             self._stall_detectors.pop(execution_id, None)
+            self._deadlock_seen = {}
 
-    def _handle_stall(self, execution_id: str, report: StallReport) -> None:
+    def _handle_stall(
+        self, execution_id: str, report: StallReport, message: str | None = None, *, fail_a_check_run: bool = False,
+    ) -> None:
         from orca.runtime.incident_store import (
             IncidentCategory,
             IncidentSeverity,
             RecoveryAction,
             SystemStallDetail,
         )
-        logger.error(f"System stall in execution {execution_id}: {report.detail}")
+        logger.error(f"Execution {execution_id} cannot go on: {message or report.detail}")
         incident = self._incident_service.record(
             category=IncidentCategory.SYSTEM_STALL,
             severity=IncidentSeverity.ERROR,
-            message=(
+            message=message or (
                 f"System stall: {len(report.thread_ids)} threads in this execution "
                 f"are internally blocked (awaiting co-labware or a reservation) "
                 f"with none in flight, so no delivery or release can occur. "
@@ -1541,10 +1594,14 @@ class SystemRuntime:
             recovery_action=RecoveryAction.RESTART_EXECUTION,
             execution_id=execution_id,
         )
+        execution = self._executions.get(execution_id)
+        if fail_a_check_run and execution is not None and execution.submissions[0].run_mode is WorkflowRunMode.CHECK_RUN:
+            # Nobody is there to free a check run, and finding a deadlock is what it is for.
+            self._fail_execution_from_thread(execution_id, RuntimeError(incident.message))
+            return
         # Execution-level pause, not just threads: the latch also refuses
         # JOIN_EXISTING submissions into the stalled execution until resume.
         self.pause_execution(execution_id, reason="system", message=incident.message)
-        execution = self._executions.get(execution_id)
         if execution is not None:
             # Report before event: wait_for_execution reads the report when
             # the event wakes it.
@@ -1597,21 +1654,101 @@ class SystemRuntime:
           parallelism, wait for the DRAINING execution to terminate
           before submitting STANDALONE.
         """
+        profile = await self._refuse_what_cannot_run(
+            workflow, groups, variables, batch_mode, mode, sim_speedup, deployment_profile,
+            every_variable_is_read=every_variable_is_read,
+        )
+        assert mode is not None
+        # Hold the join target's slot closes across the whole injection window
+        # (resolve + build/register); see ExecutingWorkflow.injecting().
+        async with self._injection_guard(self._admission.join_target(workflow, groups, batch_mode)):
+            # Spots are claimed from the moment they are chosen; a refusal gives them back.
+            claims_owner = f"submission-{uuid.uuid4()}"
+            try:
+                admitted = await self._admit(workflow, groups, batch_mode, claims_owner)
+                submission = await self._accept_the_submission(
+                    workflow, groups, admitted, profile,
+                    variables=variables, batch_mode=batch_mode, mode=mode, sim_speedup=sim_speedup,
+                    operator_id=operator_id, deployment_profile=deployment_profile,
+                )
+            except BaseException:
+                self._system.start_spots.release(claims_owner)
+                raise
+            self._system.start_spots.hand_over(claims_owner, submission.execution_id)
+
+        return submission
+
+    async def plan_starts(
+        self,
+        workflow: WorkflowTemplate,
+        groups: Sequence[LabwareGroup] = (),
+        variables: Mapping[str, OptionValue] | None = None,
+        batch_mode: BatchMode = BatchMode.STANDALONE,
+        deployment_profile: str | None = None,
+        mode: WorkflowRunMode | None = None,
+        sim_speedup: float | None = None,
+        every_variable_is_read: bool = True,
+    ) -> StartPlan:
+        """What submit would do with the start spots, read without starting anything.
+
+        Refuses as submit does for everything but the spots; a refusal over spots is the plan's ``refusal``.
+        """
+        await self._refuse_what_cannot_run(
+            workflow, groups, variables, batch_mode, mode, sim_speedup, deployment_profile,
+            every_variable_is_read=every_variable_is_read,
+        )
+        assert mode is not None
+        owner = f"plan-{uuid.uuid4()}"
+        refusal: StartLocationsOccupiedError | StartSpotsTakenError | NotEnoughSpotsError | None = None
+        picks: dict[str, str] = {}
+        moving: set[str] = set()
+        try:
+            admitted = await self._admit(workflow, groups, batch_mode, owner)
+            picks = self._where_each_group_starts(workflow, admitted)
+            moving = _named_labware(admitted.resolved)
+        except (StartLocationsOccupiedError, StartSpotsTakenError, NotEnoughSpotsError) as exc:
+            refusal = exc
+        finally:
+            self._system.start_spots.release(owner)
+        # Submit checks the run it joins after the spots, so a spot refusal wins here too.
+        if refusal is None:
+            self._the_run_it_joins(workflow, groups, batch_mode, mode, deployment_profile)
+        lines = self._start_planner.lines(workflow, picks, moving)
+        fits: int | None = None
+        if isinstance(refusal, StartSpotsTakenError):
+            fits = self._start_planner.fits(lines, refusal.thread_name)
+        elif isinstance(refusal, NotEnoughSpotsError):
+            fits = refusal.fits
+        return StartPlan(lines, refusal=str(refusal) if refusal is not None else None, fits=fits)
+
+    async def _refuse_what_cannot_run(
+        self,
+        workflow: WorkflowTemplate,
+        groups: Sequence[LabwareGroup],
+        variables: Mapping[str, OptionValue] | None,
+        batch_mode: BatchMode,
+        mode: WorkflowRunMode | None,
+        sim_speedup: float | None,
+        deployment_profile: str | None,
+        *,
+        every_variable_is_read: bool,
+    ) -> DeploymentProfile | None:
+        """The checks that need no spot: runtime state, run mode, speed-up, profile, groups and inputs."""
         if self._state != RuntimeState.RUNNING:
-            raise RuntimeError("Runtime is not running")
+            raise SubmissionRefusedError("Runtime is not running")
 
         # run_mode is required; there is no deployment fallback.
         if mode is None:
             raise RunModeRequiredError()
-        _check_sim_speedup_applies(mode, sim_speedup)
+        check_sim_speedup_applies(mode, sim_speedup)
         if batch_mode is BatchMode.JOIN_EXISTING and sim_speedup is not None:
             raise SimSpeedupNotApplicableError(
                 "the speed-up belongs to the execution a JOIN_EXISTING submission "
                 "joins; change that execution's own speed-up instead",
             )
 
-        # 1b. A system runs in one run mode at a time.
-        blocker = self._find_other_run_mode(mode)
+        # A system runs in one run mode at a time.
+        blocker = self._admission.find_other_run_mode(mode)
         if blocker is not None:
             raise OtherRunModeActiveError(
                 blocking_execution_id=blocker.id,
@@ -1620,152 +1757,244 @@ class SystemRuntime:
                 submitted_run_mode=mode,
             )
 
-        profile = await self._profile_named(deployment_profile)
-        self._validate_group_coverage(workflow, groups)
-        self._refuse_bad_inputs(
-            workflow, variables, profile, self._join_target(workflow, groups, batch_mode),
+        profile = await self._admission.profile_named(deployment_profile)
+        validate_group_coverage(workflow, groups)
+        self._admission.refuse_bad_inputs(
+            workflow, variables, profile, self._admission.join_target(workflow, groups, batch_mode),
             every_variable_is_read=every_variable_is_read,
         )
-        # Hold the join target's slot closes across the whole injection window
-        # (resolve + build/register); see ExecutingWorkflow.injecting().
-        async with self._injection_guard(self._join_target(workflow, groups, batch_mode)):
-            resolved_acquisitions = await self._resolve_acquisitions(workflow, groups)
-            self._refuse_naming_a_partner_every_group_shares(workflow, groups)
-            await self._refuse_resident_racks_with_no_stated_tips(
-                workflow, self._join_target(workflow, groups, batch_mode),
-            )
-            # A groupless submission stays groupless for joining and indexing; only the run carries the made-up group.
-            run_groups, adopted = self._adopt_unused_plates_on_start_locations(workflow, groups, resolved_acquisitions)
-            self._validate_start_locations(
-                workflow, run_groups, resolved_acquisitions, self._join_target(workflow, groups, batch_mode),
-            )
-
-            existing = self._active_executions.get(workflow.name)
-            # `task.done()` settles after the run has stopped taking work, so it
-            # alone would let a join land on a run already finishing.
-            existing_alive = (
-                existing is not None
-                and not existing.task.done()
-                and (
-                    existing.executing_workflow is None
-                    or existing.executing_workflow.is_accepting_injections
-                )
-            )
-            # JOIN_EXISTING is opt-in; STANDALONE always boots fresh, and
-            # DRAINING/STOPPING + JOIN_EXISTING is rejected so the operator knows.
-            if (
-                groups and existing is not None and existing_alive
-                and batch_mode is BatchMode.JOIN_EXISTING
-            ):
-                if existing.phase is ExecutionPhase.ACCEPTING:
-                    # A paused execution stays ACCEPTING but its pause latch gates
-                    # new work: refuse the join rather than queue behind the pause.
-                    if existing.is_paused:
-                        raise SubmissionToPausedExecutionError(
-                            blocking_execution_id=existing.id,
-                            blocking_workflow_name=existing.workflow_name,
-                        )
-                    # A BATCHABLE join would route straight into a quarantined
-                    # slot, whose accept-partial resume discards the backlog.
-                    if (
-                        existing.executing_workflow is not None
-                        and existing.executing_workflow.has_orphaned_slots()
-                    ):
-                        raise SubmissionBlockedByOrphanedBacklogError(
-                            blocking_execution_id=existing.id,
-                            blocking_workflow_name=existing.workflow_name,
-                        )
-                    # One execution shares one per-task run-mode seed; mixing modes
-                    # would misroute driver dispatch, so the modes must match.
-                    if existing.submissions:
-                        existing_run_mode = existing.submissions[0].run_mode
-                        if existing_run_mode is not mode:
-                            raise RunModeMismatchError(
-                                blocking_execution_id=existing.id,
-                                blocking_workflow_name=existing.workflow_name,
-                                existing_run_mode=existing_run_mode,
-                                submitted_run_mode=mode,
-                            )
-                    _refuse_a_second_profile(existing, deployment_profile)
-                    await self._refuse_a_join_unless_its_devices_are_reachable(mode)
-                    execution = existing
-                    inject = True
-                elif existing.phase in (
-                    ExecutionPhase.DRAINING, ExecutionPhase.STOPPING,
-                ):
-                    raise RuntimeError(
-                        f"Execution '{existing.id}' for workflow '{workflow.name}' "
-                        f"is {existing.phase.value.upper()}; JOIN_EXISTING "
-                        f"submissions are rejected. Resubmit as STANDALONE to "
-                        f"start a new execution, or wait for this one to terminate."
-                    )
-                else:
-                    execution, inject = await self._start_a_fresh_run(workflow, groups, mode, sim_speedup)
-            else:
-                execution, inject = await self._start_a_fresh_run(workflow, groups, mode, sim_speedup)
-
-            submission = Submission(
-                id=str(uuid.uuid4()),
-                execution_id=execution.id,
-                workflow_name=workflow.name,
-                groups=tuple(run_groups),
-                variables=dict(variables) if variables else {},
-                batch_mode=batch_mode,
-                submitted_at=datetime.now(timezone.utc),
-                run_mode=mode,
-                operator_id=operator_id,
-                deployment_profile=deployment_profile,
-                status=SubmissionStatus.ACCEPTED,
-                resolved_acquisitions=resolved_acquisitions,
-            )
-            execution.submissions.append(submission)
-            self._plates_used_by_runs |= adopted
-
-            if inject:
-                await self._inject_submission(execution, workflow, submission, batch_mode)
-            else:
-                # No await since the run task was created, so no thread has read a variable, and a read
-                # right after the submit finds the run.
-                self._system.variable_store.create_execution(execution.id, workflow.name)
-                if profile is not None:
-                    self._system.variable_store.load_profile(execution.id, profile)
-
-        return submission
-
-    async def _profile_named(self, name: str | None) -> DeploymentProfile | None:
-        if name is None:
-            return None
-        profile = await self._profile_store.get(name)
-        if profile is None:
-            raise DeploymentProfileNotFoundError(name)
         return profile
 
-    def _refuse_bad_inputs(
+    async def _admit(
+        self, workflow: WorkflowTemplate, groups: Sequence[LabwareGroup], batch_mode: BatchMode, owner: str,
+    ) -> _Admitted:
+        """Resolve the groups' labware and pick every start spot, claimed under ``owner``; refuses when one does not fit."""
+        resolved = await self._admission.resolve_acquisitions(workflow, groups)
+        refuse_naming_a_partner_every_group_shares(workflow, groups)
+        await self._admission.refuse_resident_racks_with_no_stated_tips(
+            workflow, self._admission.join_target(workflow, groups, batch_mode),
+        )
+        # A groupless submission stays groupless for joining and indexing; only the run carries the made-up group.
+        run_groups, adopted = self._admission.adopt_unused_plates_on_start_locations(workflow, groups, resolved)
+        # A reuse bind scans and claims its spot under this lock, across awaits.
+        async with self._system.start_spots.lock:
+            run_groups = self._pick_listed_starts(workflow, run_groups, resolved, owner)
+        join_target = self._admission.join_target(workflow, groups, batch_mode)
+        self._admission.validate_start_locations(workflow, run_groups, resolved, join_target)
+        self._start_planner.refuse_too_few_spots(
+            workflow, run_groups, self._runs_so_far(workflow, run_groups, join_target),
+            moving=_named_labware(resolved),
+        )
+        return _Admitted(run_groups=run_groups, resolved=resolved, adopted=adopted)
+
+    def _runs_so_far(
+        self, workflow: WorkflowTemplate, run_groups: Sequence[LabwareGroup], join_target: Execution | None,
+    ) -> list[RunSoFar]:
+        """Every live run of ``workflow``, with this submission's groups in the run it joins, or in a new one."""
+        runs: list[RunSoFar] = []
+        for execution in self._executions.values():
+            if execution.workflow_name != workflow.name or execution.task.done():
+                continue
+            groups = tuple(
+                group for submission in execution.submissions for group in groups_or_one(workflow, submission.groups)
+            )
+            if execution is join_target:
+                groups += groups_or_one(workflow, run_groups)
+            made = Counter(
+                thread.labware_template_name for thread in self.list_threads(execution.id)
+                if thread.labware_template_name is not None
+            )
+            runs.append(RunSoFar(groups=groups, made=made))
+        if join_target is None:
+            runs.append(RunSoFar(groups=groups_or_one(workflow, run_groups)))
+        return runs
+
+    @staticmethod
+    def _where_each_group_starts(workflow: WorkflowTemplate, admitted: _Admitted) -> dict[str, str]:
+        """The group each start spot goes to, by position id."""
+        picks: dict[str, str] = {}
+        for group in admitted.run_groups:
+            for member in group.members:
+                template = thread_named(workflow.entry_thread_templates, member.thread_template_name)
+                if template is None:
+                    continue
+                named = admitted.resolved.get((group.id, member.thread_template_name))
+                start = named.start_location if named is not None and named.start_location is not None else None
+                picks[(start or template.start_location).position_id] = group.id
+        return picks
+
+    async def _accept_the_submission(
         self,
         workflow: WorkflowTemplate,
-        variables: Mapping[str, OptionValue] | None,
+        groups: Sequence[LabwareGroup],
+        admitted: _Admitted,
         profile: DeploymentProfile | None,
-        join_target: Execution | None,
         *,
-        every_variable_is_read: bool,
-    ) -> None:
-        store = self._system.variable_store
-        refusals = refusals_for(SubmittedInputs(
+        variables: Mapping[str, OptionValue] | None,
+        batch_mode: BatchMode,
+        mode: WorkflowRunMode,
+        sim_speedup: float | None,
+        operator_id: str | None,
+        deployment_profile: str | None,
+    ) -> Submission:
+        """Join the running execution or start a new one with the submission."""
+        existing = self._the_run_it_joins(workflow, groups, batch_mode, mode, deployment_profile)
+        if existing is not None:
+            await self._refuse_a_join_unless_its_devices_are_reachable(mode)
+            execution, inject = existing, True
+        else:
+            execution, inject = await self._start_a_fresh_run(workflow, groups, mode, sim_speedup)
+        run_groups, resolved_acquisitions = admitted.run_groups, admitted.resolved
+
+        submission = Submission(
+            id=str(uuid.uuid4()),
+            execution_id=execution.id,
             workflow_name=workflow.name,
-            inline=variables or {},
-            profile=profile.variables if profile is not None else {},
-            workflow_definitions=store.workflow_definitions(workflow.name),
-            global_definitions=store.global_definitions(),
-            computed=store.computed_names() | frozenset(profile.computed if profile is not None else ()),
-            every_variable_is_read=every_variable_is_read,
-            global_values=store.global_value_names(),
-            set_on_joined_execution=(
-                store.execution_value_names(join_target.id)
-                if join_target is not None else frozenset()
-            ),
-        ))
-        if refusals:
-            raise SubmissionInputsRefusedError(refusals)
+            groups=tuple(run_groups),
+            variables=dict(variables) if variables else {},
+            batch_mode=batch_mode,
+            submitted_at=datetime.now(timezone.utc),
+            run_mode=mode,
+            operator_id=operator_id,
+            deployment_profile=deployment_profile,
+            status=SubmissionStatus.ACCEPTED,
+            resolved_acquisitions=resolved_acquisitions,
+        )
+        execution.submissions.append(submission)
+        self._plates_taken_by_submissions |= admitted.adopted
+
+        if inject:
+            await self._inject_submission(execution, workflow, submission, batch_mode)
+        else:
+            # No await since the run task was created, so no thread has read a variable, and a read
+            # right after the submit finds the run.
+            self._system.variable_store.create_execution(execution.id, workflow.name)
+            if profile is not None:
+                self._system.variable_store.load_profile(execution.id, profile)
+        return submission
+
+    def _the_run_it_joins(
+        self,
+        workflow: WorkflowTemplate,
+        groups: Sequence[LabwareGroup],
+        batch_mode: BatchMode,
+        mode: WorkflowRunMode,
+        deployment_profile: str | None,
+    ) -> Execution | None:
+        """The running execution a JOIN_EXISTING submission joins, or None for a fresh one; refuses a join it cannot make."""
+        existing = self._active_executions.get(workflow.name)
+        # `task.done()` settles after the run has stopped taking work, so it
+        # alone would let a join land on a run already finishing.
+        existing_alive = (
+            existing is not None
+            and not existing.task.done()
+            and (
+                existing.executing_workflow is None
+                or existing.executing_workflow.is_accepting_injections
+            )
+        )
+        # JOIN_EXISTING is opt-in; STANDALONE always boots fresh, and
+        # DRAINING/STOPPING + JOIN_EXISTING is rejected so the operator knows.
+        if not (groups and existing is not None and existing_alive and batch_mode is BatchMode.JOIN_EXISTING):
+            return None
+        if existing.phase in (ExecutionPhase.DRAINING, ExecutionPhase.STOPPING):
+            raise SubmissionRefusedError(
+                f"Execution '{existing.id}' for workflow '{workflow.name}' "
+                f"is {existing.phase.value.upper()}; JOIN_EXISTING "
+                f"submissions are rejected. Resubmit as STANDALONE to "
+                f"start a new execution, or wait for this one to terminate."
+            )
+        if existing.phase is not ExecutionPhase.ACCEPTING:
+            return None
+        # A paused execution stays ACCEPTING but its pause latch gates
+        # new work: refuse the join rather than queue behind the pause.
+        if existing.is_paused:
+            raise SubmissionToPausedExecutionError(
+                blocking_execution_id=existing.id,
+                blocking_workflow_name=existing.workflow_name,
+            )
+        # A BATCHABLE join would route straight into a quarantined
+        # slot, whose accept-partial resume discards the backlog.
+        if existing.executing_workflow is not None and existing.executing_workflow.has_orphaned_slots():
+            raise SubmissionBlockedByOrphanedBacklogError(
+                blocking_execution_id=existing.id,
+                blocking_workflow_name=existing.workflow_name,
+            )
+        # One execution shares one per-task run-mode seed; mixing modes
+        # would misroute driver dispatch, so the modes must match.
+        if existing.submissions:
+            existing_run_mode = existing.submissions[0].run_mode
+            if existing_run_mode is not mode:
+                raise RunModeMismatchError(
+                    blocking_execution_id=existing.id,
+                    blocking_workflow_name=existing.workflow_name,
+                    existing_run_mode=existing_run_mode,
+                    submitted_run_mode=mode,
+                )
+        refuse_a_second_profile(existing, deployment_profile)
+        return existing
+
+    def _pick_listed_starts(
+        self,
+        workflow: WorkflowTemplate,
+        groups: Sequence[LabwareGroup],
+        resolved: dict[tuple[str, str], ResolvedAcquisition],
+        owner: str,
+    ) -> Sequence[LabwareGroup]:
+        """Claim a start spot for each entry thread with a start list or BACK_TO_START, held under ``owner``.
+
+        A spot the submission named or adopted is held as named, and refused if another claim or a live thread holds
+        it. Every other member takes the spot its named labware stands on, else the first free spot, and a member with
+        none free refuses the submission. A submission with no groups gets one, because a start is carried by a group
+        member. Returns the groups to run with.
+        """
+        if not any(holds_its_start(t) for t in workflow.entry_thread_templates):
+            return groups
+        groups = groups_or_one(workflow, groups)
+        spots = self._system.start_spots
+        for group in groups:
+            for member in group.members:
+                template = thread_named(workflow.entry_thread_templates, member.thread_template_name)
+                key = (group.id, member.thread_template_name)
+                if template is None or not holds_its_start(template):
+                    continue
+                held_by = f"group '{group.id}' of a submission to '{workflow.name}'"
+                named = resolved.get(key)
+                if named is not None and named.start_location is not None:
+                    claim = spots.hold(named.start_location, thread_name=template.name, held_by=held_by, owner=owner)
+                else:
+                    claim = self._take_a_listed_start(template, groups, held_by, owner, named)
+                resolved[key] = ResolvedAcquisition(
+                    labware_instance=named.labware_instance if named is not None else None,
+                    start_location=claim.spot,
+                    start_claim=claim,
+                )
+        return groups
+
+    def _take_a_listed_start(
+        self, template: ThreadTemplate, groups: Sequence[LabwareGroup], held_by: str, owner: str,
+        named: ResolvedAcquisition | None,
+    ) -> StartClaim:
+        """Claim a free spot of the thread's start list. When this submission's own plates fill the free spots, the
+        refusal says how many plates fit rather than naming its own groups as the holders."""
+        spots = self._system.start_spots
+        try:
+            if len(template.start_locations) == 1:
+                # Labware on a lone start is left to the start-location check, which knows if this run carries it off.
+                return spots.hold(template.start_location, thread_name=template.name, held_by=held_by, owner=owner)
+            return spots.take(
+                template.start_locations, thread_name=template.name, held_by=held_by, owner=owner,
+                bringing=named.labware_instance if named is not None else None,
+            )
+        except StartSpotsTakenError:
+            fits = spots.claimed_by(owner, template.start_locations)
+            if fits == 0:
+                raise
+            needed = sum(1 for g in groups for m in g.members if thread_named([template], m.thread_template_name) is template)
+            raise NotEnoughSpotsError(
+                template.name, [spot.position_id for spot in template.start_locations],
+                needed=needed, fits=fits, labware_name=template.labware_template.name,
+            ) from None
 
     def _pacer_for_new_execution(
         self, mode: WorkflowRunMode, sim_speedup: float | None,
@@ -1774,7 +2003,7 @@ class SystemRuntime:
         LIVE and check runs get none, so no step of them is ever paced."""
         if mode is not WorkflowRunMode.SIM:
             return None
-        return SimPacer(self._default_sim_speedup if sim_speedup is None else sim_speedup)
+        return SimPacer(self._default_sim_speedup.speedup if sim_speedup is None else sim_speedup)
 
     async def _start_a_fresh_run(
         self, workflow: WorkflowTemplate, groups: Sequence[LabwareGroup],
@@ -1833,17 +2062,6 @@ class SystemRuntime:
         task.add_done_callback(lambda _t: self._on_task_done(execution_id))
         return execution, False
 
-    def _find_other_run_mode(
-        self, mode: WorkflowRunMode,
-    ) -> Execution | None:
-        """A running execution under a run mode other than `mode`, or None."""
-        for execution in self._executions.values():
-            if execution.task.done() or not execution.submissions:
-                continue
-            if execution.submissions[0].run_mode is not mode:
-                return execution
-        return None
-
     def system_run_mode(self) -> WorkflowRunMode | None:
         """The run mode the system is in: the running execution's, else the last one's; None before any run."""
         started = [e for e in self._executions.values() if e.submissions]
@@ -1876,32 +2094,7 @@ class SystemRuntime:
         execution = self._active_execution()
         if execution is not None and execution.sim_pacer is not None:
             return execution.sim_pacer
-        return SimPacer(self._default_sim_speedup)
-
-    def _join_target(
-        self, workflow: WorkflowTemplate, groups: Sequence[LabwareGroup],
-        batch_mode: BatchMode,
-    ) -> Execution | None:
-        """The ACCEPTING execution a JOIN_EXISTING submission will inject into, or
-        None. Sync, so it can be read before the submit path first awaits.
-
-        The guard reads this pre-await while the injection target is re-read
-        post-resolve; the two diverge only if a concurrent submit overwrites the
-        active-executions index during a barcode-resolve yield (pre-existing,
-        bounded to that yield; a submit-serialization fix is a separate follow-up).
-        """
-        if not groups or batch_mode is not BatchMode.JOIN_EXISTING:
-            return None
-        existing = self._active_executions.get(workflow.name)
-        if existing is None or existing.task.done():
-            return None
-        if existing.phase is not ExecutionPhase.ACCEPTING:
-            return None
-        if existing.executing_workflow is None:
-            return None
-        if not existing.executing_workflow.is_accepting_injections:
-            return None
-        return existing
+        return SimPacer(self._default_sim_speedup.speedup)
 
     def _injection_guard(
         self, execution: Execution | None,
@@ -1928,7 +2121,7 @@ class SystemRuntime:
         """
         await execution.workflow_attached.wait()
         if execution.task.done():
-            raise RuntimeError(
+            raise SubmissionRefusedError(
                 f"Cannot inject submission {submission.id}: execution "
                 f"{execution.id} ({workflow.name}) already finished"
             )
@@ -1975,69 +2168,10 @@ class SystemRuntime:
         Idempotent: returns the current phase without mutation if the
         execution is already DRAINING or terminal.
         """
-        execution = self._executions.get(execution_id)
-        if execution is None:
-            raise KeyError(f"No execution with id '{execution_id}'.")
+        execution = self._get_execution(execution_id)
         if execution.phase is ExecutionPhase.ACCEPTING:
             execution.phase = ExecutionPhase.DRAINING
         return execution.phase
-
-    def _validate_group_coverage(
-        self,
-        workflow: WorkflowTemplate,
-        groups: Sequence[LabwareGroup],
-    ) -> None:
-        """Enforce the group coverage rules at submit.
-
-        Rules (at submit time, before accepting):
-        - Group missing a member for a PER_GROUP + required=True entry thread
-          template => reject.
-        - Submission missing a member for a SHARED_ACROSS_GROUPS + required=True
-          entry thread template => reject.
-        - Member references a thread_template_name not registered in the
-          workflow (neither as entry thread nor as an auto-spawn template)
-          => reject.
-        - Auto-spawn-only templates with no member => accept (spawned reactively).
-        - ``required=False`` entry threads may be omitted.
-
-        Does nothing when ``groups`` is empty: groupless submits are the
-        legacy one-shot path and don't require coverage validation.
-        """
-        if not groups:
-            return
-
-        valid_names: set[str] = set()
-        for t in [*workflow.entry_thread_templates, *workflow.auto_spawn_registry.values()]:
-            valid_names.update(t.names)
-
-        for group in groups:
-            for member in group.members:
-                if member.thread_template_name not in valid_names:
-                    raise AcquisitionValidationError(
-                        f"Group '{group.id}' member references unknown "
-                        f"thread_template_name '{member.thread_template_name}'. "
-                        f"Known: {sorted(valid_names)}"
-                    )
-
-        named_by = {group.id: threads_a_group_names(group, workflow.thread_templates) for group in groups}
-        for template in workflow.entry_thread_templates:
-            if not template.required:
-                continue
-            sharing = template.labware_template.group_sharing
-            if sharing is GroupSharing.PER_GROUP:
-                for group in groups:
-                    if template.name not in named_by[group.id]:
-                        raise AcquisitionValidationError(
-                            f"Group '{group.id}' is missing a member for required "
-                            f"PER_GROUP thread template '{template.name}'."
-                        )
-            else:
-                any_member = any(template.name in named for named in named_by.values())
-                if not any_member:
-                    raise AcquisitionValidationError(
-                        f"Submission is missing a member for required "
-                        f"SHARED_ACROSS_GROUPS thread template '{template.name}'."
-                    )
 
     def _safe_emit(self, event_name: str, context: ExecutionContext) -> None:
         self._event_bus.emit(event_name, context)
@@ -2098,283 +2232,6 @@ class SystemRuntime:
                 reason=execution.error,
             ),
         )
-
-    @staticmethod
-    def _refuse_naming_a_partner_every_group_shares(
-        workflow: WorkflowTemplate, groups: Sequence[LabwareGroup],
-    ) -> None:
-        """One group cannot choose the labware of a partner thread that other groups or submissions also use."""
-        entry_templates = workflow.entry_thread_templates
-        partners = [t for t in workflow.thread_templates if not any(t is entry for entry in entry_templates)]
-        for group in groups:
-            for member in group.members:
-                if not isinstance(member.acquisition, BarcodeAcquisition):
-                    continue
-                partner = thread_named(partners, member.thread_template_name)
-                if partner is None:
-                    continue
-                labware_template = partner.labware_template
-                if (
-                    partner.start_reuse_existing
-                    or labware_template.group_sharing is GroupSharing.SHARED_ACROSS_GROUPS
-                    or labware_template.submission_batching is SubmissionBatching.BATCHABLE
-                ):
-                    raise AcquisitionValidationError(
-                        f"Group '{group.id}' named barcode '{member.acquisition.barcode}' for "
-                        f"'{member.thread_template_name}', and that thread's labware is shared by every "
-                        f"group or submission, so one group cannot choose its labware. Leave it off the "
-                        f"group, or name the partner from the workflow with set_partner_constraint."
-                    )
-
-    async def _resolve_acquisitions(
-        self, workflow: WorkflowTemplate, groups: Sequence[LabwareGroup],
-    ) -> dict[tuple[str, str], ResolvedAcquisition]:
-        """Validate and resolve each group member's Acquisition at submit time.
-
-        - BarcodeAcquisition: find the barcode in the labware service, then bind
-          the system's live instance with that id; raise if either is missing.
-        - LocationAcquisition: resolve the source_location string to a Location
-          object via the system topology; raise if missing.
-        - PoolAcquisition: no resolution needed (the pool is consulted at
-          thread start).
-
-        Returns a dict keyed by (group_id, thread_template_name) that the
-        ThreadFactory reads synchronously during entry-thread construction.
-        Members with PoolAcquisition are omitted from the dict; the factory
-        treats missing keys as "pool-sourced".
-        """
-        resolved: dict[tuple[str, str], ResolvedAcquisition] = {}
-        named_by: dict[str, str] = {}
-        held_by = self._labware_in_use()
-        for group in groups:
-            for member in group.members:
-                acquisition = member.acquisition
-                key = (group.id, member.thread_template_name)
-                if isinstance(acquisition, BarcodeAcquisition):
-                    found = await self._labware_service.get_by_barcode(acquisition.barcode)
-                    if found is None:
-                        raise AcquisitionValidationError(
-                            f"Group '{group.id}' member '{member.thread_template_name}' "
-                            f"requested BarcodeAcquisition(barcode='{acquisition.barcode}') "
-                            f"but no labware with that barcode is registered in the store."
-                        )
-                    # The store keeps identity only; the thread needs the instance the system holds.
-                    live = next((lw for lw in self._system.labwares if lw.id == found.id), None)
-                    if live is None:
-                        raise AcquisitionValidationError(
-                            f"Group '{group.id}' member '{member.thread_template_name}' "
-                            f"requested BarcodeAcquisition(barcode='{acquisition.barcode}') "
-                            f"but labware {found.id} holding it is not in the running system: "
-                            f"it was discharged or cleared, and a barcode is never reused."
-                        )
-                    label = f"group '{group.id}' member '{member.thread_template_name}'"
-                    template = _entry_thread_named(workflow, member.thread_template_name)
-                    if template is not None:
-                        facts = await self._member_facts(live, template, named_by.get(live.id), held_by.get(live.id))
-                        refusal = refusal_for(facts)
-                        if refusal is not None:
-                            raise AcquisitionValidationError(
-                                f"{label.capitalize()} names barcode '{acquisition.barcode}': {refusal}"
-                            )
-                    named_by[live.id] = label
-                    resolved[key] = ResolvedAcquisition(labware_instance=live)
-                elif isinstance(acquisition, LocationAcquisition):
-                    try:
-                        loc = self._system.get_location(acquisition.source_location)
-                    except KeyError as e:
-                        raise AcquisitionValidationError(
-                            f"Group '{group.id}' member '{member.thread_template_name}' "
-                            f"requested LocationAcquisition(source_location="
-                            f"'{acquisition.source_location}') but that location is not "
-                            f"in the system topology."
-                        ) from e
-                    resolved[key] = ResolvedAcquisition(start_location=loc)
-                # PoolAcquisition: no entry in resolved dict
-        return resolved
-
-    def _labware_in_use(self, only: Execution | None = None) -> dict[str, str]:
-        """Labware a running execution holds, by id, with who holds it. A submission's claim counts
-        from acceptance: its threads are built later, in the execution's own task."""
-        in_use: dict[str, str] = {}
-        for detail in self.blocker_execution_details():
-            if only is not None and detail.id != only.id:
-                continue
-            finished = {
-                t.labware_id for t in detail.threads
-                if LabwareThreadStatus(t.status).is_terminal()
-            }
-            for thread in detail.threads:
-                if thread.labware_id is not None and thread.labware_id not in finished:
-                    in_use[thread.labware_id] = f"thread {thread.name}"
-            for submission in self._executions[detail.id].submissions:
-                for resolved in submission.resolved_acquisitions.values():
-                    claimed = resolved.labware_instance
-                    if claimed is not None and claimed.id not in finished:
-                        in_use.setdefault(claimed.id, f"execution {detail.id}")
-        return in_use
-
-    async def _tip_layout_is_unknown(self, labware: LabwareInstance) -> bool:
-        return (
-            isinstance(labware, TipRackInstance)
-            and not (await self._system.labware_contents.of(labware.ref)).is_known
-        )
-
-    async def _refuse_resident_racks_with_no_stated_tips(
-        self, workflow: WorkflowTemplate, join_target: Execution | None,
-    ) -> None:
-        # Exempt: racks the joined run's unfinished threads or accepted submissions hold. A rack it is still binding
-        # has no thread yet and is not exempt; the bind writes its tips before the rack shows on its site.
-        in_use = self._labware_in_use(only=join_target) if join_target is not None else {}
-        for template in workflow.auto_spawn_registry.values():
-            if not template.start_reuse_existing:
-                continue
-            start = template.start_location
-            resident = start.labware or await self._labware_service.get_by_position(start.position_id)
-            if resident is not None and resident.id not in in_use and await self._tip_layout_is_unknown(resident):
-                raise AcquisitionValidationError(no_stated_tips(resident.name))
-
-    async def _member_facts(
-        self, labware: LabwareInstance, template: ThreadTemplate, also_named_by: str | None, held_by: str | None,
-    ) -> MemberFacts:
-        here = self._system.labware_location_service.present_location(labware)
-        jaws = self._system.system_map.find_gripper_location(here.position_id) if here is not None else None
-        tip_layout_unknown = await self._tip_layout_is_unknown(labware)
-        return MemberFacts(
-            labware_name=labware.name,
-            labware_type=labware.labware_type,
-            wanted_type=template.labware_template.labware_type,
-            thread_template=template.name,
-            also_named_by=also_named_by,
-            held_by=held_by,
-            in_jaws_of=jaws.name if jaws is not None else None,
-            tip_layout_unknown=tip_layout_unknown,
-            start_dispenses=template.start_dispense,
-            start=template.start_location.name,
-        )
-    def _adopt_unused_plates_on_start_locations(
-        self,
-        workflow: WorkflowTemplate,
-        groups: Sequence[LabwareGroup],
-        resolved: dict[tuple[str, str], ResolvedAcquisition],
-    ) -> tuple[Sequence[LabwareGroup], set[str]]:
-        """Bind an entry thread to the plate an operator put on its start location, in place of making a new one.
-
-        Only a plate of the thread's own template that no run has used, and that neither this submission nor a running
-        execution names; anything else stays occupied and refused.
-        Returns the groups to run with (a submission with none gets one, because a binding is carried by a group
-        member) and the plates bound, which the caller marks used once the submission is accepted.
-        """
-        names = sorted(t.name for t in workflow.entry_thread_templates)
-        members = [(g.id, m.thread_template_name) for g in groups for m in g.members] or [
-            (_ADOPTED_GROUP_ID, name) for name in names
-        ]
-        named = {r.labware_instance.id for r in resolved.values() if r.labware_instance is not None}
-        claimed: set[str] = set()
-        for group_id, name in members:
-            template = _entry_thread_named(workflow, name)
-            if template is None or template.start_reuse_existing or (group_id, name) in resolved:
-                continue
-            plate = self._an_unused_plate_at(template.start_location, template.labware_template.name, named | claimed)
-            if plate is None:
-                continue
-            resolved[(group_id, name)] = ResolvedAcquisition(labware_instance=plate)
-            claimed.add(plate.id)
-        if groups or not claimed:
-            return groups, claimed
-        return [LabwareGroup(id=_ADOPTED_GROUP_ID, members=tuple(LabwareGroupMember(name) for name in names))], claimed
-
-    def _an_unused_plate_at(
-        self, location: Location, template_name: str, passed_over: Collection[str] = (),
-    ) -> LabwareInstance | None:
-        """The ``template_name`` labware an operator placed at ``location``, if no run has used it and none holds it."""
-        plate = location.labware
-        if plate is None or location.is_plate_source or plate.template_name != template_name:
-            return None
-        in_runs = self._plates_used_by_runs | {
-            thread.labware.id
-            for execution in self._executions.values() if execution.executing_workflow is not None
-            for thread in execution.executing_workflow.threads
-        }
-        if plate.id in passed_over or plate.id in in_runs or plate.id in self._labware_in_use():
-            return None
-        return plate
-
-    def _take_an_unused_plate_at(self, location: Location, template_name: str) -> LabwareInstance | None:
-        """As ``_an_unused_plate_at``, for a thread a run spawns. The plate counts as used from here on."""
-        plate = self._an_unused_plate_at(location, template_name)
-        if plate is not None:
-            self._plates_used_by_runs.add(plate.id)
-        return plate
-
-    def _validate_start_locations(
-        self,
-        workflow: WorkflowTemplate,
-        groups: Sequence[LabwareGroup],
-        resolved: dict[tuple[str, str], ResolvedAcquisition],
-        join_target: Execution | None = None,
-    ) -> None:
-        """Refuse the submission if any entry thread's start holds other labware.
-
-        Otherwise the thread would wait at AWAITING_START_LOCATION for a slot
-        nothing is going to clear. Runs after `_resolve_acquisitions`. A location
-        override is checked in place of the template's start, and a `reuse_existing`
-        thread is skipped because it binds what is there. Labware named by this submission,
-        or by the run it joins, is not counted if its own thread uses it there, or carries it off to a start
-        that will itself be free.
-        A finished thread carries nothing off, so its labware is counted.
-        """
-        occupied: list[OccupiedSlot] = []
-        claims = list(resolved.items())
-        past_their_starts: frozenset[str] = frozenset()
-        if join_target is not None and join_target.executing_workflow is not None:
-            past_their_starts = frozenset(
-                t.labware.id for t in join_target.executing_workflow.threads
-                if t.has_reached_its_start and not LabwareThreadStatus(t.status).is_terminal()
-            )
-        if join_target is not None:
-            finished = {
-                t.labware_id for t in self.list_threads(join_target.id)
-                if LabwareThreadStatus(t.status).is_terminal()
-            }
-            claims += [
-                (key, claim)
-                for submission in join_target.submissions
-                for key, claim in submission.resolved_acquisitions.items()
-                if claim.labware_instance is None or claim.labware_instance.id not in finished
-            ]
-
-        def _record_if_occupied(loc: Location) -> None:
-            slot = _occupied_slot(loc)
-            if slot is not None:
-                occupied.append(slot)
-
-        if not groups:
-            for template in workflow.entry_thread_templates:
-                if template.start_reuse_existing:
-                    continue
-                _record_if_occupied(template.start_location)
-        else:
-            for group in groups:
-                for member in group.members:
-                    member_template = _entry_thread_named(workflow, member.thread_template_name)
-                    if member_template is None or member_template.start_reuse_existing:
-                        continue
-                    res = resolved.get((group.id, member.thread_template_name))
-                    start = (
-                        res.start_location
-                        if res is not None and res.start_location is not None
-                        else member_template.start_location
-                    )
-                    claimed = res.labware_instance if res is not None else None
-                    if start.labware is not None and (
-                        start.labware is claimed
-                        or _moves_off(workflow, claims, start.labware.id, start, past_their_starts)
-                    ):
-                        continue
-                    _record_if_occupied(start)
-
-        if occupied:
-            raise StartLocationsOccupiedError(occupied)
 
     async def wait_for_execution(self, submission: Submission) -> ExecutionStatus:
         """Block until the submission's execution finishes. Returns the final status snapshot.
@@ -2437,6 +2294,16 @@ class SystemRuntime:
             )
             raise SystemStallError(execution.id, report)
 
+    def _take_an_unused_plate_at(self, location: Location, template_name: str) -> LabwareInstance | None:
+        """Labware an operator placed at ``location`` for a thread a run spawns. It counts as used from here on."""
+        plate = self._admission.an_unused_plate_at(location, template_name)
+        if plate is not None:
+            self._plates_taken_by_submissions.add(plate.id)
+        return plate
+
+    def _give_back_an_unused_plate(self, plate: LabwareInstance) -> None:
+        self._plates_taken_by_submissions.discard(plate.id)
+
     def _status_snapshot(self, execution: Execution) -> ExecutionStatus:
         return ExecutionStatus(
             id=execution.id,
@@ -2453,7 +2320,7 @@ class SystemRuntime:
     def _get_execution(self, execution_id: str) -> Execution:
         execution = self._executions.get(execution_id)
         if execution is None:
-            raise ExecutionNotFoundError(f"Execution '{execution_id}' not found")
+            raise ExecutionNotFoundError(execution_id)
         return execution
 
     def iter_executions(self) -> Iterator[Execution]:
@@ -2465,7 +2332,7 @@ class SystemRuntime:
         return iter(self._executions.values())
 
     def require_execution(self, execution_id: str) -> Execution:
-        """Alias for the internal `_get_execution`. Raises KeyError on miss."""
+        """Alias for the internal `_get_execution`. Raises ExecutionNotFoundError on miss."""
         return self._get_execution(execution_id)
 
     def get_execution_status(self, execution_id: str) -> ExecutionStatus:
@@ -2487,54 +2354,59 @@ class SystemRuntime:
         await asyncio.gather(*(e.ended.wait() for e in ending))
 
     def list_reservations(self, execution_id: str) -> list[ReservationSnapshot]:
-        """List all active reservations for an execution."""
+        """The active reservations this execution's own threads hold."""
         execution = self._get_execution(execution_id)
         if execution.executing_workflow is None:
             return []
-        raw = execution.executing_workflow.get_active_reservations()
-        out: list[ReservationSnapshot] = []
-        for loc, rid, tid in raw:
-            held = execution.executing_workflow.get_reservation_at(loc)
-            labware = held.labware if held is not None else None
-            out.append(ReservationSnapshot(
-                position_id=loc, reservation_id=rid, thread_id=tid,
-                labware_name=labware.name if labware is not None else None,
-                awaiting_operator=(
-                    held is not None
-                    and held.priority is ReservationPriority.AWAITING_OPERATOR
-                ),
-                arriving=(
-                    held is not None
-                    and held.priority is ReservationPriority.MOVE_TARGET
-                ),
-            ))
-        return out
+        run_of = self._run_of_each_thread()
+        # The workflow's list is the whole system's: every run shares one reservation coordinator.
+        return [
+            self._reservation_snapshot(position_id, reservation_id, thread_id)
+            for position_id, reservation_id, thread_id in execution.executing_workflow.get_active_reservations()
+            if thread_id is not None and run_of.get(thread_id) == execution_id
+        ]
+
+    def reservations_of_no_run(self) -> list[ReservationSnapshot]:
+        """The active reservations no run's thread holds, such as the positions an operator's move claims."""
+        run_of = self._run_of_each_thread()
+        held_at = (
+            (position.position_id, self._system.position_claims.reservation_at(position.position_id))
+            for position in self._system.system_map.every_position()
+        )
+        return [
+            self._reservation_snapshot(position_id, held.id, None)
+            for position_id, held in held_at
+            if held is not None and held.thread_id not in run_of
+        ]
+
+    def _run_of_each_thread(self) -> dict[str, str]:
+        # A reused resident keeps its thread id from run to run. The latest run that has the thread owns it.
+        return {
+            thread.id: execution.id
+            for execution in self._executions.values() if execution.executing_workflow is not None
+            for thread in execution.executing_workflow.threads
+        }
+
+    def _reservation_snapshot(self, position_id: str, reservation_id: str, thread_id: str | None) -> ReservationSnapshot:
+        held = self._system.position_claims.reservation_at(position_id)
+        labware = held.labware if held is not None else None
+        return ReservationSnapshot(
+            position_id=position_id, reservation_id=reservation_id, thread_id=thread_id,
+            labware_name=labware.name if labware is not None else None,
+            awaiting_operator=held is not None and held.priority is ReservationPriority.AWAITING_OPERATOR,
+            arriving=held is not None and held.priority is ReservationPriority.MOVE_TARGET,
+        )
 
     def cancel_reservation(self, execution_id: str, reservation_id: str) -> None:
         """Cancel one active reservation owned by a thread in this execution.
 
-        Four checks (each maps to `KeyError` -> 404 at the route):
-        1. Execution must be known to the runtime.
-        2. Execution must have an `executing_workflow` (task has started).
-        3. Some active reservation across the whole coordinator must have
-           this id. The coordinator is system-wide, so this scan is where
-           cross-execution ids are visible.
-        4. The reservation's owning thread must belong to THIS execution.
-           Cross-execution attempts get "not found" treatment so the failure
-           does not leak the existence of another execution's reservation.
+        An unknown execution raises `ExecutionNotFoundError`. One that has not started, and a reservation none of
+        its threads holds, raise `ReservationNotFoundError`, so another execution's reservation is "not found" too.
         """
-        execution = self._get_execution(execution_id)
-        if execution.executing_workflow is None:
-            raise KeyError(f"Reservation '{reservation_id}' not found")
-        active = execution.executing_workflow.get_active_reservations()
-        match = next((row for row in active if row[1] == reservation_id), None)
-        if match is None:
-            raise KeyError(f"Reservation '{reservation_id}' not found")
-        _, _, rsv_thread_id = match
-        exec_thread_ids = {t.id for t in self._get_execution_threads(execution_id)}
-        if rsv_thread_id not in exec_thread_ids:
-            raise KeyError(f"Reservation '{reservation_id}' not found")
-        execution.executing_workflow.cancel_reservation_by_id(reservation_id)
+        workflow = self._get_execution(execution_id).executing_workflow
+        if workflow is None or not any(r.reservation_id == reservation_id for r in self.list_reservations(execution_id)):
+            raise ReservationNotFoundError(reservation_id, f"Reservation '{reservation_id}' not found")
+        workflow.cancel_reservation_by_id(reservation_id)
 
     def list_pending_manual_steps(
         self, execution_id: str | None = None,
@@ -2542,7 +2414,7 @@ class SystemRuntime:
         """List emitted-but-unconfirmed operator manual steps.
 
         ``execution_id=None`` spans every tracked execution; a specific id
-        scopes to one (KeyError if unknown). Executions whose workflow has
+        scopes to one (ExecutionNotFoundError if unknown). Executions whose workflow has
         not started yet (``executing_workflow is None``) contribute nothing.
         """
         if execution_id is None:
@@ -2578,22 +2450,18 @@ class SystemRuntime:
     async def confirm_manual_step(self, execution_id: str, step_id: str) -> None:
         """Confirm a pending operator manual step, releasing the waiting action.
 
-        Raises KeyError for an unknown execution, a not-yet-started
+        Raises ManualStepNotFoundError for an unknown execution, a not-yet-started
         execution, or an unknown / already-confirmed / timed-out step_id.
         The claim is a synchronous pop with no await before it, so two
         concurrent confirms cannot both succeed: the first pops the entry,
         the second sees it gone and reports not-found.
         """
-        not_found = (
-            f"manual step '{step_id}' not found in execution '{execution_id}'; "
-            "run 'manual-step list' to see pending steps"
-        )
-        execution = self._get_execution(execution_id)
-        if execution.executing_workflow is None:
-            raise KeyError(not_found)
+        execution = self._executions.get(execution_id)
+        if execution is None or execution.executing_workflow is None:
+            raise ManualStepNotFoundError(execution_id, step_id)
         registry = execution.executing_workflow.event_channel_registry
         if registry.pop_manual_step(step_id) is None:
-            raise KeyError(not_found)
+            raise ManualStepNotFoundError(execution_id, step_id)
         channel = registry.get_or_create(f"OPERATOR.CONFIRM.{step_id}")
         await channel.publish(value="confirmed")
 
@@ -2659,8 +2527,8 @@ class SystemRuntime:
         return self.resume_all_threads(execution_id)
 
     def set_execution_sim_speedup(self, execution_id: str, sim_speedup: float) -> float:
-        """Change a simulated execution's speed-up. Applies at once: every
-        paced step in progress re-plans the rest of its wait at the new speed-up.
+        """Change a simulated execution's speed-up. Applies from the next instrument
+        command: each command goes out with the speed-up in force when it is sent.
 
         A LIVE or check-run execution has no pacer and refuses; so does a finished one.
         Emits ``EXECUTION.<id>.SIM_SPEEDUP_CHANGED`` so every viewer's control
@@ -2668,13 +2536,13 @@ class SystemRuntime:
         """
         execution = self._get_execution(execution_id)
         if _phase_to_state(execution.phase).is_terminal():
-            raise RuntimeError(
-                f"Execution '{execution_id}' is {execution.phase.value}; "
-                f"its sim speed-up cannot change"
+            raise ExecutionStateRefusedError(
+                execution_id,
+                f"Execution '{execution_id}' is {execution.phase.value}; its sim speed-up cannot change",
             )
         if execution.sim_pacer is None:
             raise SimSpeedupNotApplicableError(
-                _UNPACED_REASON[execution.submissions[0].run_mode], execution_id=execution_id,
+                UNPACED_REASON[execution.submissions[0].run_mode], execution_id=execution_id,
             )
         speedup = validate_sim_speedup(sim_speedup)
         execution.sim_pacer.set_speedup(speedup)
@@ -2782,13 +2650,11 @@ class SystemRuntime:
         execution = self._get_execution(execution_id)
         state = _phase_to_state(execution.phase)
         if not state.is_terminal():
-            raise RuntimeError(
-                f"Execution '{execution_id}' is {state.value}; "
-                f"can only remove terminal executions "
-                f"(completed, partial_completed, failed, aborted)"
+            raise ExecutionStateRefusedError(
+                execution_id,
+                f"Execution '{execution_id}' is {state.value}; can only remove terminal executions "
+                f"(completed, partial_completed, failed, aborted)",
             )
-        if execution.executing_workflow is not None:
-            self._plates_used_by_runs |= {t.labware.id for t in execution.executing_workflow.threads}
         del self._executions[execution_id]
 
     def get_execution_detail(self, execution_id: str) -> ExecutionDetail:
@@ -2874,7 +2740,7 @@ class SystemRuntime:
         for thread in self._get_execution_threads(execution_id):
             if thread.id == thread_id:
                 return _build_thread_snapshot(thread)
-        raise KeyError(f"Thread '{thread_id}' not found in execution '{execution_id}'")
+        raise ThreadNotFoundError(execution_id, thread_id)
 
     def get_paused_threads(self, execution_id: str) -> list[ThreadSnapshot]:
         """List threads in PAUSED state for a given execution."""
@@ -2919,10 +2785,14 @@ class SystemRuntime:
         sequence is a no-op even when pause hadn't yet reached a safe
         point.
 
-        Raises ``ValueError`` for error-paused threads (use
-        ``recover_thread`` with an explicit decision).
+        Raises ``ValueError`` for a thread that has finished, and for
+        error-paused threads (use ``recover_thread`` with an explicit decision).
         """
         thread = self._find_thread(execution_id, thread_id)
+        if thread.status.is_terminal():
+            raise ThreadFinishedError(
+                f"Thread {thread.name} has finished ({thread.status.name}), so there is nothing to resume"
+            )
         if thread.status == LabwareThreadStatus.PAUSED:
             thread.resume_from_manual_pause()
         else:
@@ -2995,8 +2865,8 @@ class SystemRuntime:
         """A command got no answer, was stopped mid-way, or failed after the device took it: what it did
         is unknown.
 
-        The labware it names goes unobserved, or everything standing at the device when it names none, and so
-        does the head when it is a tip command. One incident asks someone to look. The incident keeps what the
+        The labware it names goes unobserved, or everything standing at the device when it names none, and so do
+        the heads a tip command or a vendor method could have changed. One incident asks someone to look. The incident keeps what the
         command states, so abort or mark complete settles the record even after a restart. A run's timeout already filed its incident and
         held the run; aborting it files no second.
         """
@@ -3207,12 +3077,12 @@ class SystemRuntime:
         """
         execution = self._get_execution(execution_id)
         if execution.executing_workflow is None:
-            raise RuntimeError(
+            raise ThreadRequestRefusedError(
                 f"Execution '{execution_id}' has not attached a workflow yet; "
                 f"cannot spawn threads until the workflow is running."
             )
         if execution.task.done():
-            raise RuntimeError(
+            raise ThreadRequestRefusedError(
                 f"Execution '{execution_id}' is {execution.phase.value}; "
                 f"cannot spawn new threads into a terminal execution."
             )
@@ -3223,19 +3093,21 @@ class SystemRuntime:
                 for (wf_name, name) in self._system.get_labware_thread_templates().keys()
                 if wf_name == execution.workflow_name
             )
-            raise ThreadTemplateNotFoundError(
-                f"No thread template named '{template_name}' in workflow "
-                f"'{execution.workflow_name}'. Known: {known}"
-            )
+            raise ThreadTemplateNotFoundError(template_name, execution.workflow_name, known)
         labware_instance = None
         if labware_id is not None:
             found = await self._labware_service.get_by_id(labware_id)
             if found is None:
                 raise LabwareNotFoundError(labware_id)
-            if found.template is not template.labware_template:
-                raise ValueError(
+            if found.template is None:
+                raise SpawnLabwareMismatchError(
+                    f"Labware '{labware_id}' was read from the labware store without its template, so it is "
+                    f"not the labware the running system holds. A thread cannot start on it."
+                )
+            if found.template.name != template.labware_template.name:
+                raise SpawnLabwareMismatchError(
                     f"Labware '{labware_id}' has template "
-                    f"'{found.template.name if found.template else None}', "
+                    f"'{found.template.name}', "
                     f"incompatible with thread template '{template.name}' "
                     f"which expects labware of type "
                     f"'{template.labware_template.name}'."
@@ -3254,7 +3126,7 @@ class SystemRuntime:
         # spawned into quarantine would consume methods bound to the dead thread.
         wf = execution.executing_workflow
         if template.labware_template.name in wf.orphaned_labware_template_names():
-            raise RuntimeError(
+            raise ThreadRequestRefusedError(
                 f"Labware template '{template.labware_template.name}' has an "
                 f"orphaned backlog in execution '{execution_id}'; resume the "
                 f"execution to accept the partial fill before spawning a "
@@ -3351,7 +3223,7 @@ class SystemRuntime:
         refuses the run unless it is in a pool where another device came up. Each one records an incident; a
         tolerated one as a warning.
         """
-        await self._assert_deck_layouts_configured(mode)
+        await self._admission.assert_deck_layouts_configured(mode)
         await self.flush_deck_reseeds()
         unreachable = await self._device_registry.unreachable(
             e.name for e in self._topology_registry.list_devices()
@@ -3361,7 +3233,7 @@ class SystemRuntime:
                 # A run already going uses these worlds; rebuilding them under it would race its records.
                 await self._system.device_worlds.mark_current_worlds()
             try:
-                tolerated = await self._system.bring_up_for_a_run(unreachable)
+                tolerated = await self._system.device_bring_up.bring_up_for_a_run(unreachable)
             except DevicesNotReadyError as exc:
                 for failure in exc.failures:
                     self._incident_declarer.declare_device_init_failure(None, failure)
@@ -3377,34 +3249,11 @@ class SystemRuntime:
             e.name for e in self._topology_registry.list_devices()
         )
         try:
-            self._system.refuse_a_join_unless_its_devices_are_reachable(unreachable)
+            self._system.device_bring_up.refuse_a_join_unless_its_devices_are_reachable(unreachable)
         except DevicesNotReadyError as exc:
             for failure in exc.failures:
                 self._incident_declarer.declare_device_init_failure(None, failure)
             raise
-
-    async def _assert_deck_layouts_configured(self, mode: WorkflowRunMode) -> None:
-        """Reject submissions whose liquid handlers lack a resolvable deck_layout.
-
-        Every ``LiquidHandler`` must declare a ``deck_layout`` that resolves in its ``deck_layout_store``.
-        Every offending handler is named in one ``DeckLayoutRequiredError``.
-        """
-        missing_declaration: list[str] = []
-        unresolved_layout: list[tuple[str, str]] = []
-        for device in self._liquid_handlers():
-            declared = device.deck_layout
-            if declared is None:
-                missing_declaration.append(device.name)
-                continue
-            resolved = await device.deck_layout_store.get(declared)
-            if resolved is None:
-                unresolved_layout.append((device.name, declared))
-        if missing_declaration or unresolved_layout:
-            raise DeckLayoutRequiredError(
-                mode=mode,
-                missing_declaration=missing_declaration,
-                unresolved_layout=unresolved_layout,
-            )
 
     # -- Flat ExecutionRecord API ---------------------------------------------
     # submit_workflow/wait/get_execution answer with ExecutionRecord; callers that
@@ -3458,7 +3307,7 @@ class SystemRuntime:
         if mode is None:
             raise RunModeRequiredError()
         # A shape refusal comes before the device gate: 422 before 409.
-        _check_sim_speedup_applies(mode, sim_speedup)
+        check_sim_speedup_applies(mode, sim_speedup)
         submission = await self.submit(
             template,
             variables=variables or {},
@@ -3528,6 +3377,8 @@ class SystemRuntime:
             TypeError: method_name names something that is not a method.
             EventHooksNotInTheWorkflowError: event_hooks names an event the
                 workflow has no handler for.
+            LabwareTheMethodDoesNotTakeError: a labware named is not an input
+                of any action the method yields.
             NoLabwareCanOwnTheMethodError: every labware named is one the
                 workflow reuses where it stands.
         """
@@ -3550,17 +3401,23 @@ class SystemRuntime:
 
         hooks = _the_hooks_to_carry(parent_workflow, event_hooks)
         if not labware_start:
-            raise ValueError(f"the run of '{workflow_name}.{method_name}' names no labware to start from")
+            raise SubmissionRequestRefusedError(f"the run of '{workflow_name}.{method_name}' names no labware to start from")
 
         # Start/end must map the same labware; an unmatched key would hang on
         # co-labware that never arrives (action inputs aren't statically known).
         if set(labware_start) != set(labware_end):
             only_start = sorted(set(labware_start) - set(labware_end))
             only_end = sorted(set(labware_end) - set(labware_start))
-            raise ValueError(
+            raise SubmissionRequestRefusedError(
                 "labware_start and labware_end must map the same labware; "
                 f"start-only={only_start}, end-only={only_end}"
             )
+
+        takes = await labware_a_method_takes(method_template, self._system.variable_store, workflow_name)
+        if takes is not None:
+            not_taken = [name for name in labware_start if name not in takes]
+            if not_taken:
+                raise LabwareTheMethodDoesNotTakeError(method_name, takes, not_taken)
 
         labware_template_index = {
             t.name: t for t in self._system.labware_templates
@@ -3584,13 +3441,13 @@ class SystemRuntime:
         threads = [owner, *(spec for spec in threads if spec is not owner)]
 
         # Only the first thread is an entry thread; the rest are auto-spawned,
-        # so _validate_start_locations would never look at them and an occupied
+        # so validate_start_locations would never look at them and an occupied
         # slot for thread 2..N would spin in the spawn retry until the stall
         # detector fired. Every start location this call routes to is its own.
         # A reused start is meant to be occupied: the plate already standing there is the one the run takes.
         starts = [start for _, start, _ in threads if isinstance(start, Location)]
         occupied = [
-            slot for slot in (_occupied_slot(start) for start in starts)
+            slot for slot in (occupied_slot(start) for start in starts)
             if slot is not None
         ]
         if occupied:
@@ -3691,7 +3548,7 @@ class SystemRuntime:
         for thread in self._get_execution_threads(execution_id):
             if thread.id == thread_id:
                 return thread
-        raise KeyError(f"Thread '{thread_id}' not found in execution '{execution_id}'")
+        raise ThreadNotFoundError(execution_id, thread_id)
 
     async def _run_workflow(self, execution_id: str, workflow: WorkflowTemplate) -> None:
         """Background coroutine: build workflow instance and execute.
@@ -3730,7 +3587,7 @@ class SystemRuntime:
         maybe_enable_sim_coroutine_diagnostics_from_env()
         try:
             await self.flush_deck_reseeds()
-            await self._system.ensure_runtime_initialized()
+            await self._system.device_bring_up.ensure_runtime_initialized()
         except DevicesNotReadyError as exc:
             for failure in exc.failures:
                 self._incident_declarer.declare_device_init_failure(execution_id, failure)
@@ -3761,7 +3618,7 @@ class SystemRuntime:
         self._executing_workflows.append(executing_workflow)
 
         execution.executing_workflow = executing_workflow
-        executing_workflow.set_placed_labware_source(self._take_an_unused_plate_at)
+        executing_workflow.set_placed_labware_source(self._take_an_unused_plate_at, self._give_back_an_unused_plate)
         if execution.new_threads_held:
             executing_workflow.hold_new_threads(reason=execution.new_threads_hold_reason)
         execution.workflow_attached.set()
@@ -3883,6 +3740,7 @@ class SystemRuntime:
             if submission_status is not None:
                 for submission in execution.submissions:
                     submission.status = submission_status
+            self._system.start_spots.release(execution.id)
             execution.ended.set()
             self._forwarder.unregister_execution(execution.id)
             return
@@ -3955,6 +3813,7 @@ class SystemRuntime:
                 ew.id, execution.workflow_name, submission,
                 status_str, reason=execution.error,
             )
+        self._system.start_spots.release(ew.id)
         self._emit_execution_terminal(ew.id, execution.workflow_name, execution, status_str)
 
     def _mark_ended(self, execution: Execution) -> None:

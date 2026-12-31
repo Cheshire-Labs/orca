@@ -35,7 +35,6 @@ from orca.resource_models.capacity import (
 from orca.resource_models.devices import Device
 from orca.resource_models.labware import AnyLabwareTemplate, LabwareTemplate
 from orca.workflow_models.labware_state import LabwareSlot
-from orca.resource_models.location import Location
 from orca.resource_models.resource_pool import ResourcePool
 from orca.state.records import DeclaredTracking
 from orca.resource_models.well_selector import WellSelector
@@ -61,12 +60,13 @@ from orca.workflow_models.park_template import ParkTemplate
 from orca.workflow_models.status_enums import FailurePolicy
 from orca.workflow_models.thread_template import (
     EndArg,
+    StartArg,
     ThreadFunc,
     ThreadTemplate,
     drain_pending_thread_templates,
     register_pending_thread,
 )
-from orca.sdk.build import SystemBuild, Topology
+from orca.runtime.system_build import SystemBuild, Topology
 from orca.sdk.package import build_system, build_system_from_package, build_topology_from_module
 from orca.workflow_models.workflow_context import WorkflowContext
 from orca.workflow_models.workflow_templates import WorkflowTemplate
@@ -181,9 +181,9 @@ def branch(
 
 def thread(
     labware: LabwareTemplate,
-    start: Location | str | tuple[Location | str, str],
+    start: StartArg,
     end: EndArg,
-    contributes_to: list[str] | None = None,
+    uses: list[str] | None = None,
     required: bool = True,
     immovable: bool = False,
     name: str | None = None,
@@ -196,17 +196,18 @@ def thread(
     shelves); the thread ends at whichever is granted, so concurrent
     executions' plates take distinct shelves instead of stacking on one.
     Route score drives which one, not the order you list them.
+    start also accepts a list: each new thread takes the first listed spot that is
+    free, and end=BACK_TO_START brings it back to that spot. A DISPENSE start takes one source.
 
-    contributes_to: the LABWARE TEMPLATE NAME of each receiver this
-    thread feeds (the receiver's ``labware=`` template name, NOT the
-    receiver's thread-function name). The receiver's slot closes (and its
-    ``while ctx.has_more_work()`` loop exits) once no thread that transitively
-    feeds it up the ``contributes_to`` chain is still live -- not just its direct
-    feeders, so a live upstream thread that will still spawn a feeder holds it open.
+    uses: the receivers this thread works with, such as a plate it adds to or a
+    tip rack it draws from. Name each by its ``labware=`` template name, not its
+    thread function name. A receiver's slot closes, and its
+    ``while ctx.has_more_work()`` loop ends, once no live thread lists it,
+    directly or through a chain: if A lists B and B lists C, a live A keeps C open.
     Example (receiver labware template is ``final_plate``)::
 
         @orca.thread(labware=plate_1, start=..., end=...,
-                     contributes_to=["final_plate"])
+                     uses=["final_plate"])
         async def plate_1_journey(ctx):
             ...
             yield combine_plates  # feeds the `final_plate` receiver
@@ -233,7 +234,7 @@ def thread(
             start=start,
             end=end,
             func=func,
-            contributes_to=contributes_to,
+            uses=uses,
             required=required,
             immovable=immovable,
             name=name,

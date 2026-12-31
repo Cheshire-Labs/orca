@@ -12,8 +12,9 @@ from cheshire_drivers.move_parameters import (
 from cheshire_drivers.teachpoints import AccessConfig, CartesianCoordinates, Teachpoint
 
 from orca.resource_models.labware import LabwareInstance
+from orca.resource_models.resources import IResource
 from orca.resource_models.transporter import Transporter
-from orca.resource_models.move_parameters import move_defaults_for_device
+from orca.resource_models.move_parameters import move_defaults_for_device, resolve_handling_from, resolve_handling_off_site
 from orca.runtime.move_defaults_service import MoveDefaultsService
 from orca.runtime.teachpoint_service import TeachpointService
 from tests.setup_package import with_teachpoints
@@ -23,6 +24,7 @@ from orca.runtime.setup_files import SetupFileError
 from tests.memory_activity import memory_runtime
 from cheshire_drivers.device_setup import BUILTIN_CLIENT
 from tests.mock import outside_any_system
+from orca.resource_models.arm_paths import NO_WAYPOINTS
 
 
 _DEFAULT_VERTICAL = AccessConfig(
@@ -243,7 +245,7 @@ async def test_a_pick_sends_the_resolved_record_to_the_driver() -> None:
     plate = LabwareInstance("plate_tmpl", "Cor_96_wellplate_360ul_Fb")
 
     with patch.object(type(location), "labware", property(lambda _self: plate)),             patch.object(transporter, "_driver", AsyncMock()) as driver:
-        await transporter._do_pick(location)
+        await transporter._do_pick(location, None, NO_WAYPOINTS)
         request = driver.pick_at_coords.call_args.args[0]
 
     assert request.handling.jaw_opening == 18.0
@@ -270,7 +272,7 @@ async def test_a_pick_sends_what_this_one_plate_asked_to_be_carried_with() -> No
     plate.carry_with(jaw_opening=25.0, speed=30.0)
 
     with patch.object(type(location), "labware", property(lambda _self: plate)),             patch.object(transporter, "_driver", AsyncMock()) as driver:
-        await transporter._do_pick(location)
+        await transporter._do_pick(location, None, NO_WAYPOINTS)
         request = driver.pick_at_coords.call_args.args[0]
 
     assert request.handling.jaw_opening == 25.0
@@ -280,14 +282,14 @@ async def test_a_pick_sends_what_this_one_plate_asked_to_be_carried_with() -> No
 class _SystemWith:
     """The slice of a system `move_defaults_for_device` reads."""
 
-    def __init__(self, name: str, resource: object) -> None:
+    def __init__(self, name: str, resource: IResource) -> None:
         self._name = name
         self._resource = resource
 
     def has_resource(self, name: str) -> bool:
         return name == self._name
 
-    def get_resource(self, name: str) -> object:
+    def get_resource(self, name: str) -> IResource:
         return self._resource
 
 
@@ -310,3 +312,46 @@ async def test_a_gripper_command_at_an_unmodelled_device_gets_the_seed() -> None
     defaults = await move_defaults_for_device(None, "pf400")
 
     assert defaults == SEED_MOVE_PARAMETERS
+
+
+@pytest.mark.asyncio
+async def test_an_arm_not_built_yet_resolves_its_handling_as_a_built_one_does() -> None:
+    """Given the same move defaults, the function a caller with no `Transporter` uses answers as the arm does."""
+    defaults = MoveParameterPatch(travel_margin=40.0)
+    built = await _transporter(defaults)
+
+    from_the_files = resolve_handling_from(
+        defaults, _teachpoint(), None, labware_type=None, carry_override=None,
+        labware_height=14.0, labware_width=80.0, labware_length=None, has_sides=False,
+    )
+
+    assert from_the_files == await built.resolve_handling(_teachpoint(), labware_height=14.0, labware_width=80.0, has_sides=False)
+
+
+def test_a_grip_profile_overrules_what_the_labware_says_of_its_own_height() -> None:
+    resolved = resolve_handling_from(
+        MoveParameterPatch(), _teachpoint(), MoveParameterPatch(resource_height=9.0), labware_type="Cor_96_wellplate_360ul_Fb",
+        carry_override=None, labware_height=14.0, labware_width=None, labware_length=None, has_sides=True,
+    )
+
+    assert resolved.parameters.resource_height == 9.0
+
+
+def test_off_site_a_tube_is_held_at_its_diameter_from_every_side_over_the_arm_s_defaults() -> None:
+    resolved = resolve_handling_off_site(
+        MoveParameterPatch(travel_margin=40.0), MoveParameterPatch(resource_height=9.0), labware_type="vial_2ml",
+        labware_height=14.0, labware_width=12.0, labware_length=13.0, has_sides=False,
+    )
+
+    held = resolved.parameters
+    assert (held.travel_margin, held.resource_height, held.resource_width, held.resource_length) == (40.0, 9.0, 12.0, 12.0)
+    assert (resolved.sources["travel_margin"], resolved.sources["resource_length"]) == ("defaults", "labware")
+
+
+def test_off_site_the_teaching_plate_is_held_at_its_known_grip_depth_with_no_grip_profile() -> None:
+    resolved = resolve_handling_off_site(
+        MoveParameterPatch(), None, labware_type="Cor_96_wellplate_360ul_Fb",
+        labware_height=None, labware_width=None, labware_length=None, has_sides=True,
+    )
+
+    assert (resolved.parameters.resource_height, resolved.parameters.grip_distance_from_top) == (14.2, 7.1)

@@ -35,10 +35,11 @@ from orca.devices.device_interfaces import (
     ITempSettable,
     IThermocycler,
 )
-from orca.gateway.device_gateway import DeviceGateway
-from orca.gateway.registry.snapshot import DeviceSnapshot as ConnectionSnapshot
+from orca.device_commands.exceptions import DeviceUnknownError
+from orca.device_commands.gateway_interfaces import IDeviceGateway
+from orca.device_commands.snapshot import DeviceSnapshot as ConnectionSnapshot
 from orca.devices.devices import LiquidHandler as DeviceLiquidHandler
-from orca.resource_models.device_error import DeviceUnderExternalControlError
+from orca.operator_error import ErrorCode, InvalidRequestError
 from orca.resource_models.devices import Device
 from orca.state.mounted import MountedTips
 from orca.resource_models.transporter import Transporter
@@ -63,8 +64,8 @@ from orca.runtime.status_models import (
     DeviceIntrospection,
     DeviceSnapshot,
 )
-from orca.system.system_interface import DeckComparison, ISystem
-
+from orca.system.deck_reconcile import DeckComparison
+from orca.system.system_interface import ISystem
 
 
 # Bridge from a driver-advertised interface NAME (the `interfaces` ClassVar
@@ -101,6 +102,24 @@ _ORCA_NAMESPACES: frozenset[str] = frozenset(
 )
 
 
+class NotALiquidHandlerError(InvalidRequestError):
+    """Only a liquid handler carries a deck."""
+
+    code = ErrorCode.VALIDATION_ERROR
+
+
+class NoDeckLayoutError(InvalidRequestError):
+    """A liquid handler with no deck layout has no deck to compare."""
+
+    code = ErrorCode.VALIDATION_ERROR
+
+
+class NoTipHeadError(InvalidRequestError):
+    """A transporter carries no tips, so it has no mounted-tips record."""
+
+    code = ErrorCode.VALIDATION_ERROR
+
+
 class DeviceFacade(IDeviceFacade):
     """Concrete DeviceFacade implementation."""
 
@@ -109,7 +128,7 @@ class DeviceFacade(IDeviceFacade):
         system: ISystem,
         connections: IDeviceConnectionSource,
         runtime: ISystemRuntime,
-        device_gateway: DeviceGateway,
+        device_gateway: IDeviceGateway,
     ) -> None:
         self._system = system
         self._links = DeviceLinkReader(connections, system, runtime.operator_base_mode)
@@ -130,15 +149,15 @@ class DeviceFacade(IDeviceFacade):
         """The topology resource for this device, or None if only a device
         bridge has it.
 
-        Raises KeyError when neither knows the name, so a device that does not
-        exist is reported missing rather than as one with no such command.
+        Raises DeviceUnknownError when neither knows the name, so a device that
+        does not exist is reported missing rather than as one with no such command.
         """
         try:
             return self._resolve(device_name)
-        except (KeyError, ValueError):
+        except DeviceUnknownError:
             pass
         if self._connection_card(device_name) is None:
-            raise KeyError(
+            raise DeviceUnknownError(
                 f"Device '{device_name}' is not declared in the topology and no "
                 f"device bridge has connected it."
             )
@@ -152,7 +171,6 @@ class DeviceFacade(IDeviceFacade):
         if resource is None:
             return vendor
         return _capabilities_for_device(resource) + vendor
-
 
     def get_device_introspection(self, device_name: str) -> DeviceIntrospection:
         # A gateway device's local driver is the remote proxy, and describing
@@ -195,7 +213,7 @@ class DeviceFacade(IDeviceFacade):
 
     async def get_mounted_tips(self, device_name: str) -> MountedTips:
         """What the record says this device's head is carrying."""
-        self._system.get_device(device_name)
+        self._require_tip_head(device_name)
         return await self._system.mounted_tips.of(device_name)
 
     @dangerous(
@@ -205,15 +223,15 @@ class DeviceFacade(IDeviceFacade):
                 "channels and {head96} on its 96 head. "
                 "Absolute: channels you leave out are recorded as carrying "
                 "nothing. This writes Orca's record only; nothing sends it to "
-                "the driver. A vendor protocol runs only when the record says "
-                "the head is empty.",
+                "the driver. A vendor method sent to a live head runs only when "
+                "the record says it is empty.",
     )
     async def set_mounted_tips(
         self, device_name: str, by_channel: dict[int, tuple[str, str]],
         *, head96: dict[int, tuple[str, str]] | None = None, reason: str | None = None, confirm: bool = False,
     ) -> None:
         del confirm, reason  # consumed by @dangerous audit
-        self._system.get_device(device_name)
+        self._require_tip_head(device_name)
         await self._system.mounted_tips.assert_mounted(device_name, by_channel, head96)
 
     @dangerous(
@@ -227,7 +245,7 @@ class DeviceFacade(IDeviceFacade):
         self, device_name: str, *, reason: str | None = None, confirm: bool = False,
     ) -> None:
         del confirm, reason  # consumed by @dangerous audit
-        self._system.get_device(device_name)
+        self._require_tip_head(device_name)
         await self._system.mounted_tips.confirm(device_name)
 
     def command_name(self, device_name: str, name: str) -> str:
@@ -246,7 +264,7 @@ class DeviceFacade(IDeviceFacade):
         """A liquid handler's deck after a bring-up is pushed again from the ledger; after a disconnect it is forgotten."""
         try:
             resource = self._resolve(device_name)
-        except (KeyError, ValueError):
+        except DeviceUnknownError:
             return
         if not isinstance(resource, DeviceLiquidHandler):
             return
@@ -332,7 +350,7 @@ class DeviceFacade(IDeviceFacade):
         resource = self._require_liquid_handler(device_name, "compare")
         comparison = await self._compare_and_report(resource, report=False)
         if comparison is None:
-            raise ValueError(
+            raise NoDeckLayoutError(
                 f"liquid handler '{device_name}' has no deck layout configured, "
                 f"so there is no deck to compare"
             )
@@ -343,10 +361,16 @@ class DeviceFacade(IDeviceFacade):
     ) -> DeviceLiquidHandler:
         resource = self._resolve(device_name)
         if not isinstance(resource, DeviceLiquidHandler):
-            raise ValueError(
+            raise NotALiquidHandlerError(
                 f"device '{device_name}' is not a liquid handler; only a "
                 f"liquid handler carries a deck to {verb}"
             )
+        return resource
+
+    def _require_tip_head(self, device_name: str) -> Device:
+        resource = self._resolve(device_name)
+        if not isinstance(resource, Device):
+            raise NoTipHeadError(f"'{device_name}' is a transporter, and a transporter has no tip head")
         return resource
 
     async def _compare_and_report(
@@ -362,14 +386,14 @@ class DeviceFacade(IDeviceFacade):
         stayed deliberately silent, and the two would be saying opposite things.
         """
         location = self._system.system_map.get_resource_location(resource.name)
-        comparison = await self._system.compare_lh_deck_occupancy(location)
+        comparison = await self._system.deck_reconcile.compare_lh_deck_occupancy(location)
         if comparison is None:
             return None
         if comparison.driver_deck_empty:
             return replace(comparison, disagreements=())
         if report:
             for conflict in comparison.disagreements:
-                self._system.notify_deck_reconcile_conflict(conflict)
+                self._system.deck_reconcile.notify_deck_reconcile_conflict(conflict)
         return comparison
 
     async def reseed_deck_if_liquid_handler(self, device_name: str) -> bool:
@@ -377,7 +401,7 @@ class DeviceFacade(IDeviceFacade):
         force rebuilt now, or at its next command if another task holds it. Other names are skipped."""
         try:
             resource = self._resolve(device_name)
-        except KeyError:
+        except DeviceUnknownError:
             return False
         if not isinstance(resource, DeviceLiquidHandler):
             return False
@@ -394,7 +418,7 @@ class DeviceFacade(IDeviceFacade):
         """
         try:
             resource = self._resolve(device_name)
-        except KeyError:
+        except DeviceUnknownError:
             return
         _forget_driver_session(resource.driver)
 
@@ -424,8 +448,10 @@ class DeviceFacade(IDeviceFacade):
         view, so per-name reads must accept either. ``ResourceRegistry.
         get_device`` is Equipment-only (raises ValueError for Transporter)
         and ``get_transporter`` is the inverse, so try Device first and fall
-        back to Transporter, surfacing KeyError when neither matches.
+        back to Transporter, raising DeviceUnknownError when neither matches.
         """
+        if not self._system.has_resource(name):
+            raise DeviceUnknownError(f"Device {name!r} not found")
         try:
             return self._system.get_device(name)
         except ValueError:
@@ -433,7 +459,7 @@ class DeviceFacade(IDeviceFacade):
         try:
             return self._system.get_transporter(name)
         except ValueError as exc:
-            raise KeyError(f"Unknown runtime device: {name!r}") from exc
+            raise DeviceUnknownError(f"Device {name!r} not found") from exc
 
     def _fault_summary(self, device_name: str) -> DeviceFaultSummary | None:
         """This device's unresolved fault, shaped for an operator read."""

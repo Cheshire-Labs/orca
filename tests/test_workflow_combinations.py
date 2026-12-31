@@ -16,6 +16,7 @@ import pytest
 import orca.orca as orca
 from cheshire_drivers import CartesianCoordinates as C
 from cheshire_drivers import Teachpoint
+from orca.runtime.runtime_state import LastStop
 from orca.devices.devices import Storage
 from orca.devices.venus import Venus
 from orca.resource_models.plate_pad import PlatePad
@@ -36,7 +37,8 @@ from orca.runtime.labware_store import InMemoryLabwareStore
 from orca.workflow_models.submission_modes import BatchMode
 from orca.runtime.startup import STALL_CHECK_INTERVAL_SECONDS
 from orca.runtime.system_runtime import SystemRuntime
-from orca.sdk.build import SystemBuild, Topology, build_system_over
+from orca.sdk.build import build_system_over
+from orca.runtime.system_build import SystemBuild, Topology
 from orca.sdk.labware import PlateTemplate, TipRackTemplate
 from orca.spawn import DISPENSE, LEAVE_IN_PLACE, MANUAL_REMOVE, REUSE_EXISTING
 from orca.state.ops_store import IOpsHistoryStore
@@ -47,7 +49,7 @@ from orca.workflow_models.thread_context import ThreadContext
 from orca.workflow_models.thread_template import EndArg, StartArg
 from tests.memory_activity import memory_ops_store, memory_runtime, memory_unsaved_positions
 from tests.setup_package import PackageSetupStoreFactory, package_stores, with_teachpoints, write_teachpoints
-from tests.test_helpers import execution_outcome, state_every_liquid_handler_head_empty, wait_until
+from tests.test_helpers import execution_outcome, wait_until
 
 _LABWARE_TYPE = "Cor_Falcon_96_wellplate_340ul_Fb_Black"
 _GRIPPER = "arm/gripper"
@@ -59,6 +61,9 @@ _END_PADS = tuple(f"end_{i}" for i in range(6))
 _REAGENT_START_UL = 300.0
 _TRANSFER_UL = 25.0
 _WORKFLOW = "combination_wf"
+
+
+pytestmark = [pytest.mark.slow, pytest.mark.timeout(120)]
 
 
 class Pick(str, Enum):
@@ -200,7 +205,7 @@ async def _build(
 
 
 async def _started(
-    combo: Combination, lab: _Lab, *, after_reload: bool = False, reagent_stacker: str | None = None,
+    combo: Combination, lab: _Lab, *, last_stop: LastStop = LastStop.RESTART, reagent_stacker: str | None = None,
     parking_pads: tuple[str, ...] | None = None, stall_check_interval: float = STALL_CHECK_INTERVAL_SECONDS,
     pads_no_arm_reaches: tuple[str, ...] = (),
 ) -> tuple[SystemBuild, SystemRuntime]:
@@ -210,8 +215,9 @@ async def _started(
     runtime = await memory_runtime(
         build.system, event_bus=build.event_bus, stall_check_interval=stall_check_interval,
     )
-    await runtime.start(after_reload=after_reload)
-    await state_every_liquid_handler_head_empty(runtime)
+    await runtime.start(last_stop=last_stop)
+    # The run ends with nothing unsettled only if someone stated the head.
+    await runtime.system.mounted_tips.assert_mounted("lh", {})
     return build, runtime
 
 
@@ -340,7 +346,7 @@ async def test_the_combination_runs_and_leaves_a_true_record(combo: Combination)
         reagents = await _run_once(lab, combo, build, runtime, run=0)
         if combo.interruption is Interruption.RELOAD:
             await runtime.shutdown()
-            build, runtime = await _started(combo, lab, after_reload=True)
+            build, runtime = await _started(combo, lab, last_stop=LastStop.RELOAD)
             reagents |= await _run_once(lab, combo, build, runtime, run=1)
         used = [_REAGENT_START_UL - await _well(runtime, reagent) for reagent in reagents]
         assert sum(used) == _TRANSFER_UL * combo.plates_per_run * combo.runs

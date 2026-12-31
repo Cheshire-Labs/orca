@@ -15,7 +15,7 @@ from orca.operations.labware_catalog_models import (
     LabwareEntryRequest,
     LabwareUpdateRequest,
 )
-from orca.operations.error_codes import ErrorCode
+from orca.operator_error import ErrorCode
 from orca.operations.protocol import OperationError
 from orca.runtime.deployment_registries import IDeploymentRegistries
 from orca.resource_models.labware_catalog_protocol import LabwareNotFound

@@ -215,6 +215,7 @@ class _StoredMotionPayload(BaseModel):
     source_position_id: str | None
     target_position_id: str
     carried: str
+    orientation: str | None = None
 
 
 class _StoredSiteNoticePayload(BaseModel):

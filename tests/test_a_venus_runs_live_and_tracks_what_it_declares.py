@@ -32,7 +32,7 @@ from orca.modes.run_modes import WorkflowRunMode
 from orca.runtime.status_models import ConnectionCard
 from orca.runtime.startup import PackageSetupStoreFactory
 from orca.runtime.system_runtime import SystemRuntime
-from orca.sdk.build import SystemBuild, Topology
+from orca.runtime.system_build import SystemBuild, Topology
 from orca.sdk.labware import PlateTemplate, TipRackTemplate
 from orca.spawn import DISPENSE, LEAVE_IN_PLACE, REUSE_EXISTING
 from orca.state.records import DeclaredTracking, DeclaredVolumeTransfer, LabwareInitialState
@@ -40,11 +40,11 @@ from orca.workflow_models.action_context import ActionContext
 from orca.workflow_models.method_context import MethodContext
 from orca.workflow_models.thread_context import ThreadContext
 from tests.runtime.registries.test_device_registry import FakeConnectionSource
-from tests.test_helpers import run_to_quiescence, state_every_liquid_handler_head_empty, wait_for_paused_thread
+from tests.test_helpers import run_to_quiescence, wait_for_paused_thread
 from tests.setup_package import package_stores, write_teachpoints
 from tests.setup_package import with_teachpoints
 from tests.memory_activity import memory_ops_store, memory_runtime
-from orca.gateway.gateway_backed_driver import GatewayBackedDriver
+from orca.device_commands.gateway_backed_driver import GatewayBackedDriver
 from tests.real_device_path import the_real_device_path
 
 _FAKE_HXRUN = """
@@ -230,8 +230,8 @@ async def _submit(build: SystemBuild, mode: WorkflowRunMode) -> tuple[SystemRunt
         gateway_registry=NullGatewayRegistry(), connection_source=_connected(),
     )
     await runtime.start()
-    await state_every_liquid_handler_head_empty(runtime)
     if mode is WorkflowRunMode.LIVE:
+        await runtime.system.mounted_tips.assert_mounted("ml_star", {})
         # A live run binds what is on the deck and never creates a resident itself.
         await runtime.labware.register("reservoir", location="ml_star/reservoir_site", confirm=True)
         await runtime.labware.register("tips", location="ml_star/tips_site", confirm=True)

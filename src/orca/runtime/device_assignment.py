@@ -16,14 +16,21 @@ from cheshire_drivers.sims import BaseSimDriver
 from cheshire_drivers.gateway_protocol import AssignedDevice
 from pydantic import ValidationError
 
-from orca.gateway.gateway_backed_driver import GatewayBackedDriver
+from orca.device_commands.gateway_backed_driver import GatewayBackedDriver
+from orca.operator_error import ErrorCode, InvalidRequestError
 from orca.resource_models.devices import Device
 from orca.resource_models.site_rack import SiteRack
 from orca.resource_models.transporter import Transporter
 from orca.resource_models.store_interfaces import IDeviceSetupStore
 
+class DeviceSetupRefusedError(InvalidRequestError, ValueError):
+    """A device setup the package load refuses."""
+
+    code = ErrorCode.VALIDATION_ERROR
+
+
 def _refuse_rack_setup(rack: SiteRack) -> None:
-    raise ValueError(f"Rack {rack.name!r} has no driver, so it takes no setup file; remove devices/{rack.name}.json.")
+    raise DeviceSetupRefusedError(f"Rack {rack.name!r} has no driver, so it takes no setup file; remove devices/{rack.name}.json.")
 
 
 def _with_client(name: str, setup: DeviceSetup, default_client: str) -> DeviceSetup:
@@ -33,7 +40,7 @@ def _with_client(name: str, setup: DeviceSetup, default_client: str) -> DeviceSe
     try:
         return DeviceSetup.model_validate({**setup.model_dump(exclude_unset=True), "client": default_client})
     except ValidationError as refused:
-        raise ValueError(f"devices/{name}.json names no client, so it goes to {default_client!r}, which cannot run it: {refused}") from refused
+        raise DeviceSetupRefusedError(f"devices/{name}.json names no client, so it goes to {default_client!r}, which cannot run it: {refused}") from refused
 
 
 def _runs_on_a_client(kind: str, setup: DeviceSetup) -> bool:
@@ -48,7 +55,7 @@ def _refuse_a_driver_built_in_the_topology(device: Device | Transporter) -> None
     """
     if isinstance(device.driver, GatewayBackedDriver | BaseSimDriver):
         return
-    raise ValueError(
+    raise DeviceSetupRefusedError(
         f"Device {device.name!r} was handed a {type(device.driver).__name__} object in topology.py. That driver would run in "
         f"every run mode, a check run included. Register the driver class from your own package and name it in "
         f"devices/{device.name}.json with \"type\": \"custom\", and build the device without a driver argument."
@@ -67,7 +74,7 @@ def assign_devices(
         if name in racks:
             _refuse_rack_setup(racks[name])
         if name not in declared:
-            raise ValueError(f"devices/{name}.json names no device in the topology.")
+            raise DeviceSetupRefusedError(f"devices/{name}.json names no device in the topology.")
 
     assigned: list[AssignedDevice] = []
     for device in devices:
@@ -88,11 +95,16 @@ def check_setup_fits(
     """Refuse a setup for `name` that the next package load would refuse."""
     resource = next((r for r in resources if r.name == name), None)
     if resource is None:
-        raise ValueError(f"devices/{name}.json names no device in the topology.")
+        raise DeviceSetupRefusedError(f"devices/{name}.json names no device in the topology.")
     if isinstance(resource, SiteRack):
         _refuse_rack_setup(resource)
     elif _runs_on_a_client(resource.KIND, setup) or isinstance(resource.driver, GatewayBackedDriver):
-        check_device_setup(name, resource.KIND, _with_client(name, setup, default_client))
+        try:
+            check_device_setup(name, resource.KIND, _with_client(name, setup, default_client))
+        except DeviceSetupRefusedError:
+            raise
+        except ValueError as refused:
+            raise DeviceSetupRefusedError(str(refused)) from refused
 
 
 def _checked_setup(store: IDeviceSetupStore, kind: str, name: str) -> DeviceSetup:

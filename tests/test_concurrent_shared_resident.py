@@ -21,7 +21,7 @@ from orca.resource_models.plate_pad import PlatePad
 from orca.resource_models.transporter import Transporter
 from orca.workflow_models.labware_group import LabwareGroup, LabwareGroupMember
 from orca.modes.run_modes import WorkflowRunMode
-from orca.sdk.build import Topology
+from orca.runtime.system_build import Topology
 from orca.sdk.labware import PlateTemplate
 from orca.spawn import DISPENSE, LEAVE_IN_PLACE, REUSE_EXISTING
 from orca.workflow_models.action_context import ActionContext

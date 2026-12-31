@@ -7,7 +7,7 @@ from enum import Enum
 
 from orca.devices.deck_gripper_transporter import DeckGripperTransporter
 from orca.devices.devices import LiquidHandler
-from orca.gateway.controller.exceptions import CommandNotSavedError
+from orca.device_commands.exceptions import CommandNotSavedError
 from orca.modes.run_modes import WorkflowRunMode
 from orca.resource_models.resource_registry import IResourceRegistry
 from orca.resource_models.resources import IInitializable

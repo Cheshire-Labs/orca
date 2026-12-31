@@ -61,7 +61,7 @@ async def _build_system() -> tuple[ISystem, WorkflowTemplate, EventBus]:
         start=scaffold.feeder_pad,
         end=scaffold.waste,
         func=_feeder_thread,
-        contributes_to=[],
+        uses=[],
     )
 
     # Never spawned: the workflow shape requires them but no action demands them.
@@ -72,7 +72,7 @@ async def _build_system() -> tuple[ISystem, WorkflowTemplate, EventBus]:
         start=scaffold.mid_pad,
         end=scaffold.waste,
         func=_mid_thread,
-        contributes_to=[],
+        uses=[],
     )
 
     async def _pool_thread(ctx: ThreadContext) -> AsyncGenerator[IMethodTemplate, None]:
@@ -131,7 +131,7 @@ async def _build_injection_system(
         start=scaffold.feeder_pad,
         end=scaffold.waste,
         func=_feeder_thread,
-        contributes_to=[],
+        uses=[],
     )
 
     async def _mid_thread(ctx: ThreadContext) -> AsyncGenerator[IMethodTemplate, None]:
@@ -141,7 +141,7 @@ async def _build_injection_system(
         start=scaffold.mid_pad,
         end=scaffold.waste,
         func=_mid_thread,
-        contributes_to=[],
+        uses=[],
     )
 
     # Never auto-spawned (nothing demands pool); injected by the operator.

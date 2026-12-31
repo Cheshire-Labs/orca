@@ -18,7 +18,7 @@ from typing import ClassVar, Protocol
 from pydantic import BaseModel
 
 from orca.operations.binding import RestBinding
-from orca.operations.error_codes import ErrorCode
+from orca.operator_error import ErrorCode
 from orca.operations.protocol import OperationError
 from orca.operations.wire_models import (
     MountPackageRequest,

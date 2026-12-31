@@ -1,5 +1,5 @@
 from orca.resource_models.error_policy_overrides import OverrideWithPauseError
-from orca.spawn import DISPENSE, LEAVE_IN_PLACE, MANUAL_PLACE, MANUAL_REMOVE, REUSE_EXISTING
+from orca.spawn import BACK_TO_START, DISPENSE, LEAVE_IN_PLACE, MANUAL_PLACE, MANUAL_REMOVE, REUSE_EXISTING
 from orca.variables.variable_definition import VariableDefinition
 from orca.variables.variable_ref import Var
 from orca.workflow_models.action_context import ActionContext
@@ -33,6 +33,7 @@ __all__ = [
     "MANUAL_PLACE",
     "LEAVE_IN_PLACE",
     "MANUAL_REMOVE",
+    "BACK_TO_START",
     "IOverflowStrategy",
     "SequentialStashStrategy",
     "RejectStrategy",

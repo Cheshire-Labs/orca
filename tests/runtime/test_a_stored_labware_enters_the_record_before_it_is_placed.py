@@ -9,6 +9,7 @@ from collections.abc import AsyncIterator
 
 import pytest
 import pytest_asyncio
+from cheshire_drivers.plate_side import PlateOrientation
 from cheshire_drivers import CartesianCoordinates as C
 from cheshire_drivers import DeckLayoutConfig, DeckResourceConfig, RecordingLiquidHandlerDriver, SimLiquidHandlerDriver, Teachpoint
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
@@ -25,7 +26,8 @@ from orca.runtime.labware_service import LabwareService
 from orca.resource_models.transporter import Transporter
 from orca.runtime.sql_labware_store import SqlLabwareStore
 from orca.runtime.startup import in_memory_unsaved_positions
-from orca.sdk.build import SystemBuild, Topology, build_system_over
+from orca.sdk.build import build_system_over
+from orca.runtime.system_build import SystemBuild, Topology
 from orca.sdk.labware import TipRackTemplate
 from orca.state.identity import LabwareRef
 from orca.state.records import InitialStateDetails
@@ -115,9 +117,11 @@ async def test_a_second_statement_while_the_first_enters_the_rack_places_the_one
     arrived = placer.arrived
     tips_known_when_placed: list[bool] = []
 
-    async def noted_arrived(labware: LabwareInstance, location: Location, how: Arrival) -> None:
+    async def noted_arrived(
+        labware: LabwareInstance, location: Location, how: Arrival, *, orientation: PlateOrientation | None = None,
+    ) -> None:
         tips_known_when_placed.append((await ledger.of(labware.ref)).is_known)
-        await arrived(labware, location, how)
+        await arrived(labware, location, how, orientation=orientation)
 
     monkeypatch.setattr(placer, "arrived", noted_arrived)
     try:

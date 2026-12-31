@@ -20,13 +20,14 @@ from cheshire_drivers.liquid_handler_models import (
 )
 from cheshire_drivers.plr import ChatterboxLiquidHandlerWithProtocolDriver
 from orca.devices.devices import LiquidHandler
-from orca.gateway.controller.exceptions import DeviceOfflineError
-from orca.gateway.operator_commands import OperatorDeviceCommands
+from orca.device_commands.exceptions import DeviceOfflineError
+from orca.runtime.operator.commands import OperatorDeviceCommands
+from orca.operations.error_mapping import error_label
 from orca.resource_models.plate_pad import PlatePad
 from orca.resource_models.transporter import Transporter
 from orca.runtime.runtime_interface import ISystemRuntime
 from orca.modes.run_modes import WorkflowRunMode, mode_scope
-from orca.sdk.build import Topology
+from orca.runtime.system_build import Topology
 from orca.sdk.labware import PlateTemplate
 from tests.setup_package import package_stores, write_deck_layouts, write_teachpoints
 from tests.setup_package import with_teachpoints, with_deck_layouts
@@ -115,14 +116,14 @@ async def _runtime_with_a_plate_on_the_sim_deck(
     instance = next(lw for lw in build.system.labwares if lw.id == registered.id)
     site = build.system.system_map.resolve_placement_location(DECK_SITE)
     with mode_scope(WorkflowRunMode.SIM):
-        await build.system.project_labware_on_lh_decks(instance, site)
+        await build.system.deck_reconcile.project_labware_on_lh_decks(instance, site)
     return runtime, registered
 
 
 async def _what_an_operator_reads_on_the_sim_deck(runtime: ISystemRuntime) -> set[str]:
     """An operator's own deck read while a sim run is going, which resolves to the sim world."""
     with mode_scope(WorkflowRunMode.SIM):
-        read = await OperatorDeviceCommands(the_real_device_path().gateway, lambda: runtime).run_named(
+        read = await OperatorDeviceCommands(the_real_device_path().gateway, lambda: runtime, error_label).run_named(
             "lh", "get_deck_state", {},
         )
     assert isinstance(read.value, dict), read.value

@@ -4,7 +4,7 @@
 Production shutdown paths iterate threads unconditionally and call
 ``.stop()``:
 
-- ``ThreadManager.stop_all_threads`` (``src/orca/system/thread_manager.py``)
+- ``ThreadManager.stop_all_threads`` (``src/orca/workflow_models/labware_threads/thread_manager.py``)
 - ``ExecutingWorkflow.cleanup_parked_threads``
   (``src/orca/workflow_models/workflows/executing_workflow.py``)
 

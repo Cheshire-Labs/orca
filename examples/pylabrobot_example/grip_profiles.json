@@ -1,0 +1,11 @@
+{
+  "Cor_Falcon_96_wellplate_340ul_Fb_Black": {
+    "grip_distance_from_top": 7.2
+  },
+  "hamilton_1_trough_200ml_Vb": {
+    "grip_distance_from_top": 47.5
+  },
+  "hamilton_96_tiprack_10uL_filter": {
+    "grip_distance_from_top": 10.0
+  }
+}

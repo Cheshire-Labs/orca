@@ -15,7 +15,8 @@ from orca.devices.shaker import Shaker
 from orca.resource_models.plate_pad import PlatePad
 from orca.resource_models.transporter import Transporter
 from orca.runtime.store_factory import IRuntimeStoreFactory
-from orca.sdk.build import Topology, add_workflow_template
+from orca.sdk.build import add_workflow_template
+from orca.runtime.system_build import Topology
 from orca.sdk.package import build_system
 from orca.sdk.labware import PlateTemplate
 from orca.sdk.workflow import MethodTemplate

@@ -37,11 +37,12 @@ class Thermocycler(Device[IThermocyclerDriver], IThermocycler):
     def __init__(
         self,
         name: str,
+        allows_turned: bool = False,
     ) -> None:
         driver = resolve_driver(
             self.KIND, name, IThermocyclerDriver,
         )
-        super().__init__(name, driver)
+        super().__init__(name, driver, allows_turned=allows_turned)
 
     async def run_protocol(self, protocol: Protocol, block_max_volume: float) -> None:
         await self.driver.run_protocol(

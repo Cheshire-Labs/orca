@@ -9,7 +9,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
-from orca.operations.protocol import OperationError
+from tests.operation_answers import answered
 from orca.operations.labware import RegisterLabwareOperation
 from orca.operations.labware_models import RegisterLabwareRequest
 from orca.workflow_models.errors import SpawnIncompatibleError
@@ -22,7 +22,7 @@ async def test_register_of_the_wrong_template_answers_409_naming_both_templates(
         location="pad_1", expected_template="plate_a", actual_template="plate_b",
     ))
 
-    with pytest.raises(OperationError) as exc_info:
+    with answered() as exc_info:
         await RegisterLabwareOperation(runtime).run(
             RegisterLabwareRequest(template_name="plate_b", location="pad_1"),
         )

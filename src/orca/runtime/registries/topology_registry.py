@@ -14,7 +14,8 @@ string a connected orca-client advertises so operator-facing surfaces
 display the same label on both sides.
 """
 
-from orca.gateway.gateway_backed_driver import GatewayBackedDriver
+
+from orca.device_commands.gateway_backed_driver import GatewayBackedDriver
 from orca.resource_models.devices import Device
 from orca.resource_models.transporter import Transporter
 from orca.runtime.registry_protocols import ITopologyRegistry
@@ -64,12 +65,15 @@ class SystemTopologyRegistry(ITopologyRegistry):
             position_ids: tuple[str, ...] = tuple(
                 loc.name for loc in resource.locations
             )
+            allows_turned: bool | None = resource.allows_turned
         else:
             position_ids = ()
+            allows_turned = None
         return TopologyDeviceEntry(
             name=resource.name,
             kind=type(resource).KIND,
             interfaces=interfaces,
             position_ids=position_ids,
             interfaces_are_class_defaults=interfaces_are_class_defaults,
+            allows_turned=allows_turned,
         )

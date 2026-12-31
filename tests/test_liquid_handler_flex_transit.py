@@ -37,7 +37,7 @@ from orca.resource_models.plate_pad import PlatePad
 from orca.resource_models.transporter import Transporter
 from orca.modes.run_modes import WorkflowRunMode
 from orca.runtime.system_runtime import ExecutionState
-from orca.sdk.build import SystemBuild, Topology
+from orca.runtime.system_build import SystemBuild, Topology
 from orca.sdk.package import build_system
 from orca.sdk.labware import PlateTemplate, TipRackTemplate
 from orca.state.ops_store import OpsHistorySearchQuery
@@ -244,8 +244,9 @@ class TestFlexArmTaughtSiteTransit:
 
 
 class TestArmTeachpointWiring:
-    """Which deck sites the arm can reach is stated by its teachpoints, and the
-    build refuses any arm point that does not name exactly one real site."""
+    """Which deck sites the arm can reach is stated by its teachpoints. The build
+    refuses an arm point that names the whole deck device; one that names no site
+    is a waypoint."""
 
     async def _build(self, arm_teaches: str):
         stores = package_stores()
@@ -281,9 +282,9 @@ class TestArmTeachpointWiring:
             f"flex/{_ARM_SITE}", f"flex/{_PLATE_SLOT}"
         ).name == "flex/gripper"
 
-    async def test_arm_teachpoint_must_name_a_real_slot(self) -> None:
-        with pytest.raises(ValueError, match="neither a registered location"):
-            await self._build("flex/Z9-slot")
+    async def test_arm_teachpoint_naming_no_slot_is_a_waypoint(self) -> None:
+        build = await self._build("flex/Z9-slot")
+        assert "flex/Z9-slot" not in {loc.position_id for loc in build.system.system_map.locations}
 
     async def test_arm_teachpoint_must_be_site_qualified(self) -> None:
         """Teaching the bare device name is a build error, not a mid-run surprise.

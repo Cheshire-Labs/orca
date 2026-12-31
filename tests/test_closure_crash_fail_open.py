@@ -109,7 +109,7 @@ async def _build_system(
         start=scaffold.feeder_pad,
         end=scaffold.waste,
         func=_feeder_thread,
-        contributes_to=["mid"],
+        uses=["mid"],
     )
 
     async def _mid_thread(ctx: ThreadContext) -> AsyncGenerator[IMethodTemplate, None]:
@@ -125,7 +125,7 @@ async def _build_system(
         start=scaffold.mid_pad,
         end=scaffold.waste,
         func=_mid_thread,
-        contributes_to=[],
+        uses=[],
     )
 
     async def _pool_thread(ctx: ThreadContext) -> AsyncGenerator[IMethodTemplate, None]:

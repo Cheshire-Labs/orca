@@ -52,6 +52,15 @@ from tests.test_helpers import create_test_device, create_test_transporter, kept
 from tests.test_system_runtime import _build_simple_system
 from tests.setup_package import deck_layout_file, with_deck_layouts
 from tests.memory_activity import memory_runtime
+from orca.modes.sim_pacing import SimPacer
+from orca.runtime.routed_move import RoutedMove
+from orca.system.plate_routes import PlateRoutes
+from orca.runtime.system_event_bus import SystemEventBus
+
+
+def _routed_move(system: ISystem) -> RoutedMove:
+    return RoutedMove(system, SystemEventBus(), lambda: SimPacer(None), PlateRoutes(system.system_map))
+
 
 
 class _StubExecutionIterator:
@@ -350,7 +359,7 @@ class TestDischargeLabware:
                 system, threads_view=[_StatusUnreadableThread(instance)],
             )],
         )
-        facade = LabwareFacade(system, system.labware_service, exec_iter)
+        facade = LabwareFacade(system, system.labware_service, exec_iter, _routed_move(system))
 
         with pytest.raises(ActiveExecutionRefusedError):
             await facade.discharge_labware(instance.id, confirm=True)
@@ -399,7 +408,7 @@ class TestClearSubmissionLabware:
         exec_iter = _StubExecutionIterator(
             [_make_active_execution(system, threads_view=threads)],
         )
-        facade = LabwareFacade(system, system.labware_service, exec_iter)
+        facade = LabwareFacade(system, system.labware_service, exec_iter, _routed_move(system))
 
         result = await facade.clear_submission_labware(
             "sub-target", force=True,
@@ -431,7 +440,7 @@ class TestClearSubmissionLabware:
             await store.register(lw)
         threads = [_make_thread_stub("sub-target", target_lw), _make_thread_stub("sub-other", other_lw)]
         exec_iter = _StubExecutionIterator([_make_active_execution(system, threads_view=threads)])
-        facade = LabwareFacade(system, system.labware_service, exec_iter)
+        facade = LabwareFacade(system, system.labware_service, exec_iter, _routed_move(system))
 
         await facade.clear_submission_labware("sub-target", force=True, confirm=True)
 
@@ -459,7 +468,7 @@ class TestClearSubmissionLabware:
         exec_iter = _StubExecutionIterator(
             [_make_active_execution(system, threads_view=threads)],
         )
-        facade = LabwareFacade(system, system.labware_service, exec_iter)
+        facade = LabwareFacade(system, system.labware_service, exec_iter, _routed_move(system))
 
         result = await facade.clear_submission_labware("sub-1", force=True, confirm=True)
 
@@ -486,7 +495,7 @@ class TestClearSubmissionLabware:
         exec_iter = _StubExecutionIterator(
             [_make_active_execution(system, threads_view=threads)],
         )
-        facade = LabwareFacade(system, system.labware_service, exec_iter)
+        facade = LabwareFacade(system, system.labware_service, exec_iter, _routed_move(system))
 
         with pytest.raises(RuntimeError, match="active execution"):
             await facade.clear_submission_labware("sub-1", force=False, confirm=True)
@@ -507,7 +516,7 @@ class TestClearSubmissionLabware:
         exec_iter = _StubExecutionIterator(
             [_make_active_execution(system, threads_view=threads)],
         )
-        facade = LabwareFacade(system, system.labware_service, exec_iter)
+        facade = LabwareFacade(system, system.labware_service, exec_iter, _routed_move(system))
 
         result = await facade.clear_submission_labware("sub-1", force=True, confirm=True)
 
@@ -538,7 +547,7 @@ class TestClearSubmissionLabware:
         running = _make_active_execution(system, submission_id="sub-new", threads_view=[
             _make_thread_stub("sub-new", lw, status=LabwareThreadStatus.EXECUTING_ACTION),
         ])
-        facade = LabwareFacade(system, LabwareService(store), _StubExecutionIterator([finished, running]))
+        facade = LabwareFacade(system, LabwareService(store), _StubExecutionIterator([finished, running]), _routed_move(system))
 
         with pytest.raises(ActiveExecutionRefusedError) as refused:
             await facade.clear_submission_labware("sub-old", force=False, confirm=True)
@@ -570,7 +579,7 @@ class TestClearSubmissionLabware:
             run_mode=WorkflowRunMode.SIM,
             resolved_acquisitions={("g1", "plate_thread"): ResolvedAcquisition(labware_instance=lw)},
         ))
-        facade = LabwareFacade(system, LabwareService(store), _StubExecutionIterator([finished, still_open]))
+        facade = LabwareFacade(system, LabwareService(store), _StubExecutionIterator([finished, still_open]), _routed_move(system))
 
         result = await facade.clear_submission_labware("sub-old", force=False, confirm=True)
 
@@ -598,7 +607,7 @@ class TestClearSubmissionLabware:
             run_mode=WorkflowRunMode.SIM,
             resolved_acquisitions={("g1", "plate_thread"): ResolvedAcquisition(labware_instance=lw)},
         ))
-        facade = LabwareFacade(system, LabwareService(store), _StubExecutionIterator([finished, starting]))
+        facade = LabwareFacade(system, LabwareService(store), _StubExecutionIterator([finished, starting]), _routed_move(system))
 
         with pytest.raises(ActiveExecutionRefusedError) as refused:
             await facade.clear_submission_labware("sub-old", force=False, confirm=True)
@@ -630,7 +639,7 @@ class TestActiveExecutionRefusal:
         exec_iter = _StubExecutionIterator(
             [_make_active_execution(system, threads_view=threads)],
         )
-        facade = LabwareFacade(system, system.labware_service, exec_iter)
+        facade = LabwareFacade(system, system.labware_service, exec_iter, _routed_move(system))
 
         with pytest.raises(RuntimeError, match="active thread"):
             await facade.discharge_labware(lw.id, force=False, confirm=True)
@@ -656,7 +665,7 @@ class TestActiveExecutionRefusal:
         exec_iter = _StubExecutionIterator(
             [_make_active_execution(system, threads_view=threads)],
         )
-        facade = LabwareFacade(system, system.labware_service, exec_iter)
+        facade = LabwareFacade(system, system.labware_service, exec_iter, _routed_move(system))
 
         await facade.discharge_labware(lw.id, force=False, confirm=True)
 
@@ -683,7 +692,7 @@ class TestActiveExecutionRefusal:
         exec_iter = _StubExecutionIterator(
             [_make_active_execution(system, threads_view=threads)],
         )
-        facade = LabwareFacade(system, system.labware_service, exec_iter)
+        facade = LabwareFacade(system, system.labware_service, exec_iter, _routed_move(system))
 
         with pytest.raises(RuntimeError, match="active thread"):
             await facade.discharge_labware(lw.id, force=False, confirm=True)
@@ -705,7 +714,7 @@ class TestActiveExecutionRefusal:
             run_mode=WorkflowRunMode.SIM,
             resolved_acquisitions={("g1", "plate_thread"): ResolvedAcquisition(labware_instance=lw)},
         ))
-        facade = LabwareFacade(system, LabwareService(store), _StubExecutionIterator([starting]))
+        facade = LabwareFacade(system, LabwareService(store), _StubExecutionIterator([starting]), _routed_move(system))
 
         with pytest.raises(ActiveExecutionRefusedError):
             await facade.discharge_labware(lw.id, force=False, confirm=True)
@@ -723,7 +732,7 @@ class TestActiveExecutionRefusal:
         exec_iter = _StubExecutionIterator(
             [_make_active_execution(system, threads_view=[])],
         )
-        facade = LabwareFacade(system, system.labware_service, exec_iter)
+        facade = LabwareFacade(system, system.labware_service, exec_iter, _routed_move(system))
 
         with pytest.raises(RuntimeError, match="active execution"):
             await facade.clear_all_labware(force=False, confirm=True)
@@ -741,7 +750,7 @@ class TestActiveExecutionRefusal:
         await store.register(lw)
 
         exec_iter = _StubExecutionIterator([])  # zero active executions
-        facade = LabwareFacade(system, system.labware_service, exec_iter)
+        facade = LabwareFacade(system, system.labware_service, exec_iter, _routed_move(system))
 
         await facade.discharge_labware(lw.id, force=False, confirm=True)
 
@@ -756,7 +765,7 @@ class TestActiveExecutionRefusal:
         await store.register(lw)
 
         exec_iter = _StubExecutionIterator([])
-        facade = LabwareFacade(system, system.labware_service, exec_iter)
+        facade = LabwareFacade(system, system.labware_service, exec_iter, _routed_move(system))
 
         cleared = await facade.clear_all_labware(force=False, confirm=True)
 
@@ -832,7 +841,7 @@ class TestTypedExceptions:
         exec_iter = _StubExecutionIterator(
             [_make_active_execution(system, threads_view=threads)],
         )
-        facade = LabwareFacade(system, system.labware_service, exec_iter)
+        facade = LabwareFacade(system, system.labware_service, exec_iter, _routed_move(system))
 
         with pytest.raises(ActiveExecutionRefusedError) as excinfo:
             await facade.clear_submission_labware("sub-x", force=False, confirm=True)
@@ -851,7 +860,7 @@ class TestTypedExceptions:
         exec_iter = _StubExecutionIterator(
             [_make_active_execution(system, threads_view=threads)],
         )
-        facade = LabwareFacade(system, system.labware_service, exec_iter)
+        facade = LabwareFacade(system, system.labware_service, exec_iter, _routed_move(system))
 
         with pytest.raises(ActiveExecutionRefusedError) as excinfo:
             await facade.discharge_labware(lw.id, force=False, confirm=True)
@@ -866,7 +875,7 @@ class TestTypedExceptions:
         exec_iter = _StubExecutionIterator(
             [_make_active_execution(system, threads_view=[])],
         )
-        facade = LabwareFacade(system, system.labware_service, exec_iter)
+        facade = LabwareFacade(system, system.labware_service, exec_iter, _routed_move(system))
 
         with pytest.raises(ActiveExecutionRefusedError) as excinfo:
             await facade.clear_all_labware(force=False, confirm=True)
@@ -880,7 +889,7 @@ class TestTypedExceptions:
         store = InMemoryLabwareStore()
         system, _ = await _build_simple_system(labware_service=LabwareService(store))
         exec_iter = _StubExecutionIterator([])
-        facade = LabwareFacade(system, system.labware_service, exec_iter)
+        facade = LabwareFacade(system, system.labware_service, exec_iter, _routed_move(system))
 
         with pytest.raises(LabwareNotFoundError) as excinfo:
             await facade.discharge_labware("does-not-exist", force=False, confirm=True)
@@ -937,7 +946,7 @@ class TestClearSubmissionTerminalExecution:
             executing_workflow=ew,
         )
         exec_iter = _StubExecutionIterator([execution])
-        facade = LabwareFacade(system, system.labware_service, exec_iter)
+        facade = LabwareFacade(system, system.labware_service, exec_iter, _routed_move(system))
 
         # No refusal: nothing is still carrying the plate.
         result = await facade.clear_submission_labware("sub-x", force=False, confirm=True)
@@ -984,7 +993,7 @@ class TestClearSubmissionTerminalExecution:
             system, threads_view=[_make_thread_stub("sub-busy", busy_lw)],
         )
         exec_iter = _StubExecutionIterator([finished, still_running])
-        facade = LabwareFacade(system, system.labware_service, exec_iter)
+        facade = LabwareFacade(system, system.labware_service, exec_iter, _routed_move(system))
 
         try:
             result = await facade.clear_submission_labware(
@@ -1023,7 +1032,7 @@ class TestClearSubmissionTerminalExecution:
             phase=ExecutionPhase.COMPLETED,
         )
         exec_iter = _StubExecutionIterator([execution])
-        facade = LabwareFacade(system, system.labware_service, exec_iter)
+        facade = LabwareFacade(system, system.labware_service, exec_iter, _routed_move(system))
 
         cleared = await facade.clear_all_labware(force=False, confirm=True)
 
@@ -1052,7 +1061,7 @@ class TestClearAllAuthoritative:
         assert (phantom.id, "pad1") in await store.list_active_locations()
         assert not [lw for lw in system.labwares if lw.id == phantom.id]
 
-        facade = LabwareFacade(system, system.labware_service, _StubExecutionIterator([]))
+        facade = LabwareFacade(system, system.labware_service, _StubExecutionIterator([]), _routed_move(system))
         cleared = await facade.clear_all_labware(force=True, confirm=True)
 
         assert phantom.id in cleared
@@ -1069,7 +1078,7 @@ class TestClearAllAuthoritative:
         system.labware_location_service.update(instance, pad1)
         assert system.labware_location_service.get_all()
 
-        facade = LabwareFacade(system, system.labware_service, _StubExecutionIterator([]))
+        facade = LabwareFacade(system, system.labware_service, _StubExecutionIterator([]), _routed_move(system))
         await facade.clear_all_labware(force=True, confirm=True)
 
         assert system.labware_location_service.get_all() == {}
@@ -1095,7 +1104,7 @@ class TestClearAllAuthoritative:
         )
         assert the_real_device_path().simulator(transporter.name)._resource_at("pad1") is not None
 
-        facade = LabwareFacade(system, system.labware_service, _StubExecutionIterator([]))
+        facade = LabwareFacade(system, system.labware_service, _StubExecutionIterator([]), _routed_move(system))
         await facade.clear_all_labware(force=True, confirm=True)
 
         assert the_real_device_path().simulator(transporter.name)._resource_at("pad1") is None
@@ -1123,7 +1132,7 @@ class TestClearAllAuthoritative:
             raise RuntimeError("transporter offline")
         system.transporters[0].reset_world = _boom
 
-        facade = LabwareFacade(system, system.labware_service, _StubExecutionIterator([]))
+        facade = LabwareFacade(system, system.labware_service, _StubExecutionIterator([]), _routed_move(system))
         cleared = await facade.clear_all_labware(force=True, confirm=True)
 
         assert phantom.id in cleared
@@ -1186,7 +1195,7 @@ class TestDischargeAgainstARehydratingStore:
         instance = LabwareInstance("plate_96", "96_well", barcode="BC-OLD")
         system.add_labware(instance)
         await store.register(instance)
-        facade = LabwareFacade(system, system.labware_service, _StubExecutionIterator([]))
+        facade = LabwareFacade(system, system.labware_service, _StubExecutionIterator([]), _routed_move(system))
 
         await facade.edit_barcode(instance.id, "BC-NEW", confirm=True)
 
@@ -1207,7 +1216,7 @@ class TestDischargeAgainstARehydratingStore:
                 ),
             ]),
         ])
-        facade = LabwareFacade(system, system.labware_service, exec_iter)
+        facade = LabwareFacade(system, system.labware_service, exec_iter, _routed_move(system))
 
         with pytest.raises(ActiveExecutionRefusedError):
             await facade.discharge_labware(held.id, confirm=True)

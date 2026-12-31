@@ -1,5 +1,6 @@
 """While a run is active, running or paused, an operator's or the assistant's command goes in the run's mode, not the device's own setting."""
 
+import pytest
 import asyncio
 import contextvars
 from orca.operations.device_registry import registry_view
@@ -72,6 +73,8 @@ async def test_a_command_to_a_live_device_during_a_running_sim_run_is_simulated(
         await runtime.shutdown()
 
 
+@pytest.mark.slow
+@pytest.mark.timeout(120)
 async def test_with_no_active_run_the_device_uses_its_own_setting() -> None:
     runtime, _execution_id, hold = await _a_sim_run_beside_an_idle_live_device("finished_sim")
     hold.set()

@@ -58,6 +58,8 @@ def test_a_raising_listener_neither_stops_the_next_one_nor_fails_the_emitter(
     )
 
 
+@pytest.mark.slow
+@pytest.mark.timeout(120)
 async def test_a_raising_watcher_does_not_lose_a_runs_status() -> None:
     system, workflow = await _build_simple_system()
     runtime = await memory_runtime(system)

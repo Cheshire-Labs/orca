@@ -17,7 +17,7 @@ from orca.devices.devices import Storage
 from orca.resource_models.plate_pad import PlatePad
 from orca.modes.run_modes import WorkflowRunMode
 from orca.runtime.stall_detector import StallDetector, ThreadStallSnapshot, is_in_flight
-from orca.system.reservation_manager.location_reservation import LocationReservation
+from orca.system.reservation_manager.location_reservation import LocationReservation, ReservationPriority
 from orca.workflow_models.labware_threads.labware_thread import LabwareThreadInstance
 from orca.workflow_models.labware_threads.thread_state_machine import ThreadEvent, ThreadStateMachine
 from orca.workflow_models.spawn_actions import DispenseSpawn, ManualPlaceSpawn, PlacementReservationAcquirer, SpawnWaitHooks
@@ -44,6 +44,7 @@ class _NeverGrants:
 
     async def try_acquire_placement_reservation(
         self, thread_id: str, labware: LabwareInstance, location: Location,
+        *, priority: ReservationPriority,
     ) -> LocationReservation | None:
         return None
 
@@ -204,6 +205,7 @@ class _GrantsWhenAllowed:
 
     async def try_acquire_placement_reservation(
         self, thread_id: str, labware: LabwareInstance, location: Location,
+        *, priority: ReservationPriority,
     ) -> LocationReservation | None:
         return None
 

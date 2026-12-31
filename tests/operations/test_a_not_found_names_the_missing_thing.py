@@ -4,13 +4,15 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
+from tests.operation_answers import answered
+from orca.runtime.errors import MoverNotFoundError
+
 from orca.operations.labware import (
     EditLabwareLocationOperation, ReleaseMoverHoldOperation, ResetLabwareLocationOperation,
 )
 from orca.operations.labware_models import (
     EditLabwareLocationRequest, ReleaseMoverHoldRequest, ResetLabwareLocationRequest,
 )
-from orca.operations.protocol import OperationError
 from orca.operations.thread import SpawnThreadOperation
 from orca.operations.thread_models import SpawnThreadRequest
 from orca.runtime.errors import (
@@ -36,7 +38,7 @@ async def test_a_location_statement_names_the_labware_or_the_location(
     method: str, error: Exception, code: str,
 ) -> None:
     runtime = _labware_raising(method, error)
-    with pytest.raises(OperationError) as refused:
+    with answered() as refused:
         if method == "edit_location":
             await EditLabwareLocationOperation(runtime).run(
                 EditLabwareLocationRequest(labware_id="lw1", location="nowhere", reason="moved"),
@@ -51,15 +53,15 @@ async def test_a_location_statement_names_the_labware_or_the_location(
 @pytest.mark.parametrize(
     ("error", "code"),
     [
-        (ExecutionNotFoundError("Execution 'e1' not found"), "execution_not_found"),
-        (ThreadTemplateNotFoundError("No thread template named 'tips'"), "thread_template_not_found"),
+        (ExecutionNotFoundError("e1"), "execution_not_found"),
+        (ThreadTemplateNotFoundError("tips", "w", []), "thread_template_not_found"),
         (LabwareNotFoundError("lw1"), "labware_not_found"),
     ],
 )
 async def test_a_spawn_names_the_execution_the_template_or_the_labware(error: Exception, code: str) -> None:
     runtime = MagicMock()
     runtime.threads.spawn_thread = AsyncMock(side_effect=error)
-    with pytest.raises(OperationError) as refused:
+    with answered() as refused:
         await SpawnThreadOperation(runtime).run(
             SpawnThreadRequest(execution_id="e1", template_name="tips", labware_id="lw1", reason="recover"),
         )
@@ -68,8 +70,8 @@ async def test_a_spawn_names_the_execution_the_template_or_the_labware(error: Ex
 
 async def test_a_spawn_keeps_the_engine_text_for_an_execution_it_cannot_find() -> None:
     runtime = MagicMock()
-    runtime.threads.spawn_thread = AsyncMock(side_effect=ExecutionNotFoundError("Execution 'e1' not found"))
-    with pytest.raises(OperationError) as refused:
+    runtime.threads.spawn_thread = AsyncMock(side_effect=ExecutionNotFoundError("e1"))
+    with answered() as refused:
         await SpawnThreadOperation(runtime).run(SpawnThreadRequest(execution_id="e1", template_name="tips", reason="r"))
     assert refused.value.message == "Execution 'e1' not found"
 
@@ -83,10 +85,10 @@ async def test_a_spawn_does_not_call_an_untyped_key_error_a_missing_execution() 
 
 @pytest.mark.parametrize(
     ("error", "code"),
-    [(LabwareNotFoundError("lw1"), "labware_not_found"), (KeyError("No mover named 'arm'"), "mover_not_found")],
+    [(LabwareNotFoundError("lw1"), "labware_not_found"), (MoverNotFoundError("arm", []), "mover_not_found")],
 )
 async def test_a_mover_release_names_the_labware_or_the_mover(error: Exception, code: str) -> None:
     runtime = _labware_raising("release_mover_hold", error)
-    with pytest.raises(OperationError) as refused:
+    with answered("arm") as refused:
         await ReleaseMoverHoldOperation(runtime).run(ReleaseMoverHoldRequest(device_id="arm", reason="released"))
     assert (refused.value.surface_code(), refused.value.http_status) == (code, 404)

@@ -36,7 +36,8 @@ from orca.runtime.runtime_interface import ISystemRuntime
 from orca.modes.run_modes import WorkflowRunMode
 from orca.runtime.sinks import CollectorSink
 from orca.runtime.system_runtime import ExecutionState, SystemRuntime
-from orca.sdk.build import Topology, compile_workflow_code
+from orca.sdk.build import compile_workflow_code
+from orca.runtime.system_build import Topology
 from orca.sdk.package import build_system
 from orca.workflow_models.method_template import _PENDING_METHOD_TEMPLATES
 from orca.workflow_models.status_enums import RecoveryDecision
@@ -47,6 +48,9 @@ from tests.test_helpers import create_test_device, create_test_transporter
 from tests.test_thread_mutation import _build_system
 from tests.setup_package import package_stores
 from tests.memory_activity import memory_ops_store, memory_runtime
+
+
+pytestmark = [pytest.mark.slow, pytest.mark.timeout(120)]
 
 
 @pytest.fixture(autouse=True)

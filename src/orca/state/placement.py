@@ -12,7 +12,9 @@ it, which `tests/test_one_owner_per_physical_fact_guard.py` enforces.
 from dataclasses import dataclass
 from enum import Enum
 
+from cheshire_drivers.plate_side import PlateOrientation
 from orca.state.identity import LabwareRef, PositionRef
+from orca.str_enum import StrEnum
 
 
 class Reach(Enum):
@@ -30,7 +32,7 @@ class Reach(Enum):
     """It occupies the position but is clamped in the device."""
 
 
-class PlacementState(str, Enum):
+class PlacementState(StrEnum):
     """What is settled about this labware's position.
 
     CLAIMED is "this position is taken for this labware, nothing else may have
@@ -51,11 +53,15 @@ class PlacementState(str, Enum):
 
 @dataclass(frozen=True)
 class Placement:
-    """Where a labware is and how settled that is."""
+    """Where a labware is, which way round it is there, and how settled that is.
+
+    At a mover's gripper position that is the plate side the gripper holds.
+    """
 
     position: PositionRef
     reach: Reach
     state: PlacementState
+    orientation: PlateOrientation
 
     @property
     def is_occupying(self) -> bool:
@@ -93,7 +99,7 @@ class PlacementLedger:
 
     def expect(self, labware: LabwareRef, at: PositionRef) -> None:
         """A labware is going to arrive here. Holds nothing against anyone."""
-        self._write(labware, Placement(at, Reach.AT_HAND, PlacementState.EXPECTED))
+        self._write(labware, Placement(at, Reach.AT_HAND, PlacementState.EXPECTED, self._orientation_of(labware)))
 
     def stop_expecting(self, labware: LabwareRef) -> None:
         self._forget(labware)
@@ -108,7 +114,7 @@ class PlacementLedger:
         """
         if single_occupant:
             self._refuse_if_taken(labware, at)
-        self._write(labware, Placement(at, Reach.AT_HAND, PlacementState.CLAIMED))
+        self._write(labware, Placement(at, Reach.AT_HAND, PlacementState.CLAIMED, self._orientation_of(labware)))
 
     def abandon_claim(self, labware: LabwareRef) -> None:
         self._forget(labware)
@@ -120,7 +126,7 @@ class PlacementLedger:
         """It is physically there. The claim, if any, becomes the placement."""
         if single_occupant:
             self._refuse_if_taken(labware, at)
-        self._write(labware, Placement(at, reach, PlacementState.PRESENT))
+        self._write(labware, Placement(at, reach, PlacementState.PRESENT, self._orientation_of(labware)))
 
     def reached(self, labware: LabwareRef, reach: Reach) -> None:
         """The same labware at the same position, now clamped or released.
@@ -134,7 +140,18 @@ class PlacementLedger:
             raise NotClaimed(
                 f"{labware.name!r} is not present anywhere, so its reach cannot change"
             )
-        self._write(labware, Placement(held.position, reach, held.state))
+        self._write(labware, Placement(held.position, reach, held.state, held.orientation))
+
+    def turned(self, labware: LabwareRef, orientation: PlateOrientation) -> None:
+        """The same labware at the same position, now this way round.
+
+        An arm's pick or place and an operator's statement are the only things that know it. Every other
+        transition keeps the value the labware had.
+        """
+        held = self._by_labware.get(labware.id)
+        if held is None:
+            raise NotClaimed(f"{labware.name!r} is nowhere, so it has no orientation to change")
+        self._write(labware, Placement(held.position, held.reach, held.state, orientation))
 
     def vacate(self, labware: LabwareRef) -> None:
         """It is no longer here, and where it went is someone else's to say.
@@ -153,7 +170,7 @@ class PlacementLedger:
             return
         self._release_position(labware.id, held.position.id)
         self._by_labware[labware.id] = Placement(
-            held.position, held.reach, PlacementState.RETIRED,
+            held.position, held.reach, PlacementState.RETIRED, held.orientation,
         )
 
     # -- Reads ---------------------------------------------------------------
@@ -193,6 +210,16 @@ class PlacementLedger:
         ]
 
     # -- Internals -----------------------------------------------------------
+
+    def _orientation_of(self, labware: LabwareRef) -> PlateOrientation:
+        """What a transition that says nothing about orientation keeps: the one the labware has where it is now.
+
+        A labware with no record, or one that left the system, sits the reference way.
+        """
+        held = self._by_labware.get(labware.id)
+        if held is None or held.state is PlacementState.RETIRED:
+            return PlateOrientation()
+        return held.orientation
 
     def _refuse_if_taken(self, labware: LabwareRef, at: PositionRef) -> None:
         holders = [h for h in self._at_position.get(at.id, {}) if h != labware.id]

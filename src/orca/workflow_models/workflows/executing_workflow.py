@@ -7,8 +7,7 @@ from orca.workflow_models.actions.move_handler import MoveHandler
 from orca.system.reservation_manager.interfaces import IThreadReservationCoordinator
 from orca.system.reservation_manager.location_reservation import LocationReservation
 from orca.system.system_map import SystemMap
-from orca.system.thread_manager import ThreadManager
-from orca.workflow_models.labware_threads.thread_manager_interface import IThreadManager
+from orca.workflow_models.labware_threads.thread_manager import ThreadManager
 from orca.workflow_models.labware_threads.executing_labware_thread import ExecutingLabwareThread
 from orca.workflow_models.labware_threads.labware_thread import LabwareThreadInstance
 from orca.system.reservation_manager.errors import (
@@ -45,6 +44,7 @@ from orca.state.contents import LabwareContentsLedger
 from orca.resource_models.labware_service_interface import ILabwareService
 from orca.modes.run_modes import WorkflowRunMode
 from orca.workflow_models.submission import ResolvedAcquisition
+from orca.workflow_models.start_candidates import StartSpots, StartSpotsTakenError
 from orca.workflow_models.labware_threads.executing_labware_thread import AutoSpawnCallback, CapacityPrecheckCallback
 from orca.resource_models.labware_location_service import ILabwareLocationService
 from orca.state.placement import PlacementState
@@ -56,10 +56,13 @@ from orca.workflow_models.overflow_strategy import (
 from orca.workflow_models.workflows.workflow_registry import WorkflowRegistry
 from orca.workflow_models.errors import SpawnContextUnavailableError, SpawnIncompatibleError
 from orca.workflow_models.group_aware_labware_registry import GroupAwareLabwareRegistry
+from orca.device_commands.exceptions import error_type_of
 
 
 TakePlacedLabware = Callable[[Location, str], LabwareInstance | None]
 """Takes the unused labware of a template an operator placed at a location, or None. Once taken, no other thread gets it."""
+GivePlacedLabwareBack = Callable[[LabwareInstance], None]
+"""Gives back labware taken for a thread that was never made, so the next spawn can take it."""
 
 
 class _LabwareAdder(Protocol):
@@ -80,6 +83,8 @@ class _LabwareAdder(Protocol):
     def labware_placer(self) -> LabwarePlacer: ...
     @property
     def labware_contents(self) -> LabwareContentsLedger: ...
+    @property
+    def start_spots(self) -> StartSpots: ...
 
 orca_logger = logging.getLogger("orca")
 
@@ -122,6 +127,7 @@ class ExecutingWorkflow(IWorkflow):
         self._system_map = system_map
         self._create_thread_fn = create_thread_fn
         self._take_placed_labware: TakePlacedLabware | None = None
+        self._give_placed_labware_back: GivePlacedLabwareBack | None = None
         self._context = WorkflowExecutionContext(execution_id=self._workflow.id, workflow_name=self._workflow.name)
         self._event_channel_registry = EventChannelRegistry()
         self._entry_threads: List[ExecutingLabwareThread] = []
@@ -131,21 +137,11 @@ class ExecutingWorkflow(IWorkflow):
         self._left_out_of_a_group: dict[tuple[str | None, str | None], dict[str, str]] = {}
         auto_spawn_callback = self._make_auto_spawn_callback()
         capacity_precheck_callback = self._make_capacity_precheck_callback()
-        for entry_thread in self._workflow.entry_threads:
-            self._remember_what_the_group_named(entry_thread)
-            executing_thread = self._thread_manager.create_executing_thread(entry_thread.id, self._context)
-            executing_thread.set_event_channel_registry(self._event_channel_registry)
-            if auto_spawn_callback is not None:
-                executing_thread.set_auto_spawn_callback(auto_spawn_callback)
-            if capacity_precheck_callback is not None:
-                executing_thread.set_capacity_precheck_callback(capacity_precheck_callback)
-            if self._labware_registry is not None:
-                executing_thread.set_labware_registry(self._labware_registry)
-            executing_thread.set_work_finished_hook(self._on_thread_work_finished)
-            self._entry_threads.append(executing_thread)
-        self._spawned_threads: List[ExecutingLabwareThread] = []
         self._auto_spawn_callback = auto_spawn_callback
         self._capacity_precheck_callback = capacity_precheck_callback
+        for entry_thread in self._workflow.entry_threads:
+            self._entry_threads.append(self._create_wired_thread(entry_thread))
+        self._spawned_threads: List[ExecutingLabwareThread] = []
         self._tick_loop_task: asyncio.Task[None] | None = None
         # Retained handle for every thread task this workflow schedules (entry,
         # auto-spawned, injected). Keyed by thread id so a re-spawn of the same
@@ -229,7 +225,7 @@ class ExecutingWorkflow(IWorkflow):
           2. ``_schedule_entry_threads`` creates asyncio tasks for each
              entry thread.
           3. ``_await_entry_threads`` gathers the tasks and surfaces any
-             startup errors as a uniform exception.
+             thread errors as a uniform exception.
 
         ``entry_threads_started`` is fired via ``finally`` so a failure
         while starting (e.g. double-start RuntimeError) still unblocks any
@@ -262,8 +258,8 @@ class ExecutingWorkflow(IWorkflow):
 
         ``asyncio.create_task`` schedules each coroutine on the event loop
         immediately; the tasks run concurrently when control yields. The
-        returned list is awaited by ``_await_entry_threads`` so startup
-        errors propagate uniformly.
+        returned list is awaited by ``_await_entry_threads`` so errors
+        propagate uniformly.
         """
         tasks: List[asyncio.Task[None]] = []
         for thread in self._entry_threads:
@@ -281,7 +277,7 @@ class ExecutingWorkflow(IWorkflow):
     async def _await_entry_threads(
         self, tasks: List[asyncio.Task[None]],
     ) -> None:
-        """Gather entry-thread tasks; on failure log and re-raise.
+        """Gather entry-thread runs; log each that ended with an error or was stopped, and re-raise.
 
         ``return_exceptions=True`` so one thread's failure doesn't cancel
         siblings mid-startup and leak reservations. Single failure
@@ -309,20 +305,28 @@ class ExecutingWorkflow(IWorkflow):
         if not errors:
             return
         for thread, exc in errors:
-            orca_logger.error(
-                "Entry thread '%s' failed to start in workflow '%s': %s",
-                thread.id, self._workflow.name, exc, exc_info=exc,
-            )
+            self._log_entry_thread_end(thread, exc)
         if len(errors) == 1:
             raise errors[0][1]
         raise RuntimeError(
-            f"{len(errors)} entry thread(s) failed to start in workflow "
+            f"{len(errors)} entry thread(s) ended with an error in workflow "
             f"'{self._workflow.name}': "
             + ", ".join(
                 f"thread '{t.id}' raised {type(e).__name__}"
                 for t, e in errors
             )
         ) from errors[0][1]
+
+    def _log_entry_thread_end(self, thread: ExecutingLabwareThread, exc: BaseException) -> None:
+        if isinstance(exc, asyncio.CancelledError):
+            orca_logger.info(
+                "Entry thread '%s' was stopped in workflow '%s'", thread.id, self._workflow.name,
+            )
+            return
+        orca_logger.error(
+            "Entry thread '%s' ended with an error in workflow '%s': %s",
+            thread.id, self._workflow.name, exc, exc_info=exc,
+        )
 
     async def _resolve_reuse_bind(
         self,
@@ -331,22 +335,12 @@ class ExecutingWorkflow(IWorkflow):
         *,
         run_mode: WorkflowRunMode | None = None,
     ) -> ResolvedAcquisition | None:
-        """Return a `ResolvedAcquisition` for a reuse-bound thread, or None.
+        """Return a `ResolvedAcquisition` for a reuse-bound thread, or None for the factory to make fresh labware.
 
-        Default (non-reuse) threads short-circuit to None so the factory
-        takes its create-fresh-from-template path, and so does a receiver
-        replacing labware that was used up (``replaces_spent_labware``). Reuse-bound threads
-        enter the location's `spawn_lock` and either bind to an existing
-        matching labware (`created_fresh=False`) or create a fresh
-        instance, register it in both `system.labwares` and the labware
-        service, and wrap it (`created_fresh=True`). An empty site on a LIVE
-        device returns None, so the thread's manual-place spawn asks a person. A wrong-template
-        occupant raises `SpawnIncompatibleError`; a runtime constructed
-        without `labware_service + system` raises
-        `SpawnContextUnavailableError`.
-
-        Extracted from `_make_auto_spawn_callback` because the inline block
-        grew too long to read.
+        Labware of the template on the start is bound, and one the store still places there is bound again by its
+        id. An empty start gets a fresh one, except on a LIVE device, where None lets the manual-place spawn ask a
+        person. A wrong-template occupant raises `SpawnIncompatibleError`; a runtime built without `labware_service`
+        and `system` raises `SpawnContextUnavailableError`. A start list is `_bind_from_a_start_list`.
         """
         if not template.start_reuse_existing:
             return None
@@ -354,64 +348,129 @@ class ExecutingWorkflow(IWorkflow):
             # Adopting the used-up labware again would deplete on this
             # receiver's first contribution and overflow straight back into
             # the same stash. A handoff for any OTHER reason still adopts it.
-            return None
+            return self._a_free_start(template)
         if self._labware_service is None or self._system is None:
             raise SpawnContextUnavailableError(
                 f"Thread template '{template.name}' uses "
                 f"start_reuse_existing but ExecutingWorkflow was "
                 f"constructed without labware_service and system refs."
             )
-        # start_loc is always a concrete site or pad: resolve_journey_location
-        # rejects a device-endpoint start before a reuse thread reaches here.
+        if len(template.start_locations) > 1:
+            return await self._bind_from_a_start_list(template, run_mode)
+        # A concrete site or pad: resolve_journey_location rejects a device-endpoint start before a reuse thread
+        # gets here. The read, the store lookup and the claim are one step under the spot's lock.
         start_loc = template.start_location
-        # The rack's opening entry is written before the claim: a reader
-        # that sees the rack on its site always sees its tips.
         async with start_loc.spawn_lock:
-            existing = start_loc.labware
-            if existing is not None:
-                if existing.template_name != template.labware_template.name:
-                    raise SpawnIncompatibleError(
-                        location=start_loc.position_id,
-                        expected_template=template.labware_template.name,
-                        actual_template=existing.template_name,
-                    )
-                # Already bound; the deck was reconciled when it first bound.
-                return ResolvedAcquisition(
-                    labware_instance=existing, created_fresh=False,
-                )
-            # Rebind a resident to its stable id (vs minting fresh). The store
-            # read is in-lock so read-check-claim is atomic; residents are rare (DB hit ok).
-            persisted = await self._labware_service.get_by_position(start_loc.position_id)
-            if persisted is not None:
-                if persisted.template_name != template.labware_template.name:
-                    raise SpawnIncompatibleError(
-                        location=start_loc.position_id,
-                        expected_template=template.labware_template.name,
-                        actual_template=persisted.template_name,
-                    )
-                await persisted.enter_record(self._system.labware_contents)
-                self._system.labware_placer.claim(persisted, start_loc)
-                bound, created_fresh = persisted, False
+            found = await self._labware_standing_on(start_loc, template)
+            if found is not None and start_loc.labware is found:
+                return ResolvedAcquisition(labware_instance=found, start_location=start_loc)
+            if found is not None:
+                await self._claim(found, start_loc)
+                bound, created_fresh = found, False
             elif await _mode_at(start_loc, run_mode) is WorkflowRunMode.LIVE:
-                # Nothing senses the deck, so only a person can put it there. The
-                # thread's ordinary manual-place spawn asks for it.
                 return None
             else:
                 bound = await template.labware_template.create_instance()
-                await bound.enter_record(self._system.labware_contents)
-                self._system.labware_placer.claim(bound, start_loc)
+                await self._claim(bound, start_loc)
                 created_fresh = True
-        self._system.add_labware(bound)
+        return await self._finish_the_bind(start_loc, bound, created_fresh=created_fresh)
+
+    async def _bind_from_a_start_list(
+        self, template: ThreadTemplate, run_mode: WorkflowRunMode | None,
+    ) -> ResolvedAcquisition | None:
+        """Bind a labware of the template on a listed spot that no live thread uses; else make one on a spot nobody
+        needs; else share the one in use. The scan and the claim are one step under the start spots' lock."""
+        assert self._system is not None
+        spots = self._system.start_spots
+        in_use = {t.labware.id for t in self._thread_manager.threads if not t.has_completed()}
+        async with spots.lock:
+            standing: list[tuple[Location, LabwareInstance]] = []
+            incompatible: list[SpawnIncompatibleError] = []
+            for spot in template.start_locations:
+                try:
+                    found = await self._labware_standing_on(spot, template)
+                except SpawnIncompatibleError as error:
+                    incompatible.append(error)
+                    continue
+                if found is not None:
+                    standing.append((spot, found))
+            unused = next(((spot, found) for spot, found in standing if found.id not in in_use), None)
+            if unused is not None:
+                spot, found = unused
+                if spot.labware is found:
+                    return ResolvedAcquisition(labware_instance=found, start_location=spot)
+                await self._claim(found, spot)
+                return await self._finish_the_bind(spot, found, created_fresh=False)
+            holders = spots.held_by(template.start_locations)
+            blocked = {spot.position_id for spot, _ in standing} | {error.location for error in incompatible}
+            free = next(
+                (s for s in template.start_locations if s.position_id not in holders and s.position_id not in blocked),
+                None,
+            )
+            if free is None:
+                if standing:
+                    spot, found = standing[0]
+                    return ResolvedAcquisition(labware_instance=found, start_location=spot)
+                if incompatible:
+                    raise incompatible[0]
+                raise StartSpotsTakenError(template.name, holders)
+            if await _mode_at(free, run_mode) is WorkflowRunMode.LIVE:
+                claim = spots.take([free], thread_name=template.name, held_by=f"a new {template.name} thread",
+                                   owner=self._workflow.id)
+                return ResolvedAcquisition(start_location=free, start_claim=claim)
+            bound = await template.labware_template.create_instance()
+            await self._claim(bound, free)
+        return await self._finish_the_bind(free, bound, created_fresh=True)
+
+    async def _labware_standing_on(self, spot: Location, template: ThreadTemplate) -> LabwareInstance | None:
+        """The labware of this template on ``spot``, live or as the store last placed it; refuses another template's."""
+        assert self._labware_service is not None
+        existing = spot.labware or await self._labware_service.get_by_position(spot.position_id)
+        if existing is None:
+            return None
+        if existing.template_name != template.labware_template.name:
+            raise SpawnIncompatibleError(
+                location=spot.position_id,
+                expected_template=template.labware_template.name,
+                actual_template=existing.template_name,
+            )
+        return existing
+
+    async def _claim(self, labware: LabwareInstance, spot: Location) -> None:
+        # The opening entry is written before the claim: a reader that sees the rack on its
+        # site always sees its tips.
+        assert self._system is not None
+        await labware.enter_record(self._system.labware_contents)
+        self._system.labware_placer.claim(labware, spot)
+
+    async def _finish_the_bind(self, spot: Location, labware: LabwareInstance, *, created_fresh: bool) -> ResolvedAcquisition:
+        """Record the bound labware outside the spot's lock: the store write is slow, and the claim already shows."""
+        assert self._system is not None and self._labware_service is not None
+        self._system.add_labware(labware)
         if created_fresh:
-            # execution_id is teardown-diff metadata. The placer saves the position next, which lets a restart
-            # rehydrate it and the next bind rebind to this id.
-            await self._labware_service.register(bound, execution_id=self._workflow.id)
-        # Slot already claimed in-lock; write the remaining holders without
-        # re-writing the slot (re-staging a bridge would raise).
-        await self._system.labware_placer.arrived(bound, start_loc, Arrival.BOUND)
-        return ResolvedAcquisition(
-            labware_instance=bound, created_fresh=created_fresh,
+            # The placer saves the position next, which lets a restart rehydrate it and the next bind rebind to this id.
+            await self._labware_service.register(labware, execution_id=self._workflow.id)
+        # The slot is already claimed; write the remaining holders without re-writing it.
+        await self._system.labware_placer.arrived(labware, spot, Arrival.BOUND)
+        return ResolvedAcquisition(labware_instance=labware, start_location=spot, created_fresh=created_fresh)
+
+    def _a_free_start(self, template: ThreadTemplate) -> ResolvedAcquisition | None:
+        """The spot a new thread starts on, claimed, when it has a start list or comes back to its start.
+
+        None keeps the template's one start for every other thread.
+        """
+        if len(template.start_locations) == 1 and not template.ends_back_to_start:
+            return None
+        if self._system is None:
+            raise SpawnContextUnavailableError(
+                f"Thread template '{template.name}' has a start list but ExecutingWorkflow was constructed "
+                f"without a system ref."
+            )
+        claim = self._system.start_spots.take(
+            template.start_locations, thread_name=template.name, held_by=f"a new {template.name} thread",
+            owner=self._workflow.id,
         )
+        return ResolvedAcquisition(start_location=claim.spot, start_claim=claim)
 
     async def _refuse_an_adopted_spent_labware(
         self,
@@ -447,10 +506,7 @@ class ExecutingWorkflow(IWorkflow):
         demand = contributor_method.aggregate_demand(candidate.template_name)
         if await candidate.can_continue(demand):
             return
-        start_location = template.start_location
-        where = (
-            start_location.position_id if start_location is not None else slot.slot_key
-        )
+        where = (resolved.start_location or template.start_location).position_id
         refuse_the_candidate(
             slot, self,
             f"{candidate.name!r} at {where} was already used up when this run "
@@ -667,6 +723,8 @@ class ExecutingWorkflow(IWorkflow):
                 slot, self,
                 f"{error}. Discharge it, put a {template.labware_template.name} there, then retry.",
             )
+        except StartSpotsTakenError as error:
+            refuse_the_spawn(self, slot.slot_key, str(error))
 
     def _make_auto_spawn_callback(self) -> AutoSpawnCallback | None:
 
@@ -749,8 +807,7 @@ class ExecutingWorkflow(IWorkflow):
                 # No active thread: first contributor mints the receiver, inheriting its
                 # group/submission identity (group_id cleared for SHARED_ACROSS_GROUPS).
                 assert self._create_thread_fn is not None
-                # Runs under slot.spawn_lock, so _resolve_reuse_bind's internal
-                # Location.spawn_lock release does not widen concurrency for same-slot spawns.
+                placed: ResolvedAcquisition | None = None
                 if named is not None and not template.start_reuse_existing:
                     finishing = self._thread_still_holding(named, slot_key)
                     if finishing is not None:
@@ -766,16 +823,28 @@ class ExecutingWorkflow(IWorkflow):
                 else:
                     resolved = await self._bind_reuse_or_refuse(slot, template, run_mode)
                     if resolved is None and named is None:
-                        resolved = self._placed_at_the_start(template)
+                        resolved = placed = self._placed_at_the_start(template)
+                    if resolved is None and not template.start_reuse_existing:
+                        try:
+                            resolved = self._a_free_start(template)
+                        except StartSpotsTakenError as error:
+                            refuse_the_spawn(self, slot_key, str(error))
                     adopted = resolved.labware_instance if resolved is not None else None
                     if named is not None and (adopted is None or adopted.barcode != named):
                         refuse_the_spawn(self, slot_key, self._not_the_named_labware(labware_name, named, adopted))
-                await self._refuse_an_adopted_spent_labware(
-                    slot, template, resolved, shared_method,
-                )
-                thread_instance = await self._create_thread_fn(
-                    template, None, resolved, run_mode,
-                )
+                try:
+                    await self._refuse_an_adopted_spent_labware(
+                        slot, template, resolved, shared_method,
+                    )
+                    thread_instance = await self._create_thread_fn(
+                        template, None, resolved, run_mode,
+                    )
+                except BaseException:
+                    if resolved is not None and resolved.start_claim is not None and self._system is not None:
+                        self._system.start_spots.give_back(resolved.start_claim)
+                    if placed is not None and placed.labware_instance is not None and self._give_placed_labware_back:
+                        self._give_placed_labware_back(placed.labware_instance)
+                    raise
                 if named is not None:
                     thread_instance.set_named_barcode(named)
                 if ctx is not None:
@@ -898,6 +967,11 @@ class ExecutingWorkflow(IWorkflow):
 
     def add_thread(self, thread: LabwareThreadInstance) -> ExecutingLabwareThread:
         """Create executing thread, track it, and fire THREAD.CREATED."""
+        executing_thread = self._create_wired_thread(thread)
+        self._spawned_threads.append(executing_thread)
+        return executing_thread
+
+    def _create_wired_thread(self, thread: LabwareThreadInstance) -> ExecutingLabwareThread:
         self._remember_what_the_group_named(thread)
         executing_thread = self._thread_manager.create_executing_thread(thread.id, self._context)
         executing_thread.set_event_channel_registry(self._event_channel_registry)
@@ -905,10 +979,10 @@ class ExecutingWorkflow(IWorkflow):
             executing_thread.set_auto_spawn_callback(self._auto_spawn_callback)
         if self._capacity_precheck_callback is not None:
             executing_thread.set_capacity_precheck_callback(self._capacity_precheck_callback)
+        executing_thread.set_plates_in_the_way_callback(self.plates_in_the_way)
         if self._labware_registry is not None:
             executing_thread.set_labware_registry(self._labware_registry)
         executing_thread.set_work_finished_hook(self._on_thread_work_finished)
-        self._spawned_threads.append(executing_thread)
         return executing_thread
 
     def add_entry_threads(self, new_entry_threads: List[LabwareThreadInstance]) -> None:
@@ -1165,7 +1239,7 @@ class ExecutingWorkflow(IWorkflow):
         """Close every open receiver slot whose contribution window is over.
 
         A slot closes when either:
-        - it declares feeders via ``contributes_to=[<labware name>]`` and none
+        - threads list it in ``uses=[<labware name>]`` and none
           of its in-scope transitive feeders is still live (a live upstream
           thread that will still produce a feeder holds the slot open); or
         - it has NO declared feeder and no in-scope WORKER remains.
@@ -1228,9 +1302,9 @@ class ExecutingWorkflow(IWorkflow):
         decide until the operator's execution-level resume disposes of the
         backlog.
 
-        Limitation: closure remains a prediction. ``contributes_to`` stays the
-        author's precision channel for supply chains (a declared feeder chain
-        holds a receiver open across gaps parked-discrimination cannot see).
+        Limitation: closure is still a prediction. A chain of ``uses`` holds a
+        receiver open across gaps the parked check cannot see, so listing
+        receivers in ``uses`` is how an author keeps one open.
         """
         if self._labware_registry is None or self._workflow.template is None:
             return
@@ -1255,18 +1329,10 @@ class ExecutingWorkflow(IWorkflow):
                 # Scope liveness to the slot's own group/submission: a sibling
                 # submission's feeder must not hold an isolated receiver open.
                 group_scope, submission_scope = self._labware_registry.slot_scope(slot.slot_key)
-                feeder_set = template.transitive_feeders_for(slot.labware_template_name)
-                if not feeder_set:
+                if not template.transitive_feeders_for(slot.labware_template_name):
                     worker_slots.append(slot)
                     continue
-                feeder_live = any(
-                    t.thread_instance.thread_template is not None
-                    and t.thread_instance.thread_template.name in feeder_set
-                    and not t.has_finished_its_work()
-                    and self._thread_in_scope(t, group_scope, submission_scope)
-                    for t in self.threads
-                )
-                if not feeder_live:
+                if not self._live_feeders_of(slot):
                     self._log_close(slot, "FEEDER-dead", group_scope,
                                     submission_scope, awaiting_join)
                     slot.close()
@@ -1373,6 +1439,117 @@ class ExecutingWorkflow(IWorkflow):
         )
         self._event_bus.emit(f"GROUP.{group_id}.COMPLETED", ctx)
 
+    def _live_feeders_of(self, slot: LabwareSlot) -> List[ExecutingLabwareThread]:
+        """The threads that can still feed this slot's receiver, within the slot's own group and submission."""
+        assert self._labware_registry is not None and self._workflow.template is not None
+        group_scope, submission_scope = self._labware_registry.slot_scope(slot.slot_key)
+        feeder_set = self._workflow.template.transitive_feeders_for(slot.labware_template_name)
+        return [
+            t for t in self.threads
+            if t.thread_instance.thread_template is not None
+            and t.thread_instance.thread_template.name in feeder_set
+            and not t.has_finished_its_work()
+            and self._thread_in_scope(t, group_scope, submission_scope)
+        ]
+
+    def _who_can_bring_work_to(self, slot: LabwareSlot) -> List[ExecutingLabwareThread]:
+        """The declared feeders, or for a slot with none every live thread in scope that is not parked at a join."""
+        assert self._labware_registry is not None and self._workflow.template is not None
+        if self._workflow.template.transitive_feeders_for(slot.labware_template_name):
+            return self._live_feeders_of(slot)
+        group_scope, submission_scope = self._labware_registry.slot_scope(slot.slot_key)
+        parked = [waiter for each in self._labware_registry.all_slots().values() for waiter in each.awaiting_threads]
+        return [
+            t for t in self.threads
+            if not t.has_finished_its_work()
+            and not any(t is waiter for waiter in parked)
+            and self._thread_in_scope(t, group_scope, submission_scope)
+        ]
+
+    def plates_in_the_way(
+        self,
+        device_position_id: str,
+        other_inputs: list[tuple[str, str | None]],
+        context: GroupExecutionContext | None,
+        method: ExecutingMethod,
+        owner_labware_id: str,
+        owner_is_on_a_device: bool,
+    ) -> list[LabwareInstance]:
+        """The plates that keep an action's other inputs from gathering at this device.
+
+        A plate of another template standing on the site an input is declared for, while its
+        thread still has work. And an input's receiver while another method has it. The owner
+        would hold the device and wait for either, so it is not let in yet. A busy receiver holds
+        back only an owner standing off every device, such as on a pad or a hotel shelf: one on a
+        device's site would keep that device from whoever the receiver is busy with.
+        """
+        sites = {site.position_id: site for site in self._system_map.sites_of(device_position_id)}
+        still_working = {
+            thread.thread_instance.labware.id for thread in self.threads if not thread.has_finished_its_work()
+        } - {owner_labware_id}
+        in_the_way: list[LabwareInstance] = []
+        for labware_name, declared_site in other_inputs:
+            site = sites.get(f"{device_position_id}/{declared_site}")
+            occupant = site.labware if site is not None else None
+            if occupant is not None and occupant.template_name != labware_name and occupant.id in still_working:
+                in_the_way.append(occupant)
+            if not owner_is_on_a_device:
+                busy = self._receiver_in_another_method(labware_name, context, method)
+                if busy is not None:
+                    in_the_way.append(busy)
+        return in_the_way
+
+    def _receiver_in_another_method(
+        self, labware_name: str, context: GroupExecutionContext | None, method: ExecutingMethod,
+    ) -> LabwareInstance | None:
+        """The receiver plate this method would join, while a different method has it."""
+        if self._workflow.template is None or self._labware_registry is None:
+            return None
+        template = self._workflow.template.get_auto_spawn_template(labware_name)
+        if template is None:
+            return None
+        slot = self._labware_registry.get_slot(
+            self._labware_registry.slot_key_for(template, context, method.partner_barcodes.get(labware_name))
+        )
+        if slot is None or not slot.has_active_thread() or not slot.has_room():
+            return None
+        active = slot.active_thread
+        assert active is not None
+        if active.has_finished_its_work():
+            return None
+        receiver = next((t for t in self.threads if t.thread_instance is active.thread_instance), None)
+        if receiver is None or receiver.assigned_method is None or receiver.assigned_method is method:
+            return None
+        return active.thread_instance.labware
+
+    def peer_waits(self) -> Dict[str, List[set[str]]]:
+        """Each thread waiting for another thread to act, with the threads that can end the wait.
+
+        A plate parked at a join moves when any one thread brings it work, so each such thread
+        is its own candidate. A plate following a shared action moves when the owner finishes.
+        """
+        waits: Dict[str, List[set[str]]] = {}
+        if self._labware_registry is not None and self._workflow.template is not None:
+            for slot in self._labware_registry.all_slots().values():
+                if slot.is_closed or slot.orphaned:
+                    continue
+                feeders = [feeder.id for feeder in self._who_can_bring_work_to(slot)]
+                for waiter in slot.awaiting_threads:
+                    waiter_id = waiter.thread_instance.id
+                    waits[waiter_id] = [{feeder} for feeder in feeders if feeder != waiter_id]
+        for thread in self.threads:
+            if thread.following_peer_action:
+                waits[thread.id] = [{
+                    owner.id for owner in self.threads
+                    if owner.assigned_method is thread.assigned_method and not owner.following_peer_action
+                }]
+        return waits
+
+    def stuck_with_no_yield(
+        self, peer_waits: Dict[str, List[set[str]]], waiting: set[str],
+    ) -> Dict[str, set[str]]:
+        return self._thread_reservation_coordinator.stuck_with_no_yield(peer_waits, waiting)
+
     @property
     def threads(self) -> List[ExecutingLabwareThread]:
         """All threads in this workflow (entry + spawned)."""
@@ -1419,15 +1596,31 @@ class ExecutingWorkflow(IWorkflow):
         """
         return self._thread_reservation_coordinator.cancel_reservation_by_id(reservation_id)
 
-    def set_placed_labware_source(self, take: TakePlacedLabware) -> None:
+    def set_placed_labware_source(self, take: TakePlacedLabware, give_back: GivePlacedLabwareBack) -> None:
         """Where a spawned thread finds labware an operator placed at its start before the thread existed."""
         self._take_placed_labware = take
+        self._give_placed_labware_back = give_back
 
     def _placed_at_the_start(self, template: ThreadTemplate) -> ResolvedAcquisition | None:
         if self._take_placed_labware is None or template.start_dispense or template.start_reuse_existing:
             return None
-        placed = self._take_placed_labware(template.start_location, template.labware_template.name)
-        return ResolvedAcquisition(labware_instance=placed) if placed is not None else None
+        if len(template.start_locations) == 1 and not template.ends_back_to_start:
+            placed = self._take_placed_labware(template.start_location, template.labware_template.name)
+            return ResolvedAcquisition(labware_instance=placed) if placed is not None else None
+        if self._system is None:
+            return None
+        for spot in template.start_locations:
+            if self._system.start_spots.held_by([spot], bringing=spot.labware):
+                continue
+            placed = self._take_placed_labware(spot, template.labware_template.name)
+            if placed is None:
+                continue
+            claim = self._system.start_spots.take(
+                [spot], thread_name=template.name, held_by=f"a new {template.name} thread",
+                owner=self._workflow.id, bringing=placed,
+            )
+            return ResolvedAcquisition(labware_instance=placed, start_location=spot, start_claim=claim)
+        return None
 
     def set_incident_declarer(self, declarer: IThreadIncidentDeclarer) -> None:
         """Wire the runtime back-ref so quarantine can record ORPHANED_BACKLOG."""
@@ -1531,7 +1724,7 @@ class ExecutingWorkflow(IWorkflow):
                     last_position_id=(
                         location.position_id if location is not None else None
                     ),
-                    error_type=type(exc).__name__,
+                    error_type=error_type_of(exc),
                     error_message=str(exc),
                 ),
             )
@@ -1793,27 +1986,3 @@ class ExecutingWorkflowRegistry(IExecutingWorkflowRegistry):
             self._executing_registry[execution_id] = executing_workflow
             executing_workflow.status = WorkflowStatus.CREATED
             return executing_workflow
-
-
-class WorkflowThreadManager:
-    def __init__(self, system_thread_manager: IThreadManager ) -> None:
-        self._system_thread_manager: IThreadManager = system_thread_manager
-        self._entry_threads: Dict[str, ExecutingLabwareThread] = {}
-        self._workflow_threads: Dict[str, ExecutingLabwareThread] = {}
-
-    @property
-    def entry_threads(self) -> List[ExecutingLabwareThread]:
-        return list(self._entry_threads.values())
-
-    @property
-    def threads(self) -> List[ExecutingLabwareThread]:
-        return list(self._workflow_threads.values())
-
-    def add_thread(self, thread: ExecutingLabwareThread, is_entry_thread: bool) -> None:
-        if is_entry_thread:
-            self._entry_threads[thread.id] = thread
-        self._workflow_threads[thread.id] = thread
-
-    async def start_entry_threads(self) -> None:
-        await asyncio.gather(*[thread.start() for thread in self.entry_threads])
-    

@@ -13,9 +13,10 @@ from unittest.mock import MagicMock
 
 import pytest
 
+from tests.operation_answers import answered
+from orca.runtime.errors import ExecutionNotFoundError
 from orca.operations.execution import ExecutionReader, GetExecutionDetailOperation
 from orca.operations.execution_models import GetExecutionDetailRequest
-from orca.operations.protocol import OperationError
 from orca.operations.runtime_read_models import GetThreadRequest
 from orca.operations.runtime_reads import GetThreadOperation
 from orca.runtime.status_models import ExecutionDetail, MethodSnapshot, ThreadSnapshot
@@ -76,8 +77,8 @@ def _runtime_holding() -> MagicMock:
 
 def _runtime_that_let_go() -> MagicMock:
     runtime = MagicMock()
-    runtime.get_execution_detail.side_effect = KeyError("exec-1")
-    runtime.threads.get.side_effect = KeyError("t1")
+    runtime.get_execution_detail.side_effect = ExecutionNotFoundError("exec-1")
+    runtime.threads.get.side_effect = ExecutionNotFoundError("exec-1")
     return runtime
 
 
@@ -160,17 +161,24 @@ async def test_a_thread_the_runtime_holds_answers_live() -> None:
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(("lookup", "thread_id"), [(_nowhere, "t1"), (_stored, "t9")], ids=["no_run", "no_thread"])
-async def test_a_thread_nothing_knows_is_not_found(
-    lookup: Callable[[str], Awaitable[ExecutionDetail | None]], thread_id: str,
+@pytest.mark.parametrize(
+    ("lookup", "thread_id", "code", "extras"),
+    [
+        (_nowhere, "t1", "execution_not_found", {"execution_id": "exec-1"}),
+        (_stored, "t9", "thread_not_found", {"execution_id": "exec-1", "thread_id": "t9"}),
+    ],
+    ids=["no_run", "no_thread"],
+)
+async def test_a_thread_read_names_the_run_or_the_thread_that_is_missing(
+    lookup: Callable[[str], Awaitable[ExecutionDetail | None]], thread_id: str, code: str, extras: dict[str, str],
 ) -> None:
     runtime = _runtime_that_let_go()
-    with pytest.raises(OperationError) as refused:
+    with answered() as refused:
         await GetThreadOperation(runtime, _reader(runtime, lookup)).run(
             GetThreadRequest(execution_id="exec-1", thread_id=thread_id),
         )
 
-    assert refused.value.surface_code() == "thread_not_found"
+    assert (refused.value.surface_code(), refused.value.extras) == (code, extras)
 
 
 @pytest.mark.asyncio

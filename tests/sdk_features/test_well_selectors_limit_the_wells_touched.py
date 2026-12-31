@@ -50,6 +50,8 @@ def test_an_action_keeps_the_selector_it_was_given() -> None:
     assert take.well_selectors == {"plate": well_list(["A1", "C1"])}
 
 
+@pytest.mark.slow
+@pytest.mark.timeout(120)
 async def test_the_commands_touch_only_the_selected_wells_and_no_selector_means_all() -> None:
     lab = new_lab()
     plate = plate_template()

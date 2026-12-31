@@ -6,15 +6,13 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from orca.gateway.controller import (
-    DeviceController,
-    DeviceOfflineError,
-)
+from orca.gateway.controller import DeviceController
+from orca.device_commands.exceptions import DeviceOfflineError
 from orca.gateway.controller.controller import _PendingCommand
 from orca.daemon.app import create_app
 from orca.gateway.controller.disconnect_grace import DisconnectGrace
 from cheshire_drivers.gateway_protocol import ResponseMessage
-from orca.gateway.registry.snapshot import DeviceSnapshot
+from orca.device_commands.snapshot import DeviceSnapshot
 from unittest.mock import MagicMock
 from tests.gateway_parts import GatewayParts, gateway_parts, new_controller
 

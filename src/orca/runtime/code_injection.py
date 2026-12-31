@@ -42,7 +42,7 @@ _DeviceT = TypeVar("_DeviceT")
 
 class LiveTopology:
     """Live device/pool resolver injected into ad-hoc insert_* code as
-    ``topology``. Mirrors ``sdk.build.Topology.device`` / ``.pool`` but
+    ``topology``. Mirrors ``runtime.system_build.Topology.device`` / ``.pool`` but
     reads the RUNNING system, so an injected
     ``@orca.action(device=topology.device(name, T))`` binds the exact same
     Device object the reservation system resolves against. Grants the same

@@ -5,11 +5,14 @@ from typing import Protocol
 
 from pydantic import BaseModel
 
+from orca.api.request_fields import named_by
+
 from orca.api.interfaces import IApiContext, OperationEntry
 from orca.operations.access_configs import ACCESS_CONFIG_OPERATIONS
 from orca.operations.audit import ListAuditOperation
 from orca.operations.binding import BoundOperation, RunnableOperation
 from orca.operations.catalog import CATALOG_OPERATIONS
+from orca.operations.default_sim_speedup import GetDefaultSimSpeedupOperation, SetDefaultSimSpeedupOperation
 from orca.operations.deck_layouts import DECK_LAYOUT_OPERATIONS, UpdateDeckLayoutOperation
 from orca.operations.device import DEVICE_LIFECYCLE_OPERATIONS, DEVICE_OPERATIONS
 from orca.operations.device_commands import DEVICE_COMMAND_READ_OPERATIONS
@@ -53,7 +56,7 @@ from orca.operations.runtime_reads import RUNTIME_READ_OPERATIONS, GetThreadOper
 from orca.operations.runtime_status import GetRuntimeStatusOperation
 from orca.operations.system_loading import ReloadRuntimeOperation
 from orca.operations.state import UnsettledStateOperation
-from orca.operations.check_run_submission import routed_submit_execution, routed_submit_method
+from orca.operations.check_run_submission import RoutedPlan, routed_submit_execution, routed_submit_method
 from orca.operations.check_runs import GetCheckRunLabwareOperation
 from orca.operations.submission_models import (
     GetSubmissionRequest,
@@ -64,6 +67,7 @@ from orca.operations.submission_models import (
 from orca.operations.submission import (
     GetSubmissionOperation,
     ListSubmissionsOperation,
+    PlanStartsOperation,
     SubmitExecutionOperation,
     SubmitMethodExecutionOperation,
 )
@@ -119,25 +123,16 @@ class _TakesTheRuntime(BoundOperation, Protocol):
     def __init__(self, *, runtime: ISystemRuntime) -> None: ...
 
 
-def _named_by(req: BaseModel, field: str) -> str | None:
-    """The value a request names for `field`, at its top level or in its scope."""
-    fields = req.model_dump(mode="json")
-    scope = fields.get("scope")
-    for value in (fields.get(field), scope.get(field) if isinstance(scope, dict) else None):
-        if isinstance(value, str):
-            return value
-    return None
-
 
 def check_run_holding(context: IApiContext, req: BaseModel) -> ISystemRuntime | None:
     """The running check run's runtime when the request names one of its executions or submissions."""
     check_runs = context.check_runs()
     if check_runs is None:
         return None
-    execution_id = _named_by(req, "execution_id")
+    execution_id = named_by(req, "execution_id")
     if execution_id is not None:
         return check_runs.runtime_for(execution_id)
-    submission_id = _named_by(req, "submission_id")
+    submission_id = named_by(req, "submission_id")
     if submission_id is not None:
         return check_runs.runtime_for_submission(submission_id)
     return None
@@ -284,7 +279,7 @@ def _load_run_labware_op(context: IApiContext) -> LoadRunLabwareOperation:
         steps=LoadSteps(
             register=RegisterLabwareOperation(runtime),
             set_well_volumes=SetWellVolumesOperation(runtime),
-            clear_all=ClearAllLabwareOperation(runtime),
+            clear_all=ClearAllLabwareOperation(context.runtime_holder()),
         ),
     )
 
@@ -352,6 +347,14 @@ class GenericOperationCatalog:
                     holder=context.runtime_holder(), revision=context.package_revision,
                 ),
             ),
+            OperationEntry(
+                GetDefaultSimSpeedupOperation,
+                lambda context: GetDefaultSimSpeedupOperation(context.default_sim_speedup()),
+            ),
+            OperationEntry(
+                SetDefaultSimSpeedupOperation,
+                lambda context: SetDefaultSimSpeedupOperation(context.default_sim_speedup()),
+            ),
             OperationEntry(ListAuditOperation, lambda context: ListAuditOperation(audit_log=context.audit_log())),
             OperationEntry(ListEventsOperation, lambda context: ListEventsOperation(event_log=context.event_log())),
             OperationEntry(
@@ -369,6 +372,7 @@ class GenericOperationCatalog:
             OperationEntry(DeleteTeachpointOperation, _delete_teachpoint_op),
             OperationEntry(CreateTeachpointsOperation, _create_teachpoints_op),
             OperationEntry(SubmitExecutionOperation, routed_submit_execution),
+            OperationEntry(PlanStartsOperation, RoutedPlan),
             OperationEntry(ListSubmissionsOperation, _SubmissionsOnBothRuntimes),
             OperationEntry(GetSubmissionOperation, _SubmissionOnEitherRuntime),
             OperationEntry(
@@ -377,6 +381,9 @@ class GenericOperationCatalog:
             ),
             OperationEntry(SubmitMethodExecutionOperation, routed_submit_method),
             OperationEntry(LoadRunLabwareOperation, _load_run_labware_op),
+            OperationEntry(
+                ClearAllLabwareOperation, lambda context: ClearAllLabwareOperation(context.runtime_holder()),
+            ),
             on_the_runtime_that_holds_it(ListExecutionsOperation, _list_executions_op),
             on_the_runtime_that_holds_it(
                 GetExecutionDetailOperation,

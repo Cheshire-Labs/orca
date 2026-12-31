@@ -29,7 +29,7 @@ from cheshire_drivers.liquid_handler_models import GetDeckStateRequest
 from cheshire_drivers.sims import RecordedCall
 from orca.devices.devices import LiquidHandler, Storage
 from orca.resource_models.transporter import Transporter
-from orca.sdk.build import Topology
+from orca.runtime.system_build import Topology
 from orca.sdk.labware import PlateTemplate, TipRackTemplate
 from tests.setup_package import package_stores, write_deck_layouts, write_teachpoints
 from tests.setup_package import with_teachpoints, with_deck_layouts

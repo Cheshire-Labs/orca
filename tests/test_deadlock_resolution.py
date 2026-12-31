@@ -36,6 +36,8 @@ from tests.labware_catalog import bundled_labware_catalog
 from tests.memory_activity import memory_labware_service
 
 
+@pytest.mark.slow
+@pytest.mark.timeout(120)
 @pytest.mark.asyncio
 async def test_two_robot_deadlock_resolution():
     """
@@ -178,6 +180,8 @@ async def test_two_robot_deadlock_resolution():
     print(f"Both threads completed: {[t.id for t in threads]}")
 
 
+@pytest.mark.slow
+@pytest.mark.timeout(120)
 @pytest.mark.asyncio
 async def test_starvation_prevention():
     """

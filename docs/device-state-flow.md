@@ -63,19 +63,19 @@ What is not written down:
 - **An operator's statement of what the head carries.** It changes the record only.
 
 Sources:
-- `configure_deck` once per deck world: `devices/devices.py:396-426`. Forgetting it: `devices/devices.py:385-394`.
-- The full push, built from the record: `system/system.py:1062-1099`, `:1006-1060`. Contents with no fallback to the template: `system/system.py:1076-1080`, `resource_models/labware.py:487-500`.
-- Bring-up lays out each deck: `system/system.py:605-629`, `:635-643`.
-- Connect and reconnect: `runtime/system_runtime.py:1146-1166`, `:1198-1207`, `:1239-1256`; `runtime/facades/devices.py:369-383`, `:398-404`.
-- Operator `initialize`, `connect`, `disconnect`: `operations/device.py:62`, `runtime/facades/devices.py:244-257`.
-- One labware on arrival: `resource_models/labware_placement.py:74-110`, `system/system.py:1198-1222`, `:1283-1316`, `devices/devices.py:492-509`.
-- One labware on leaving: `resource_models/labware_placement.py:148-162`, `runtime/facades/labware.py:1226`, `system/system.py:1224-1249`, `devices/devices.py:554-563`.
+- `configure_deck` once per deck world: `devices/devices.py:402-432`. Forgetting it: `devices/devices.py:391-400`.
+- The full push, built from the record: `system/deck_reconcile.py:363-397`, `:303-357`. Contents with no fallback to the template: `system/deck_reconcile.py:346-350`, `resource_models/labware.py:487-500`.
+- Bring-up lays out each deck: `system/device_bring_up.py:104-132`, `:119-122`.
+- Connect and reconnect: `runtime/system_runtime.py:1062-1082`, `:1113-1122`, `:1154-1171`; `runtime/facades/devices.py:371-385`, `:399-405`.
+- Operator `initialize`, `connect`, `disconnect`: `operations/device.py:65`, `runtime/facades/devices.py:245-258`.
+- One labware on arrival: `resource_models/labware_placement.py:74-110`, `system/deck_reconcile.py:496-520`, `:518-549`, `devices/devices.py:498-515`.
+- One labware on leaving: `resource_models/labware_placement.py:148-162`, `runtime/facades/labware.py:1226`, `system/deck_reconcile.py:522-553`, `devices/devices.py:560-569`.
 - Operator states contents: `runtime/facades/labware.py:918-930`.
-- Server restart: `runtime/system_runtime.py:1041-1087`, `resource_models/labware_placement.py:84-85`.
+- Server restart: `runtime/system_runtime.py:956-1003`, `resource_models/labware_placement.py:84-85`.
 - The push carries no head field: `cheshire_drivers/liquid_handler_models.py:710`, `:806`.
 - The driver's side of the push: `cheshire_drivers/plr_wrappers.py:889`, `:1187-1206`, `:1536`, `:1569`. Its head: `cheshire_drivers/plr_wrappers.py:898-911`, `:1224-1237`.
-- An operator's head statement is record only: `runtime/facades/devices.py:210-216`, `state/mounted.py:285-291`.
-- Clear all: `devices/devices.py:435-484`.
+- An operator's head statement is record only: `runtime/facades/devices.py:211-217`, `state/mounted.py:285-291`.
+- Clear all: `devices/devices.py:441-490`.
 
 ## 3. What a command sends and what comes back
 
@@ -98,11 +98,11 @@ A `return_tips96` names no rack. Orca reads its record of the 96 head and saves 
 Nothing is pushed to the driver after a tip or liquid command. The driver changed its own copy when it ran the command.
 
 Sources:
-- The three stages and their order: `gateway/controller/command_pipeline.py:246-291`, `:356-380`.
+- The three stages and their order: `device_commands/pipeline.py:246-291`, `:356-380`.
 - Record first, then the driver: `resource_models/labware_placement.py:82-83`, `:148-162`.
-- The rack and spots of a 96-head return: `state/mounted.py:244-271`, `state/projections.py:213-214`; called at `gateway/operator_recorder.py:179-183` and `workflow_models/actions/executable_location_action.py:156-162`.
-- The tip check and the stale exception: `resource_models/tip_preflight.py:28-56`, `state/projections.py:393-421`. A run: `workflow_models/actions/device_call_dispatcher.py:329-341`. An operator: `gateway/operator_recorder.py:107-115`.
-- A run's save: `workflow_models/actions/device_call_dispatcher.py:142-187`. An operator's save: `gateway/operator_recorder.py:159-194`.
+- The rack and spots of a 96-head return: `state/mounted.py:244-271`, `state/projections.py:213-214`; called at `runtime/operator/recorder.py:179-183` and `workflow_models/actions/executable_location_action.py:156-162`.
+- The tip check and the stale exception: `resource_models/tip_preflight.py:28-56`, `state/projections.py:393-421`. A run: `workflow_models/actions/device_call_dispatcher.py:329-341`. An operator: `runtime/operator/recorder.py:107-115`.
+- A run's save: `workflow_models/actions/device_call_dispatcher.py:142-187`. An operator's save: `runtime/operator/recorder.py:159-194`.
 - The answer's shape: `cheshire_drivers/liquid_handler_models.py:523-526`. The driver filling it: `cheshire_drivers/plr_wrappers.py:1713`.
 - Witness rows and the per-device switch: `state/command_operations.py:714-750`, `devices/devices.py:142-160`.
 
@@ -125,13 +125,13 @@ What is never compared:
 - **Placement at connect or reconnect.** The push goes without a comparison first. Only reconcile-deck compares placement before it pushes.
 
 Sources:
-- compare-deck: `system/system.py:847-889`, `:891-895`, `:897-964`; `runtime/facades/devices.py:318-332`, `:346-367`; `operations/device.py:296-309`. What agrees means: `system/system_interface.py:127-135`.
-- reconcile-deck compares first: `runtime/facades/devices.py:268-288`.
-- Tip spots at every full push: `system/system.py:1051-1054`, `:1165-1187`; `state/contents.py:366-388`.
-- The conflict incident: `runtime/system_runtime.py:1271-1275`, `:219-262`.
+- compare-deck: `system/deck_reconcile.py:143-190`, `:188-192`, `:194-261`; `runtime/facades/devices.py:319-334`, `:347-368`; `operations/device.py:308-321`. What agrees means: `system/deck_reconcile.py:117-122`.
+- reconcile-deck compares first: `runtime/facades/devices.py:269-289`.
+- Tip spots at every full push: `system/deck_reconcile.py:346-350`, `:452-457`; `state/contents.py:366-388`.
+- The conflict incident: `runtime/system_runtime.py:1187-1191`, `:213-256`.
 - `layers`: `state/contents.py:300-325`.
 - Before a retry: `workflow_models/actions/device_call_dispatcher.py:343-401`. The reconcile is recorded by name and writes nothing to the record's head: `state/command_operations.py:143-147`.
-- Connect and reconnect push with no placement comparison: `runtime/facades/devices.py:369-383`, `:398-404`.
+- Connect and reconnect push with no placement comparison: `runtime/facades/devices.py:371-385`, `:399-405`.
 
 ## 5. What happens on each kind of failure
 
@@ -142,32 +142,32 @@ Sources:
 | **A channel failed** on an aspirate or a dispense. | One row per channel. A failed channel's row moves no liquid. | The command fails after the rows are saved. A run's step fails and the run pauses. An operator gets `channel_failed`. It is never sent again by itself. |
 | **A channel failed** on a tip pick-up, a tip drop or a discard of named channels. | One row per channel. A failed channel's row names what it tried and moves no tip: the tip stays in the rack for a pick-up, on the head for a drop or a discard. | The same as a failed liquid channel. |
 | **A channel failed** on a discard that named no channels. | No row: nothing says which channels let go. The head, and everything standing at the device, get an observation gap. | The command fails as a failed channel. The same incident as a command the device failed (next row). |
-| **The device took the command and then raised an error.** | No row. The command's stated failure effect runs (a failed arm pick leaves the plate at its site). The labware the command names gets an observation gap (cause: operations dropped), and so does the device's head when the command is a tip command (pick up, drop, discard, return). A command that names no labware flags everything standing at the device. | A device fault is latched: Orca will not drive the device for a run until a person clears it or a clean initialize or home runs. A run pauses with its own failure incident. A second incident, the same kind a no-answer files, says the command failed after the device took it and asks a person to look and state what the labware holds, and the head for a tip command. |
-| **No answer within the time limit.** | No row. The labware the command names, and the device's head, get an observation gap (cause: operations dropped). A command that names no labware (a shake, a seal, a tip discard) flags everything standing at the device. | A recoverable timeout incident. A run is held first: extend, abort or mark complete. An operator's command is not held: it answers with the incident id. Mark complete applies the command's completed effects, but only while the labware is still where the command started from and its position has not been written since the incident was filed. If a retry or a later move has carried it on, or carried it away and back, mark complete changes nothing and says so. Abort leaves the record as it is, still flagged. |
+| **The device took the command and then raised an error.** | No row. The command's stated failure effect runs (a failed arm pick leaves the plate at its site). The labware the command names gets an observation gap (cause: operations dropped), and so does the device's head when the command is a tip command (pick up, drop, discard, return), and every head for a vendor method (`run_protocol`). A command that names no labware flags everything standing at the device. | A device fault is latched: Orca will not drive the device for a run until a person clears it or a clean initialize or home runs. A run pauses with its own failure incident. A second incident, the same kind a no-answer files, says the command failed after the device took it and asks a person to look and state what the labware holds, and the head for a tip command or a vendor method. |
+| **No answer within the time limit.** | No row. The labware the command names, and the device's head, get an observation gap (cause: operations dropped). A command that names no labware (a shake, a seal, a tip discard) flags everything standing at the device. | A recoverable timeout incident. A run is held first: extend, abort or mark complete. A hold that ends with no decision, because the run was stopped and aborted or the runtime shut down, closes its incident and changes no labware. An operator's command is not held: it answers with the incident id. Mark complete applies the command's completed effects, but only while the labware is still where the command started from and its position has not been written since the incident was filed. If a retry or a later move has carried it on, or carried it away and back, mark complete changes nothing and says so. Abort leaves the record as it is, still flagged. |
 | **Stopped while the device was running it.** | The same as no answer. The gap is written beside the stop so the stop does not wait on the record store. A shutdown waits for these writes, up to a time limit, and saves the incidents it queued before it returns. | The same incident. |
 | **The device answered, and saving the record failed.** | Whatever saved. Positions still follow the hardware. | The command fails with `command_not_saved`. It is never sent again. A person states what is there. |
-| **orca-client drops while a command is running.** | The command is held for a grace period. No command of any device is ever sent a second time: when the client returns the command fails as "lost during reconnect". If the client stays away it fails as offline. No row either way. Both count as failed after the device took it, so the labware the command names, and the head for a tip command, get an observation gap when the command fails. | A device fault is latched, and the incident of the row above is filed. A run's thread pauses for a person, whatever the method's failure policy says. When the client returns, the reconnect row of section 2 also marks the head and the labware on the device stale. |
+| **orca-client drops while a command is running.** | The command is held for a grace period. No command of any device is ever sent a second time: when the client returns the command fails as "lost during reconnect". If the client stays away it fails as offline. No row either way. Both count as failed after the device took it, so the labware the command names, and the head for a tip command or a vendor method, get an observation gap when the command fails. | A device fault is latched, and the incident of the row above is filed. A run's thread pauses for a person, whatever the method's failure policy says. When the client returns, the reconnect row of section 2 also marks the head and the labware on the device stale. |
 | **orca-client restarts between commands.** | On connect: the head and the labware on the device are marked stale, and the driver's deck is rebuilt from the record. The driver's head is empty; the record keeps its tips. | The stale items are on the worklist of things to confirm. An Opentrons Flex refuses to initialize while its sensor reads a tip its driver has no entry for. |
-| **The server restarts.** | Every labware and every head is marked stale. | The same worklist. |
+| **The server restarts.** | Every labware and every head is marked stale. A timeout incident a run was holding is closed when the runtime starts, because the held command is gone and extend, mark complete and abort can no longer reach it. Closing it changes no labware: what the command left flagged stays flagged. An incident for a command no run holds stays open, because it is settled from the incident itself. | The same worklist. |
 
-Each head of a handler is in doubt on its own. Only a cut-off tip command writes a head gap, and the row says which head it drives: a cut-off 96-head tip command puts the 96 head in doubt, a cut-off channel tip command the channels. A restart or a reconnect puts both in doubt. A channel command settles only the channel head, and a 96-head drop or return settles only the 96 head.
+Each head of a handler is in doubt on its own. A cut-off tip command writes a gap on the head it drives: a cut-off 96-head tip command puts the 96 head in doubt, a cut-off channel tip command the channels. A cut-off vendor method, a restart, a reconnect and a switch between sim and live put both in doubt. A channel command settles only the channel head, and a 96-head drop or return settles only the 96 head.
 
-After an observation gap with the cause "operations dropped", agreeing with the record ("confirm") is refused for that labware and that head. The record may be wrong by what the cut-off command did, so a person has to count and state what is there. A gap from a restart, a reconnect or an error pause can be confirmed.
+After an observation gap that lost work, agreeing with the record ("confirm") is refused. Three causes lose work. "Operations dropped" is a command cut off at the device, and is written on the labware and the head it worked on. "Runtime crashed" is a start after the last server process stopped with a run going, and is written on every head. "Switched to live" is written on a head switched from sim to live, because a sim run writes the same record. The record may be wrong by what nobody saw, so a person has to count and state what is there. A gap from a clean restart, a reconnect, an error pause or a switch to sim can be confirmed.
 
-Stale blocks nothing. A run can continue on stale facts. The one exception is the tip check: after "operations dropped" a pick from spots the record reads empty is refused.
+Stale blocks nothing. A run can continue on stale facts. There are two exceptions. After "operations dropped" a pick from spots the record reads empty is refused. A vendor method sent to a live head is refused while a gap that lost work stands on it (section 6).
 
 Sources:
-- Refused before the send: `gateway/controller/command_pipeline.py:255-256`; `gateway/controller/controller.py:467-481`, `:510-516`, `:654-737`.
-- Checks before the instrument is asked: `cheshire_drivers/driver_errors.py:109-161`, `cheshire_drivers/plr_wrappers.py:834-844`. Which head a gap is about: `state/mounted.py:122-128`, `:228-234`, `system/system.py:757-771`, `state/records.py:353-360`. The Flex over a stranded tip: `cheshire_drivers/plr/opentrons_flex.py:1128-1146`.
-- Driver refusal and what counts as "moved nothing": `cheshire_drivers/driver_errors.py:31-73`, `gateway/controller/exceptions.py:176-194`, `gateway/controller/controller.py:90-97`. The wait on a busy refusal: `devices/driver_refusal.py:15-23`.
-- A failed channel, liquid or tip: `state/command_operations.py:439-457`, `:462-463`, `:484-498`, `:525-576`; `workflow_models/actions/device_call_dispatcher.py:160-162`, `:299-301`; `gateway/operator_recorder.py:189-194`; `gateway/controller/command_pipeline.py:362-364`.
-- A discard that names no channels: `state/command_operations.py:466-473`, `:579-602`; `gateway/controller/command_pipeline.py:280-284`, `:365-367`. The driver's per-channel report for tips: `cheshire_drivers/plr_wrappers.py:1367-1430`.
-- Raised after taking it: `gateway/controller/command_pipeline.py:273-277`, `:331-347`; the mark: `gateway/controller/controller.py:554-567`, `gateway/controller/exceptions.py:13-29`; the fault: `gateway/controller/controller.py:304-335`, `:346-351`, `gateway/device_fault.py:44-78`.
-- No answer: `gateway/controller/command_pipeline.py:263-272`, `:323-329`; `runtime/system_runtime.py:2899-2929`, `:425-439`; `system/system.py:757-771`. Mark complete and its guard: `resource_models/command_effects.py:263-286`, `resource_models/labware_placement.py:121-135`, `runtime/facades/incidents.py:129-160`. A run's hold: `runtime/recoverable_timeout.py:308-314`.
-- Stopped: `gateway/controller/command_pipeline.py:259-262`, `:285-288`, `:293-304`. Shutdown waits: `gateway/controller/command_pipeline.py:309-321`, `runtime/system_runtime.py:1446-1459`.
-- Record not saved: `gateway/controller/command_pipeline.py:356-380`, `gateway/controller/exceptions.py:96-110`.
-- A drop mid-command: `gateway/controller/controller.py:847-871`, `:888-920`, `:922-953`. An offline device pauses the thread: `resource_models/error_policy_overrides.py:29-33`, `gateway/controller/exceptions.py:44`.
-- Restart and reconnect gaps: `runtime/system_runtime.py:1041-1087`, `:1198-1207`, `:1239-1256`.
+- Refused before the send: `device_commands/pipeline.py:255-256`; `gateway/controller/controller.py:417-431`, `:460-466`, `:604-687`.
+- Checks before the instrument is asked: `cheshire_drivers/driver_errors.py:109-161`, `cheshire_drivers/plr_wrappers.py:834-844`. Which head a gap is about: `state/mounted.py:122-128`, `:228-234`, `system/system.py:594-609`, `state/records.py:353-360`. The Flex over a stranded tip: `cheshire_drivers/plr/opentrons_flex.py:1128-1146`.
+- Driver refusal and what counts as "moved nothing": `cheshire_drivers/driver_errors.py:31-73`, `device_commands/exceptions.py:176-194`, `gateway/controller/controller.py:89-96`. The wait on a busy refusal: `devices/driver_refusal.py:15-23`.
+- A failed channel, liquid or tip: `state/command_operations.py:439-457`, `:462-463`, `:484-498`, `:525-576`; `workflow_models/actions/device_call_dispatcher.py:160-162`, `:299-301`; `runtime/operator/recorder.py:189-194`; `device_commands/pipeline.py:362-364`.
+- A discard that names no channels: `state/command_operations.py:466-473`, `:579-602`; `device_commands/pipeline.py:280-284`, `:365-367`. The driver's per-channel report for tips: `cheshire_drivers/plr_wrappers.py:1367-1430`.
+- Raised after taking it: `device_commands/pipeline.py:273-277`, `:331-347`; the mark: `gateway/controller/controller.py:504-517`, `device_commands/exceptions.py:13-29`; the fault: `gateway/controller/controller.py:254-285`, `:296-301`, `device_commands/device_fault.py:44-78`.
+- No answer: `device_commands/pipeline.py:263-272`, `:323-329`; `runtime/system_runtime.py:2422-2452`, `:393-407`; `system/system.py:594-609`. Mark complete and its guard: `resource_models/command_effects.py:263-286`, `resource_models/labware_placement.py:121-135`, `runtime/facades/incidents.py:129-160`. A run's hold: `device_commands/time_limit.py:68-74`.
+- Stopped: `device_commands/pipeline.py:259-262`, `:285-288`, `:293-304`. Shutdown waits: `device_commands/pipeline.py:309-321`, `runtime/system_runtime.py:1450-1463`.
+- Record not saved: `device_commands/pipeline.py:356-380`, `device_commands/exceptions.py:96-110`.
+- A drop mid-command: `gateway/controller/controller.py:797-821`, `:838-870`, `:872-903`. An offline device pauses the thread: `resource_models/error_policy_overrides.py:29-33`, `device_commands/exceptions.py:44`.
+- Restart and reconnect gaps: `runtime/system_runtime.py:956-1003`, `:1113-1122`, `:1154-1171`.
 - The Flex refusing to initialize: `cheshire_drivers/plr/opentrons_flex.py:1092-1146`.
 - Confirm refused after "operations dropped": `state/records.py:319-335`, `state/mounted.py:300-322`, `runtime/facades/labware.py:750-768`.
 - The tip check after "operations dropped": `resource_models/tip_preflight.py:44-56`, `state/projections.py:393-421`.
@@ -177,10 +177,10 @@ Sources:
 Nothing here is fixed yet.
 
 - **A retry can change the driver's head without the record knowing.** Before a retry in a run, the driver re-reads its tip sensor. If it tracked tips the sensor does not read, it clears them from its own head and the retry goes ahead. The record's head still says those tips are on, and it is not marked stale. `workflow_models/actions/device_call_dispatcher.py:389-401`, `state/command_operations.py:143-147`.
-- **An operator's `initialize` empties the driver's head and leaves the record's head marked known.** `configure_deck` gives a PyLabRobot-wrapped driver a new, empty head. A connect or reconnect marks the record's head stale. An operator's `initialize` does not. `runtime/facades/devices.py:244-257`, `cheshire_drivers/plr_wrappers.py:898-911`.
+- **An operator's `initialize` empties the driver's head and leaves the record's head marked known.** `configure_deck` gives a PyLabRobot-wrapped driver a new, empty head. A connect or reconnect marks the record's head stale. An operator's `initialize` does not. `runtime/facades/devices.py:245-258`, `cheshire_drivers/plr_wrappers.py:898-911`.
 - **The tips on the head are never written down to the driver and never compared with it.** Section 2 and section 4.
 - **A restart or a reconnect puts the 96 head in doubt only once the record has heard of that head.** Most handlers have no 96 head, and a head nothing ever mentioned cannot keep a device stale. A cut-off 96-head tip command does count as the record hearing of it. A cut-off non-tip command (an aspirate, an `initialize`, a plate move) writes no head gap.
-- **A vendor protocol runs only on a head the record knows is empty.** `run_protocol` on any liquid handler is refused before it is sent when the head reads `unknown`, `stale` or carries a tip (`resource_models/vendor_protocol_head.py`). Orca cannot see the tips a protocol takes on or off, so a head known empty before it is empty after it. A fresh install and every restart need the head stated empty once. `state/mounted.py:140-241`.
+- **A vendor method asks about the head only when a real head may carry tips.** `run_protocol` is refused when the record says either head carries tips, in any mode. On a head sent live it is also refused when the head reads `unknown`, or when work on it may have been lost: a command that may have moved tips failed or was cut off, the last server process stopped with a run going, or the handler was switched from sim to live. A clean restart, a reconnect, an error pause or a switch to sim never stops it. The switch to live is checked only because sim and live share one record today; that check goes when they keep separate records. A failed, cut-off or unanswered `run_protocol` puts every head of that handler in doubt. The check runs just before each method is sent, in the command pipeline, and raises `HeadNotReadyError` (`head_not_ready`); a run's thread pauses there. A run is never refused at submit: nothing knows before a run which handlers it will use, initialize does not always run, and several workflows may be submitted. A check run already running reads its own copy of the record, so a head stated after it started does not reach it. `resource_models/vendor_protocol_head.py`, `state/mounted.py`.
 - **Mark complete checks only the labware move.** An incident that stored only a site notice, such as a door, is applied as stored. `resource_models/command_effects.py:278-286`.
 - **Mark complete cannot see a move made before a server restart.** The times of position writes are kept in memory. A plate that was moved after the incident, came back to where the command started, and then went through a restart looks unmoved, and mark complete replays the stored move. `resource_models/labware_placement.py:121-135`.
 - **A 96-head return from a head the record says is empty credits no rack.** The return is saved as a plain row. If the head did hold tips the record did not know of, their rack keeps reading short. `state/mounted.py:244-271`.

@@ -16,8 +16,8 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from orca.gateway.controller.exceptions import ModeUnresolvableError
-from orca.gateway.mode_resolution import mode_of, resolve_device_mode
+from orca.device_commands.exceptions import ModeUnresolvableError
+from orca.device_commands.mode_resolution import mode_of, resolve_device_mode
 from orca.resource_models.resources import IResource
 from orca.modes.device_modes import DeviceMode
 from orca.modes.run_modes import WorkflowRunMode, current_run_mode

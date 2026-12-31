@@ -14,9 +14,8 @@ system rebuild picks up the new layout. REST
 response bodies should communicate this contract -- the facade itself
 does not raise on rebuild-required edits since the store is writable.
 
-`KeyError` from `get_resource` (unknown device_id) and
-`KeyError` from "resource exists but is not a LiquidHandler" both
-propagate so REST can translate to 404.
+An unknown device_id, or one that is not a liquid handler, raises
+`LiquidHandlerNotFoundError`.
 """
 
 from typing import List, Protocol, Sequence, Tuple, runtime_checkable
@@ -26,6 +25,7 @@ from cheshire_drivers.liquid_handler_models import DeckLayoutConfig
 from orca.devices.devices import LiquidHandler
 from orca.resource_models.resources import IResource
 from orca.runtime.danger import DangerLevel, dangerous
+from orca.runtime.errors import LiquidHandlerNotFoundError
 from orca.resource_models.store_interfaces import IDeckLayoutStore
 from orca.runtime.facade_interfaces import IDeckLayoutFacade
 
@@ -124,11 +124,7 @@ class DeckLayoutFacade(IDeckLayoutFacade):
         try:
             resource = self._system.get_resource(device_id)
         except KeyError as exc:
-            raise KeyError(
-                f"liquid handler {device_id!r} not found",
-            ) from exc
+            raise LiquidHandlerNotFoundError(device_id, f"liquid handler {device_id!r} not found") from exc
         if not isinstance(resource, LiquidHandler):
-            raise KeyError(
-                f"resource {device_id!r} is not a liquid handler",
-            )
+            raise LiquidHandlerNotFoundError(device_id, f"resource {device_id!r} is not a liquid handler")
         return resource

@@ -14,7 +14,7 @@ import pytest
 
 from orca.runtime.incident_store import DeckReconcileConflictDetail
 from orca.runtime.system_runtime import _deck_conflict_message
-from orca.system.system_interface import (
+from orca.system.deck_reconcile import (
     DeckConflictReason,
     DeckReconcileConflict,
 )

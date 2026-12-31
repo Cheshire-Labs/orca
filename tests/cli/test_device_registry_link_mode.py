@@ -47,7 +47,7 @@ def _entry(
         "topology_card": {
             "name": "pf400_1", "declared_kind": "transporter",
             "declared_interfaces": [], "mounting_locations": [],
-            "declared_interfaces_are_class_defaults": False,
+            "declared_interfaces_are_class_defaults": False, "allows_turned": False,
         },
         "connection_card": connection_card,
         "is_client_connected": agent_backed,

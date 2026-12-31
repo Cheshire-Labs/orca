@@ -11,20 +11,8 @@ from dataclasses import dataclass
 from pydantic import JsonValue
 from typing_extensions import Self
 
-from orca.operations.error_codes import ErrorCode, WireErrorCode
-from orca.state.confirm_refusals import ConfirmRefusedError, NothingToConfirmError, WorkLostError
-
-
-def message_of(exc: Exception) -> str:
-    """The text an operator should read off a caught exception.
-
-    `str()` on a KeyError is a repr, so a message raised as
-    `KeyError("no thread 't1'")` reaches the operator wrapped in another
-    layer of quotes. Everything else stringifies as written.
-    """
-    if isinstance(exc, KeyError) and exc.args and isinstance(exc.args[0], str):
-        return exc.args[0]
-    return str(exc)
+from orca.operator_error import ErrorCode, WireErrorCode
+from orca.state.confirm_refusals import ConfirmRefusedError
 
 
 @dataclass
@@ -70,18 +58,6 @@ class OperationError(Exception):
         return cls(ErrorCode.RUNTIME_NOT_READY, message)
 
 
-_CONFIRM_REFUSALS: dict[type[ConfirmRefusedError], ErrorCode] = {
-    NothingToConfirmError: ErrorCode.NOTHING_TO_CONFIRM,
-    WorkLostError: ErrorCode.WORK_LOST,
-}
-
-
 def confirm_refused(exc: ConfirmRefusedError, **subject: str) -> OperationError:
-    """A refused confirm, under the code that says why."""
-    extras: dict[str, JsonValue] = dict(subject)
-    if exc.settle_with is not None:
-        extras["settle_with"] = exc.settle_with
-    code = next(
-        (_CONFIRM_REFUSALS[cls] for cls in type(exc).__mro__ if cls in _CONFIRM_REFUSALS), ErrorCode.VALIDATION_ERROR,
-    )
-    return OperationError.of(code, str(exc), **extras)
+    """A refused confirm, under the code that says why, naming what it was about."""
+    return OperationError.of(exc.code, str(exc), **subject, **exc.extras())

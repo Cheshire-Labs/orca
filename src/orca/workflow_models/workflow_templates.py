@@ -4,13 +4,17 @@ from typing import Dict, List, Sequence
 
 from orca.events.event_name import checked_handler_event_name
 from orca.events.event_bus_interface import EventHandlerType
-from orca.resource_models.capacity import CapacityPolicy
+from orca.resource_models.capacity import CapacityPolicy, OverflowAction
 from orca.workflow_models.labware_state import IOverflowStrategy
 from orca.variables.variable_definition import VariableDefinition
 from orca.variables.variable_store import _validate_workflow_variable_name
 from orca.workflow_models.method_template import IMethodTemplate
 from orca.workflow_models.thread_template import ThreadTemplate
-from orca.workflow_models.errors import ImmovableThreadCannotBeEntryError, ReuseThreadCannotBeEntryError
+from orca.workflow_models.errors import (
+    BackToStartNeedsASpotPerReceiverError,
+    ImmovableThreadCannotBeEntryError,
+    ReuseThreadCannotBeEntryError,
+)
 
 
 @dataclass
@@ -119,6 +123,11 @@ class WorkflowTemplate:
                 f"Duplicate auto-spawn registration for labware '{labware_name}': "
                 f"'{self._auto_spawn_registry[labware_name].name}' and '{thread.name}'"
             )
+        if (
+            capacity is not None and capacity.overflow_action is OverflowAction.NEW and overflow_strategy is None
+            and thread.ends_back_to_start and len(thread.start_position_ids) == 1
+        ):
+            raise BackToStartNeedsASpotPerReceiverError(thread.name, thread.start_position_id)
         self._auto_spawn_registry[labware_name] = thread
         if capacity is not None:
             self._capacity_policies[labware_name] = capacity
@@ -155,10 +164,10 @@ class WorkflowTemplate:
         return self._auto_spawn_registry
 
     def feeders_for(self, receiver_template_name: str) -> set[str]:
-        """Thread template names that declare ``contributes_to`` this receiver.
+        """Thread template names that list this receiver in ``uses``.
 
         ``receiver_template_name`` is the receiver's LABWARE template name (the
-        slot-key segment). Returns every thread whose ``contributes_to`` list
+        slot-key segment). Returns every thread whose ``uses`` list
         contains it. Empty set if none declares feeding this receiver; an unfed
         receiver's slot is closed by the worker-quiescence path in
         ``_evaluate_slot_closures`` instead of the feeder path.
@@ -166,15 +175,15 @@ class WorkflowTemplate:
         return {
             t.name
             for t in self._threads.values()
-            if receiver_template_name in t.contributes_to
+            if receiver_template_name in t.uses
         }
 
     def transitive_feeders_for(self, receiver_labware_name: str) -> frozenset[str]:
-        """Labware names that transitively feed this receiver via ``contributes_to``.
+        """Labware names that transitively feed this receiver via ``uses``.
 
         Direct feeders plus each feeder's own feeders, recursively, so a live upstream
         thread that will still PRODUCE a feeder holds the receiver's slot open. Cycle-
-        guarded, and excludes the receiver's own labware so a contributes_to cycle
+        guarded, and excludes the receiver's own labware so a ``uses`` cycle
         cannot let a receiver hold its own slot open forever.
         """
         cached = self._transitive_feeders_cache.get(receiver_labware_name)

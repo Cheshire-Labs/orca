@@ -99,8 +99,8 @@ from cheshire_drivers.thermocycler_models import (
 
 from orca.modes.run_modes import WorkflowRunMode, current_execution_id
 
-from orca.gateway.controller.controller import IDeviceController
-from orca.gateway.gateway_backed_driver import GatewayBackedDriver
+from orca.device_commands.gateway_interfaces import IDeviceController
+from orca.device_commands.gateway_backed_driver import GatewayBackedDriver
 from orca.driver_management.any_command_driver import IAnyCommandDriver
 
 logger = logging.getLogger(__name__)

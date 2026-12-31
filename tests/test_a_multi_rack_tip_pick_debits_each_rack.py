@@ -16,7 +16,7 @@ An eight-channel head reaching across two racks is ordinary once a rack is part
 used, which is exactly what happens on a second run over a deck left standing.
 """
 
-from orca.plugins.liquid_handler_interpreter import LiquidHandlerInterpreter
+from orca.devices.liquid_handler_interpreter import LiquidHandlerInterpreter
 from orca.state.records import (
     AspirateDetails,
     DeviceOperation,

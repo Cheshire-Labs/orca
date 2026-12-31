@@ -1,0 +1,191 @@
+{
+  "end_pad": {
+    "access": "default_vertical",
+    "by_labware": {},
+    "cartesian": {
+      "pitch": 90.0,
+      "roll": -180.0,
+      "x": 186.37,
+      "y": 322.802,
+      "yaw": -30.0,
+      "z": 16.35
+    },
+    "gateway": "route_hub_right",
+    "orientation": "right"
+  },
+  "regrip_pad": {
+    "access": "default_vertical",
+    "by_labware": {},
+    "cartesian": {
+      "pitch": 90.0,
+      "roll": -180.0,
+      "x": 350.261,
+      "y": 127.485,
+      "yaw": -70.0,
+      "z": 16.35
+    },
+    "gateway": "route_hub_left",
+    "orientation": "left"
+  },
+  "regrip_pad_flipped": {
+    "access": "default_vertical",
+    "by_labware": {},
+    "cartesian": {
+      "pitch": 90.0,
+      "roll": -180.0,
+      "x": 350.261,
+      "y": 127.485,
+      "yaw": 110.0,
+      "z": 16.35
+    },
+    "gateway": "route_1",
+    "gripper_at": "COLUMN_LAST",
+    "orientation": "left",
+    "site": "regrip_pad"
+  },
+  "regrip_pad_gripper_at_row_a": {
+    "access": "default_vertical",
+    "by_labware": {},
+    "cartesian": {
+      "pitch": 90.0,
+      "roll": -180.0,
+      "x": 350.261,
+      "y": 127.485,
+      "yaw": -160.0,
+      "z": 16.35
+    },
+    "gateway": "route_hub_left",
+    "gripper_at": "ROW_A",
+    "orientation": "left",
+    "site": "regrip_pad"
+  },
+  "regrip_pad_gripper_at_row_last": {
+    "access": "default_vertical",
+    "by_labware": {},
+    "cartesian": {
+      "pitch": 90.0,
+      "roll": -180.0,
+      "x": 350.261,
+      "y": 127.485,
+      "yaw": 20.0,
+      "z": 16.35
+    },
+    "gateway": "route_hub_left",
+    "gripper_at": "ROW_LAST",
+    "orientation": "left",
+    "site": "regrip_pad"
+  },
+  "route_1": {
+    "by_labware": {},
+    "gateway": "route_hub_left",
+    "joints": {
+      "base": 128.90625,
+      "elbow": 250.472,
+      "gripper": 0.0,
+      "rail": 0.0,
+      "shoulder": 26.407407407407405,
+      "wrist": -219.65056429310368
+    },
+    "orientation": "left"
+  },
+  "route_hub_left": {
+    "by_labware": {},
+    "joints": {
+      "base": 170.0,
+      "elbow": 240.0,
+      "gripper": 0.0,
+      "rail": 0.0,
+      "shoulder": -20.0,
+      "wrist": -225.0
+    },
+    "orientation": "left"
+  },
+  "route_hub_right": {
+    "by_labware": {},
+    "joints": {
+      "base": 170.0,
+      "elbow": 120.0,
+      "gripper": 0.0,
+      "rail": 0.0,
+      "shoulder": 10.0,
+      "wrist": -130.0
+    },
+    "orientation": "right"
+  },
+  "shaker_1": {
+    "access": "default_vertical",
+    "by_labware": {},
+    "cartesian": {
+      "pitch": 90.0,
+      "roll": -180.0,
+      "x": 356.613,
+      "y": -129.797,
+      "yaw": 70.0,
+      "z": 50.35
+    },
+    "gateway": "route_hub_left",
+    "gripper_at": "COLUMN_LAST",
+    "orientation": "left"
+  },
+  "shaker_1_gripper_at_column_1": {
+    "access": "default_vertical",
+    "by_labware": {},
+    "cartesian": {
+      "pitch": 90.0,
+      "roll": -180.0,
+      "x": 356.613,
+      "y": -129.797,
+      "yaw": -110.00000000000001,
+      "z": 50.35
+    },
+    "gateway": "route_hub_left",
+    "orientation": "left",
+    "site": "shaker_1"
+  },
+  "shaker_1_gripper_at_row_a": {
+    "access": "default_vertical",
+    "by_labware": {},
+    "cartesian": {
+      "pitch": 90.0,
+      "roll": -180.0,
+      "x": 356.613,
+      "y": -129.797,
+      "yaw": 160.0,
+      "z": 50.35
+    },
+    "gateway": "route_hub_left",
+    "gripper_at": "ROW_A",
+    "orientation": "left",
+    "site": "shaker_1"
+  },
+  "shaker_1_gripper_at_row_last": {
+    "access": "default_vertical",
+    "by_labware": {},
+    "cartesian": {
+      "pitch": 90.0,
+      "roll": -180.0,
+      "x": 356.613,
+      "y": -129.797,
+      "yaw": -20.0,
+      "z": 50.35
+    },
+    "gateway": "route_hub_left",
+    "gripper_at": "ROW_LAST",
+    "orientation": "left",
+    "site": "shaker_1"
+  },
+  "start_pad": {
+    "access": "default_vertical",
+    "by_labware": {},
+    "cartesian": {
+      "pitch": 90.0,
+      "roll": -180.0,
+      "x": 186.37,
+      "y": -322.802,
+      "yaw": -150.0,
+      "z": 16.35
+    },
+    "gateway": "route_hub_left",
+    "orientation": "left"
+  }
+}

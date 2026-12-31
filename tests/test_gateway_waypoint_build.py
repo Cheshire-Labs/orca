@@ -1,9 +1,11 @@
-"""A transit waypoint must survive the build.
+"""A waypoint must survive the build.
 
 A teachpoint can name an outer waypoint via `gateway`, and the transporter
 walks that chain before reaching the destination. Those waypoints are poses
 the arm passes through, not places labware is ever left, so they name no
-registered location.
+registered location. A teachpoint that names no registered location is a
+waypoint whether or not a site uses it yet, so a misspelled site name is a
+waypoint too.
 
 The route-graph builder used to expand every taught name into a routing node
 and raise on anything that was not a location or a device. That made a working
@@ -19,7 +21,7 @@ import pytest
 from cheshire_drivers import AccessConfig, CartesianCoordinates, Teachpoint
 from orca.resource_models.plate_pad import PlatePad
 from orca.resource_models.transporter import Transporter
-from orca.sdk.build import SystemBuild, Topology
+from orca.runtime.system_build import SystemBuild, Topology
 from orca.sdk.package import build_system
 from tests.setup_package import package_stores, write_teachpoints
 from tests.setup_package import with_teachpoints
@@ -83,16 +85,21 @@ async def test_the_real_destinations_still_route_to_each_other() -> None:
     )
 
 
-async def test_a_name_that_is_neither_a_location_nor_a_waypoint_still_fails_loud() -> None:
-    """The loud-teachpoint guard stays: only transit poses are exempt."""
+async def test_a_waypoint_no_site_uses_yet_does_not_fail_the_build() -> None:
+    """A waypoint is taught before any site names it as its gateway; the lab still loads, and it is no routing node."""
     stores = package_stores()
     arm = with_teachpoints(Transporter(
         "arm",
     ), write_teachpoints(stores, "arm", [
             Teachpoint("pad_1", _c(100, 200, 300, 0, 90, 180), orientation="right"),
-            Teachpoint("typo_nest", _c(500, 200, 300, 0, 90, 180), orientation="right"),
+            Teachpoint("pad_2", _c(500, 200, 300, 0, 90, 180), orientation="right"),
+            Teachpoint("waypoint_1", _c(300, 0, 500, 0, 90, 180), orientation="left"),
         ]))
-    topology = Topology(locations={"pad_1": PlatePad("pad_1")}, transporters=[arm])
+    topology = Topology(locations={"pad_1": PlatePad("pad_1"), "pad_2": PlatePad("pad_2")}, transporters=[arm])
 
-    with pytest.raises(ValueError, match="neither a registered location"):
-        await build_system("loud-teachpoint-build", topology, stores, event_bus=EventBus(), ops_history_store=memory_ops_store())
+    build = await build_system("unused-waypoint-build", topology, stores, event_bus=EventBus(), ops_history_store=memory_ops_store())
+
+    system_map = build.system.system_map
+    assert "waypoint_1" not in {loc.position_id for loc in system_map.locations}
+    assert system_map.has_any_route("pad_1", "pad_2")
+    assert [tp.position_id for tp in await arm.get_teachpoints()] == ["pad_1", "pad_2", "waypoint_1"]

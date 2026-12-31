@@ -6,6 +6,7 @@ verify the wire shape on `/system`.
 """
 
 from orca.modes.run_modes import OUT_OF_RUN_BASE
+from orca.modes.sim_pacing import DefaultSimSpeedup
 from orca.runtime.startup import build_device_gateway
 from collections.abc import AsyncIterator
 
@@ -73,7 +74,7 @@ async def test_get_system_info_computes_fields_from_real_system() -> None:
         list_reservations_fn=lambda _execution_id: [],
         cancel_reservation_fn=lambda _execution_id, _reservation_id: None,
         connections=NullDeviceConnectionSource(),
-        faults=build_device_gateway(ServerEvents(), None).controller,
+        faults=build_device_gateway(ServerEvents(), DefaultSimSpeedup(None)).controller,
         base_mode=lambda: OUT_OF_RUN_BASE,
     )
     op = GetSystemInfoOperation(runtime=_RuntimeWithRealRegistry(facade))

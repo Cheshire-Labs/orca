@@ -6,16 +6,20 @@ from unittest.mock import MagicMock
 from cheshire_drivers.gateway_protocol import AssignmentResult, DeviceAssignment, DeviceConnectInfo, MessageEnvelope
 from starlette.testclient import WebSocketTestSession
 
+from orca.modes.sim_pacing import DefaultSimSpeedup
 from orca.gateway.controller.command_clock import DeviceCommandClock
-from orca.gateway.controller.controller import DeviceController, IDeviceController
+from orca.gateway.controller.controller import DeviceController
 from orca.gateway.controller.disconnect_grace import DisconnectGrace
 from orca.gateway.device_gateway import DeviceGateway, ServerDeviceGateway
-from orca.gateway.registry.connection_tracker import (
-    DeviceConnectionTracker,
+from orca.gateway.registry.connection_tracker import DeviceConnectionTracker
+from orca.gateway.websocket.assignments import DeviceAssignments
+from orca.gateway.websocket.connection_events import ConnectionEventBus
+from orca.device_commands.gateway_interfaces import (
+    IConnectionEvents,
+    IDeviceAssignments,
     IDeviceConnectionTracker,
+    IDeviceController,
 )
-from orca.gateway.websocket.assignments import DeviceAssignments, IDeviceAssignments
-from orca.gateway.websocket.connection_events import ConnectionEventBus, IConnectionEvents
 from orca.gateway.websocket.manager import ConnectionManager, IConnectionManager
 from orca.events.emitter import IEventEmitter
 from orca.runtime.server_events import ServerEvents
@@ -48,7 +52,7 @@ def new_controller(
     disconnect_grace: DisconnectGrace | None = None,
     command_clock: DeviceCommandClock | None = None,
     events: IEventEmitter | None = None,
-    default_sim_speedup: float | None = None,
+    default_sim_speedup: DefaultSimSpeedup | None = None,
 ) -> DeviceController:
     """A controller over the test's tracker and sockets, with the default grace and clock unless given."""
     return DeviceController(

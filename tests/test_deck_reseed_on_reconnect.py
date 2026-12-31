@@ -9,6 +9,7 @@ wait for an explicit operator go.
 """
 
 import asyncio
+import threading
 
 import pytest
 
@@ -23,7 +24,7 @@ from orca.gateway.device_gateway import DeviceGateway
 from orca.modes.run_modes import WorkflowRunMode
 from orca.runtime.system_runtime import SystemRuntime
 from orca.workflow_models.workflow_templates import WorkflowTemplate
-from tests.real_device_path import the_real_device_path
+from tests.real_device_path import real_device_path, the_real_device_path
 from tests.test_labware_state_reconciliation import RESERVOIR_SITE, _build
 from tests.memory_activity import memory_runtime
 from tests.recording_handler import RecordingHandler
@@ -95,6 +96,40 @@ async def test_shutdown_unsubscribes_the_reconnect_listener() -> None:
     await gateway.events.emit_connected(_connect_info(lh.name), "client-1")
 
     assert _count(recorder, "configure_deck") == configures
+
+
+async def _wait_on_a_reseed_that_finished_but_is_not_yet_cleared() -> None:
+    async with real_device_path() as path:
+        build, lh, runtime, recorder = await _runtime_with_resident(path.gateway)
+        try:
+            before = set(runtime._deck_reseed_tasks)
+            await path.gateway.events.emit_connected(_connect_info("no_such_device"), "client-1")
+            (reseed,) = runtime._deck_reseed_tasks - before
+            while not reseed.done():
+                await asyncio.sleep(0)
+            assert reseed in runtime._deck_reseed_tasks, "the reseed was already cleared, so nothing is tested"
+            await runtime.flush_deck_reseeds()
+        finally:
+            await runtime.shutdown()
+
+
+def test_the_wait_for_reseeds_returns_when_a_finished_reseed_is_not_yet_cleared() -> None:
+    """A finished reseed is cleared from the set by a queued callback; the wait must not loop before that runs.
+
+    Such a loop never yields, so the test watches it from outside the event loop's thread."""
+    failures: list[BaseException] = []
+    returned = threading.Event()
+
+    def run() -> None:
+        try:
+            asyncio.run(_wait_on_a_reseed_that_finished_but_is_not_yet_cleared())
+        except BaseException as exc:
+            failures.append(exc)
+        returned.set()
+
+    threading.Thread(target=run, daemon=True).start()
+    assert returned.wait(timeout=60.0), "flush_deck_reseeds kept looping over a reseed that had finished"
+    assert not failures, failures
 
 
 class _WireGatedRecorder(RecordingHandler):
@@ -226,6 +261,28 @@ async def test_a_run_submitted_during_a_reseed_waits_for_it_and_starts(
         await runtime.shutdown()
 
 
+async def test_a_wait_that_is_cancelled_leaves_the_reseed_running() -> None:
+    runtime, gateway, lh_name, recorder, responses_flowing = await _gated_runtime("deck_reconnect_cancel")
+    try:
+        before = set(runtime._deck_reseed_tasks)
+        await _hold_a_reconnect_reseed(gateway, lh_name, recorder, responses_flowing)
+        (reseed,) = runtime._deck_reseed_tasks - before
+        wait = asyncio.create_task(runtime.flush_deck_reseeds())
+        await asyncio.sleep(0)
+        wait.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await wait
+
+        responses_flowing.set()
+        await asyncio.wait_for(asyncio.shield(reseed), timeout=5.0)
+        assert not reseed.cancelled()
+    finally:
+        responses_flowing.set()
+        await runtime.shutdown()
+
+
+@pytest.mark.slow
+@pytest.mark.timeout(120)
 async def test_a_run_whose_device_reconnects_before_it_starts_waits_for_the_reseed(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

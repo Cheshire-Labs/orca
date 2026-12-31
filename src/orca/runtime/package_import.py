@@ -13,6 +13,41 @@ class PackageLoadError(Exception):
         return self.__cause__ or self
 
 
+class PackageFileError(Exception):
+    """One file of the package failed to import or build. The message starts with the file."""
+
+    def __init__(self, file: str, cause: BaseException) -> None:
+        super().__init__(f"{file}: {type(cause).__name__}: {plain_message(cause)}")
+        self.file = file
+        self.root = cause
+
+
+def plain_message(error: BaseException) -> str:
+    # str() of a KeyError quotes its message.
+    if isinstance(error, KeyError) and len(error.args) == 1 and isinstance(error.args[0], str):
+        return error.args[0]
+    return str(error) or repr(error)
+
+
+def root_error(error: BaseException) -> BaseException:
+    """The error the package's code raised, without the file it was raised in."""
+    return error.root if isinstance(error, PackageFileError) else error
+
+
+def message_without_type(error: BaseException) -> str:
+    """The message alone, after the file when a package file failed."""
+    if isinstance(error, PackageFileError):
+        return f"{error.file}: {plain_message(error.root)}"
+    return plain_message(error)
+
+
+def described(error: BaseException) -> str:
+    """The file and the cause when a package file failed, else the error's type and message."""
+    if isinstance(error, PackageFileError):
+        return str(error)
+    return f"{type(error).__name__}: {plain_message(error)}"
+
+
 def _belongs_to(module_name: str, package_dir: Path) -> bool:
     module = sys.modules[module_name]
     folders = [Path(p).resolve() for p in getattr(module, "__path__", [])]

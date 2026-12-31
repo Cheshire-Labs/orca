@@ -263,7 +263,7 @@ class TestTheVerbTheRowNamesIsOneThatWorks:
             listed = {item.subject: item for item in await runtime.unsettled_state()}
 
             assert listed[instance.name].settle_with == "set-tip-state"
-            with pytest.raises(WorkLostError, match="cut off a command") as refusal:
+            with pytest.raises(WorkLostError, match="cut a command off") as refusal:
                 await runtime.labware.confirm_tip_state(instance.id, confirm=True)
             assert refusal.value.settle_with == listed[instance.name].settle_with
         finally:

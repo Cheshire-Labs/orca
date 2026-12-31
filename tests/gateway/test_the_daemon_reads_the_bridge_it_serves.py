@@ -33,12 +33,12 @@ from cheshire_drivers.gateway_protocol import (
 from orca.daemon.app import create_app
 from orca.devices.shaker import Shaker
 from orca.gateway.controller.controller import DeviceController
-from orca.gateway.gateway_backed_driver import GatewayBackedDriver
-from orca.gateway.registry.snapshot import DeviceSnapshot
+from orca.device_commands.gateway_backed_driver import GatewayBackedDriver
+from orca.device_commands.snapshot import DeviceSnapshot
 from orca.gateway.websocket.connection_events import ConnectionEventBus
 from orca.resource_models.plate_pad import PlatePad
 from orca.resource_models.transporter import Transporter
-from orca.sdk.build import Topology
+from orca.runtime.system_build import Topology
 from orca.sdk.labware import PlateTemplate
 from orca.sdk.workflow import MethodTemplate
 from orca.workflow_models.action_context import ActionContext

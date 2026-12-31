@@ -5,6 +5,7 @@ from cheshire_drivers.move_parameters import SEED_MOVE_PARAMETERS, MoveParameter
 from cheshire_drivers.teachpoints import AccessConfig, CartesianCoordinates, Teachpoint
 from pydantic import ValidationError
 
+from orca.resource_models.grip_height import TEACHING_PLATE
 from orca.resource_models.move_parameters import resolve_move_parameters
 from orca.runtime.move_parameter_models import MoveDefaultsPatchRequest
 
@@ -177,3 +178,36 @@ class TestAMalformedSite:
 
         with pytest.raises(ValueError, match="diagonal"):
             resolve_move_parameters(MoveParameterPatch(), teachpoint)
+
+
+class TestTheSecondJawWidth:
+    """`resource_length` is the jaw separation for a grip by ROW_A or ROW_LAST; every layer may set it."""
+
+    def test_nothing_set_takes_the_seed(self) -> None:
+        resolved = resolve_move_parameters(MoveParameterPatch(), _teachpoint())
+
+        assert resolved.parameters.resource_length == SEED_MOVE_PARAMETERS.resource_length
+        assert resolved.sources["resource_length"] == "seed"
+
+    def test_the_arms_defaults_set_it(self) -> None:
+        resolved = resolve_move_parameters(MoveParameterPatch(resource_length=120.0), _teachpoint())
+
+        assert (resolved.parameters.resource_length, resolved.sources["resource_length"]) == (120.0, "defaults")
+
+    def test_a_grip_profile_sets_it_over_the_defaults(self) -> None:
+        resolved = resolve_move_parameters(
+            MoveParameterPatch(resource_length=120.0), _teachpoint(), labware_patch=MoveParameterPatch(resource_length=125.0),
+        )
+
+        assert (resolved.parameters.resource_length, resolved.sources["resource_length"]) == (125.0, "labware")
+
+    def test_a_teachpoints_override_for_one_labware_sets_it_over_the_grip_profile(self) -> None:
+        teachpoint = _teachpoint()
+        teachpoint.by_labware = {TEACHING_PLATE.labware_type: MoveParameterPatch(resource_length=118.5)}
+
+        resolved = resolve_move_parameters(
+            MoveParameterPatch(), teachpoint, labware_patch=MoveParameterPatch(resource_length=125.0),
+            labware_type=TEACHING_PLATE.labware_type,
+        )
+
+        assert (resolved.parameters.resource_length, resolved.sources["resource_length"]) == (118.5, "site_labware")

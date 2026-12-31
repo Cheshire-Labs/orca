@@ -4,6 +4,7 @@ A deck-resident plate declared `LEAVE_IN_PLACE` in its workflow stays on the rec
 method that uses it, as it would after the workflow; a plain end takes the plate away.
 """
 
+import pytest
 from collections.abc import AsyncGenerator
 
 import orca.orca as orca
@@ -26,6 +27,9 @@ from tests.memory_activity import memory_labware_service, memory_unsaved_positio
 from tests.memory_activity import memory_ops_store, memory_runtime, memory_variable_store
 from tests.mock import UniversalMockDevice
 from tests.test_helpers import create_test_plate_template, create_test_transporter, wire_system_map
+
+
+pytestmark = [pytest.mark.slow, pytest.mark.timeout(120)]
 
 
 async def _listed_after_a_standalone_run(leave_in_place: bool) -> list[str]:

@@ -5,7 +5,7 @@ start_location, the next submission stalls silently inside
 `ExecutingLabwareThread.initialize_labware` retrying `DeviceBusyError`
 forever. No event, no error, no recovery.
 
-This check runs at submit time, after `_resolve_acquisitions`, and refuses
+This check runs at submit time, after `SubmissionAdmission.resolve_acquisitions`, and refuses
 the submission with a typed `StartLocationsOccupiedError` envelope so the
 operator sees the failure and knows what to clear.
 

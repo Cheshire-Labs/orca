@@ -1,7 +1,7 @@
 import asyncio
 import logging
 import uuid
-from typing import AsyncGenerator, Iterable, List, Set
+from typing import AsyncGenerator, Callable, Iterable, List, Set
 
 from orca.async_util import drain_cancelled_waiters
 from orca.resource_models.error_policy_overrides import WrongPartnerPlateError
@@ -523,6 +523,7 @@ class ExecutingMethod(IMethod):
         action_resolver: DynamicResourceActionResolver,
         requesting_labware: LabwareInstance | None = None,
         status_sink: IActionReservationStatusSink | None = None,
+        entry_check: Callable[[Location], List[LabwareInstance]] | None = None,
     ) -> ExecutableLocationAction:
         """Reserve a device for the already-consumed unresolved action.
 
@@ -556,6 +557,7 @@ class ExecutingMethod(IMethod):
                 thread_id, self._current_unresolved_action, current_location,
                 requesting_labware=requesting_labware,
                 status_sink=status_sink,
+                entry_check=entry_check,
             )
             self._current_assigned_action = assigned
             self._current_action = self._create_executable_action(assigned)

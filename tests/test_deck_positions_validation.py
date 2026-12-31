@@ -15,11 +15,13 @@ entry is required.
 from cheshire_drivers.sims import SimLiquidHandlerWithProtocolDriver
 from orca.events.event_bus import EventBus
 import asyncio
+from types import ModuleType
 
 import pytest
 
 import orca.orca as orca
 from orca.runtime.execution import Execution, ExecutionPhase
+from orca.runtime.execution_record import ExecutionRecord
 from orca.workflow_models.errors import TransitLabwareMissingDeckSiteError
 from orca.spawn import DISPENSE
 from cheshire_drivers import (
@@ -30,14 +32,19 @@ from cheshire_drivers import (
     Teachpoint,
 )
 from orca.devices.devices import LiquidHandler, LiquidHandlerProtocol, Storage
+from orca.resource_models.plate_pad import PlatePad
 from orca.resource_models.transporter import Transporter
 from orca.modes.run_modes import WorkflowRunMode
 from orca.runtime.startup import PackageSetupStoreFactory
 from orca.runtime.status_models import ThreadSnapshot
 from orca.runtime.system_runtime import SystemRuntime
-from orca.sdk.build import Topology
+from orca.runtime.system_build import Topology
 from orca.resource_models.labware import LabwareTemplate
-from orca.sdk.labware import PlateTemplate
+from orca.runtime.package_import import PackageFileError
+from orca.sdk.labware import PlateTemplate, TipRackTemplate, TroughTemplate
+from orca.sdk.package import _reservoirs_of
+from orca.system.SdkToSystemBuilder import SdkToSystemBuilder
+from orca.system.workflow_registration import LabwareTemplateConflictError, add_workflow_template
 from orca.workflow_models.action_context import ActionContext
 from orca.workflow_models.method_context import MethodContext
 from orca.workflow_models.thread_context import ThreadContext
@@ -156,9 +163,70 @@ async def _build_deckless(
         name="Deckless", workflow=workflow, topology=topology, stores=stores, event_bus=EventBus(), ops_history_store=memory_ops_store())
 
 
+def _a_96_well_plate() -> LabwareTemplate:
+    return PlateTemplate("plate", labware_type="Cor_Falcon_96_wellplate_340ul_Fb_Black")
+
+
+def _plate_workflow(lh: LiquidHandler, ran: list[str], wf_name: str, plate: LabwareTemplate):
+    """A workflow file's worth of declarations: its own ``plate`` template, and an action that sites it by that object."""
+
+    @orca.action(device=lh, inputs=[plate], deck_positions={plate: "carrier-7-0"})
+    async def use_plate(ctx: ActionContext) -> None:
+        ran.append(wf_name)
+
+    @orca.method
+    async def use_method(ctx: MethodContext):
+        yield use_plate
+
+    @orca.thread(labware=plate, start="stacker", end="waste")
+    async def plate_journey(ctx: ThreadContext):
+        yield use_method
+
+    @orca.workflow(name=wf_name)
+    def workflow(wf):
+        wf.start(plate_journey)
+
+    return workflow
+
+
+async def _build_two_workflows_that_each_declare_plate(
+    recorder: RecordingLiquidHandlerDriver, ran: list[str], second_plate: LabwareTemplate,
+):
+    stores = package_stores()
+    the_real_device_path().simulate_with("lh", recorder)
+    lh = with_deck_layouts(LiquidHandler(
+        "lh",
+        deck_layout="default",
+    ), write_deck_layouts(stores, "lh", {"default": DECK_CONFIG}))
+    topology = Topology(
+        locations={"stacker": PlatePad("stacker"), "lh": lh, "waste": Storage("waste")},
+        transporters=[_arm(stores)],
+    )
+    build = await orca.build_system(
+        name="TwoFiles", workflow=_plate_workflow(lh, ran, "dp_first", _a_96_well_plate()), topology=topology, stores=stores,
+        event_bus=EventBus(), ops_history_store=memory_ops_store())
+    await add_workflow_template(build.system, _plate_workflow(lh, ran, "dp_second", second_plate))
+    return build
+
+
 _ENDED = (
     ExecutionPhase.FAILED, ExecutionPhase.ABORTED, ExecutionPhase.COMPLETED, ExecutionPhase.PARTIAL_COMPLETED,
 )
+
+
+async def _wait_until_it_stops(
+    runtime: SystemRuntime, record: ExecutionRecord,
+) -> tuple[Execution, ThreadSnapshot | None]:
+    """Poll a submitted execution until it ends or a thread pauses on an error; returns that thread, if any."""
+    execution = runtime._executions[record.id]
+    for _ in range(200):
+        if execution.phase in _ENDED:
+            return execution, None
+        paused = [t for t in runtime.get_execution_detail(record.id).threads if t.pause_reason == "error"]
+        if paused:
+            return execution, paused[0]
+        await asyncio.sleep(0.1)
+    return execution, None
 
 
 async def _run_until_it_stops(build, wf_name: str) -> tuple[SystemRuntime, Execution, ThreadSnapshot | None]:
@@ -166,15 +234,8 @@ async def _run_until_it_stops(build, wf_name: str) -> tuple[SystemRuntime, Execu
     runtime = await memory_runtime(build.system, event_bus=build.event_bus)
     await runtime.start()
     record = await runtime.submit_workflow(wf_name, mode=WorkflowRunMode.CHECK_RUN)
-    execution = runtime._executions[record.id]
-    for _ in range(200):
-        if execution.phase in _ENDED:
-            return runtime, execution, None
-        paused = [t for t in runtime.get_execution_detail(record.id).threads if t.pause_reason == "error"]
-        if paused:
-            return runtime, execution, paused[0]
-        await asyncio.sleep(0.1)
-    return runtime, execution, None
+    execution, paused = await _wait_until_it_stops(runtime, record)
+    return runtime, execution, paused
 
 
 def _refusal(execution: Execution, paused: ThreadSnapshot | None) -> str:
@@ -390,3 +451,121 @@ def test_the_listed_sites_are_the_values_deck_positions_takes() -> None:
     assert "carrier-7-0" in str(refusal)
     assert "lh/carrier-7-0" not in str(refusal)
 
+
+@pytest.mark.slow
+@pytest.mark.asyncio
+@pytest.mark.timeout(120)
+async def test_a_second_workflow_that_declares_the_same_labware_name_keeps_its_deck_site() -> None:
+    """Two workflow files each declare a ``plate`` template. A plate an operator registers carries the first
+    file's template object, and the second file's action still sites it by the template's name."""
+    ran: list[str] = []
+    build = await _build_two_workflows_that_each_declare_plate(RecordingHandler(), ran, _a_96_well_plate())
+    runtime = await memory_runtime(build.system, event_bus=build.event_bus)
+    await runtime.start()
+    try:
+        await runtime.labware.register("plate", location="stacker", confirm=True)
+        record = await runtime.submit_workflow("dp_second", mode=WorkflowRunMode.CHECK_RUN)
+        execution, _paused = await _wait_until_it_stops(runtime, record)
+        assert execution.phase is ExecutionPhase.COMPLETED, [(t.name, t.status, t.last_error, t.waiting_for) for t in runtime.get_execution_detail(record.id).threads]
+        assert ran == ["dp_second"]
+    finally:
+        await runtime.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_a_second_workflow_that_declares_the_same_labware_name_as_another_kind_is_refused() -> None:
+    """The system keeps one template per labware name, so a plate registered as ``plate`` would be the first
+    workflow's 96-well plate while the second workflow's action treated it as a trough plate."""
+    trough = PlateTemplate("plate", labware_type="AGenBio_1_troughplate_190000uL_Fl")
+
+    with pytest.raises(LabwareTemplateConflictError) as refused:
+        await _build_two_workflows_that_each_declare_plate(RecordingHandler(), [], trough)
+
+    message = str(refused.value)
+    assert "workflow 'dp_first'" in message and "workflow 'dp_second'" in message
+    assert "Cor_Falcon_96_wellplate_340ul_Fb_Black" in message and "AGenBio_1_troughplate_190000uL_Fl" in message
+
+
+def test_a_build_refuses_two_workflows_that_declare_one_labware_name_as_different_kinds() -> None:
+    lh = LiquidHandler("lh", deck_layout="default")
+    first = _plate_workflow(lh, [], "dp_first", _a_96_well_plate())
+    second = _plate_workflow(lh, [], "dp_second", PlateTemplate("plate", labware_type="AGenBio_1_troughplate_190000uL_Fl"))
+
+    with pytest.raises(LabwareTemplateConflictError, match="workflow 'dp_first'.*workflow 'dp_second'"):
+        SdkToSystemBuilder._derive_labwares(None, [first, second])
+
+    same_kind = _plate_workflow(lh, [], "dp_third", _a_96_well_plate())
+    assert [lw.name for lw in SdkToSystemBuilder._derive_labwares(None, [first, same_kind])] == ["plate"]
+
+
+def test_a_build_refuses_a_thread_the_workflow_does_not_start_that_declares_a_name_as_another_kind() -> None:
+    lh = LiquidHandler("lh", deck_layout="default")
+    first = _plate_workflow(lh, [], "dp_first", _a_96_well_plate())
+    as_a_trough = PlateTemplate("plate", labware_type="AGenBio_1_troughplate_190000uL_Fl")
+
+    @orca.thread(labware=as_a_trough, start="stacker", end="waste")
+    async def unstarted_journey(ctx: ThreadContext):
+        return
+        yield
+
+    @orca.workflow(name="dp_second")
+    def second(wf):
+        pass
+
+    assert as_a_trough not in [t.labware_template for t in second.thread_templates]
+    with pytest.raises(LabwareTemplateConflictError, match="workflow 'dp_first'.*workflow 'dp_second'"):
+        SdkToSystemBuilder._derive_labwares(None, [first, second])
+
+
+@pytest.mark.asyncio
+async def test_a_refused_submission_leaves_the_registered_workflow_in_place() -> None:
+    """Submitting a workflow never changes what kind of labware a name is, even its own name. The version
+    already registered stays, so a run of it is still possible."""
+    build = await _build_two_workflows_that_each_declare_plate(RecordingHandler(), [], _a_96_well_plate())
+    runtime = await memory_runtime(build.system, event_bus=build.event_bus)
+    lh = build.system.get_device("lh")
+    assert isinstance(lh, LiquidHandler)
+    registered = build.system.get_labware_template("plate")
+    changed = PlateTemplate("plate", labware_type="AGenBio_1_troughplate_190000uL_Fl")
+
+    with pytest.raises(LabwareTemplateConflictError, match="reload the runtime"):
+        await runtime.registry.add_workflow_template(_plate_workflow(lh, [], "dp_second", changed), confirm=True)
+
+    assert {wf.name for wf in runtime.registry.list_workflow_templates()} == {"dp_first", "dp_second"}
+    assert build.system.get_labware_template("plate") is registered
+
+
+@pytest.mark.asyncio
+async def test_a_thread_may_not_declare_a_listed_labware_name_as_another_kind() -> None:
+    """A name registered from a ``reservoirs`` list has no thread, and the rule still holds for it."""
+    build = await _build_two_workflows_that_each_declare_plate(RecordingHandler(), [], _a_96_well_plate())
+    lh = build.system.get_device("lh")
+    assert isinstance(lh, LiquidHandler)
+    build.system.add_labware_template(TroughTemplate("buffer", labware_type="AGenBio_1_troughplate_190000uL_Fl"))
+    as_a_plate = PlateTemplate("buffer", labware_type="AGenBio_1_troughplate_190000uL_Fl")
+
+    with pytest.raises(LabwareTemplateConflictError, match="a TroughTemplate .* a PlateTemplate "):
+        await add_workflow_template(build.system, _plate_workflow(lh, [], "dp_third", as_a_plate))
+
+    assert "dp_third" not in build.system.get_workflow_templates()
+
+
+def _workflow_file_listing(name: str, reservoirs: list[LabwareTemplate]) -> ModuleType:
+    module = ModuleType(f"pkg.workflows.{name}")
+    setattr(module, "reservoirs", reservoirs)
+    return module
+
+
+def _tips(with_tips: bool) -> LabwareTemplate:
+    return TipRackTemplate("tips", labware_type="hamilton_96_tiprack_10uL_filter", with_tips=with_tips)
+
+
+def test_a_package_refuses_two_reservoirs_lists_that_give_one_name_two_kinds() -> None:
+    full = _tips(with_tips=True)
+    first = _workflow_file_listing("first", [full])
+    second = _workflow_file_listing("second", [_tips(with_tips=True)])
+    third = _workflow_file_listing("third", [_tips(with_tips=False)])
+
+    assert _reservoirs_of([first, second]) == [full]
+    with pytest.raises(PackageFileError, match=r"workflows/third\.py.*with tips.*workflows/first\.py.*without tips"):
+        _reservoirs_of([first, third])

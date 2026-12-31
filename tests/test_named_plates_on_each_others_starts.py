@@ -12,7 +12,8 @@ from orca.config import OrcaConfig
 from orca.modes.run_modes import WorkflowRunMode
 from orca.resource_models.resource_pool import ResourcePool
 from orca.runtime.errors import StartLocationsOccupiedError
-from orca.runtime.system_runtime import SystemRuntime, _moves_off
+from orca.runtime.admission import _moves_off
+from orca.runtime.system_runtime import SystemRuntime
 from orca.sdk.events import EventBus
 from orca.sdk.system import ResourceRegistry, SystemMap
 from orca.sdk.workflow import MethodTemplate, WorkflowTemplate
@@ -102,6 +103,8 @@ async def test_two_named_plates_on_each_others_starts_are_refused() -> None:
         await runtime.shutdown()
 
 
+@pytest.mark.slow
+@pytest.mark.timeout(120)
 async def test_a_chain_of_named_plates_that_ends_at_a_free_start_runs() -> None:
     runtime, workflow = await _runtime()
     try:

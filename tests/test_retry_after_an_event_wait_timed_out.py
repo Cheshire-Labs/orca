@@ -1,5 +1,6 @@
 """A thread step that waits for an event and runs out of time pauses; RETRY waits again, and once the event
 comes the thread goes on to its next action and the run finishes."""
+import pytest
 from collections.abc import AsyncGenerator
 
 import orca.orca as orca
@@ -27,6 +28,9 @@ from tests.test_helpers import (
     wait_until,
     wire_system_map,
 )
+
+
+pytestmark = [pytest.mark.slow, pytest.mark.timeout(120)]
 
 
 async def _runtime() -> tuple[SystemRuntime, WorkflowTemplate]:

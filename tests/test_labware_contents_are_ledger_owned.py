@@ -18,6 +18,8 @@ from orca.state.ops_store import IOpsHistoryStore
 import time
 
 import pytest
+
+from orca.modes.run_modes import WorkflowRunMode
 from collections.abc import AsyncGenerator
 
 from orca.resource_models.labware import (
@@ -300,7 +302,7 @@ class TestASecondRunSeesTheFirstRunsPicks:
             state = await runtime.labware.get_tip_state(snap.id)
 
             instance = next(i for i in system.labwares if i.id == snap.id)
-            projected = await instance.driver_well_state()
+            projected = await instance.driver_well_state(WorkflowRunMode.SIM)
 
             assert projected is not None and projected.tips is not None
             present = sorted(p for p, held in projected.tips.items() if held)
@@ -329,7 +331,7 @@ class TestARestartKeepsTheLayout:
             assert sorted(state.positions_present) == ["A2", "B2"]
 
             instance = next(i for i in system_b.labwares if i.id == snap.id)
-            projected = await instance.driver_well_state()
+            projected = await instance.driver_well_state(WorkflowRunMode.SIM)
             assert projected is not None and projected.tips is not None
             present = sorted(p for p, held in projected.tips.items() if held)
             assert present == ["A2", "B2"]
@@ -366,7 +368,7 @@ class TestTheDeclarationIsNeverAReadTimeFallback:
             assert state.positions_present == []
 
             instance = next(i for i in system.labwares if i.id == snap.id)
-            projected = await instance.driver_well_state()
+            projected = await instance.driver_well_state(WorkflowRunMode.SIM)
             assert projected is not None and projected.tips is not None
             assert not any(projected.tips.values())
         finally:
@@ -391,7 +393,7 @@ class TestASkippedSeedIsLoud:
             system.add_labware(unseeded)
 
             with pytest.raises(ContentsUnbound):
-                await unseeded.driver_well_state()
+                await unseeded.driver_well_state(WorkflowRunMode.SIM)
         finally:
             await runtime.shutdown()
 
@@ -415,7 +417,7 @@ class TestASkippedSeedIsLoud:
             seeded = await template.create_instance()
             await seeded.enter_record(system.labware_contents)
 
-            assert await seeded.driver_well_state() is not None
+            assert await seeded.driver_well_state(WorkflowRunMode.SIM) is not None
             assert isinstance(seeded, TipRackInstance)
             assert len(await seeded.next_tips(1)) == 1
         finally:

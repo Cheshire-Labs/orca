@@ -1,11 +1,12 @@
 """Operator device commands that resolve something before they send: served the same way on every server.
 
-Each one runs through `IDeviceCommandRunner`, so it takes the device's external control and lock and is saved
+Each one runs through `IOperatorDeviceCommands`, so it takes the device's external control and lock and is saved
 before it answers. An Operation that replaces a plain command names it in `claims`.
 """
 
 import logging
 import time
+from dataclasses import dataclass
 from collections.abc import AsyncIterator, Iterator, Mapping
 from contextlib import asynccontextmanager, contextmanager
 from typing import ClassVar, Protocol
@@ -16,35 +17,26 @@ from cheshire_drivers.command_table import COMMANDS
 from cheshire_drivers.liquid_handler_models import LabwareStateResponse
 from pydantic import BaseModel, ConfigDict, Field, JsonValue
 
-from orca.gateway.controller.command_pipeline import PartialChannelFailureError
-from orca.operations.error_mapping import pipeline_error, teachpoint_not_found
+from orca.operations.error_mapping import answer_for, operator_answer
+from orca.operator_error import INTERNAL_MESSAGE, ErrorEnvelope
+from orca.device_commands.exceptions import instrument_outcome_of
+from cheshire_drivers.driver_errors import InstrumentOutcome
 from orca.resource_models.command_effects import reach_params
-from orca.resource_models.tube_on_a_deck import TubeOnADeckError
-from orca.resource_models.device_error import GripOutOfRangeError, TeachpointNotFoundError, TipsNotPresentError
-from orca.gateway.controller.exceptions import (
-    CommandExecutionError,
-    CommandNotSavedError,
-    CommandTimeoutError,
-    ConfirmationRequiredError,
-    DeviceError,
-    DeviceLockedError,
-    DeviceOfflineError,
-    InvalidCommandError,
+from orca.device_commands.exceptions import (
+    DeviceUnknownError, InvalidCommandError,
 )
-from orca.gateway.device_command_runner import IDeviceCommandRunner, NamedCommandResult
-from orca.gateway.mode_resolution import refuse_unbuilt
-from orca.gateway.operator_commands import UnreadableDriverAnswerError
-from orca.gateway.registry import DeviceSnapshot
+from orca.runtime.operator.commands import refuse_engine_only_command
+from orca.runtime.operator.runner import IOperatorDeviceCommands, NamedCommandResult
+from orca.device_commands.mode_resolution import refuse_unbuilt
+from orca.device_commands.snapshot import DeviceSnapshot
 from orca.operations.binding import BoundOperation, RestBinding
 from orca.operations.device import LIFECYCLE_OPERATIONS
 from orca.operations.device_commands import (
     ClaimedCommandByNameError,
     LifecycleCommandByNameError,
-    device_error,
     device_not_found,
+    unknown_device,
 )
-from orca.operations.labware import slot_occupied
-from orca.resource_models.device_error import SlotOccupiedError
 from orca.operations.operator_device_models import (
     ASPIRATE,
     BATCH_EXECUTE,
@@ -73,17 +65,17 @@ from orca.operations.operator_device_models import (
     SaveCurrentPositionRequest,
     TransporterCommandResponse,
 )
-from orca.operations.error_codes import ErrorCode
-from orca.operations.protocol import OperationError, message_of
+from orca.operator_error import ErrorCode
+from orca.operations.protocol import OperationError
 from orca.operations.wire_models import TeachpointDTO
-from orca.operations.teachpoints import build_from_wire
+from orca.operations.teachpoints import build_from_wire, dtos_of, refuse_a_gripper_at_on_a_waypoint
 from orca.runtime.deployment_registries import IDeploymentRegistries
 from orca.runtime.facades.device_modes import CAPTURE_IN_SIM_REFUSED
 from orca.resource_models.move_parameters import move_defaults_for_device
 from orca.runtime.runtime_interface import ISystemRuntime
 from orca.runtime.setup_files import SetupEntryExistsError
 from orca.runtime.teachpoint_resolver import TeachpointResolver
-from orca.runtime.teachpoint_wire import validate_coords
+from orca.runtime.teachpoint_wire import InvalidTeachpointCoordsError, validate_coords
 
 logger = logging.getLogger(__name__)
 
@@ -99,35 +91,22 @@ CLAIM_KINDS: dict[str, DeviceKind] = {
 
 @contextmanager
 def answering_for(device_id: str) -> Iterator[None]:
-    """A device failure answers with the code every surface uses for it, naming the device."""
+    """An error written for an operator answers with its code, naming the device. Anything else is left to rise."""
     try:
         yield
-    except DeviceError as exc:
-        raise device_error(exc, device_id) from exc
-    except (TipsNotPresentError, PartialChannelFailureError, TeachpointNotFoundError, GripOutOfRangeError,
-            TubeOnADeckError) as exc:
-        known = pipeline_error(exc)
-        if known is None:
+    except OperationError:
+        raise
+    except Exception as exc:
+        answer = answer_for(exc, device_id)
+        if answer is None:
             raise
-        raise known from exc
-    except SlotOccupiedError as exc:
-        raise slot_occupied(exc) from exc
-    except UnreadableDriverAnswerError as exc:
-        raise OperationError.of(
-            ErrorCode.DRIVER_FAILURE, f"Driver return shape did not match the wire contract: {exc}", device_id=device_id,
-        ) from exc
+        raise answer from exc
 
 
-async def require_kind(devices: IDeviceCommandRunner, device_id: str, kind: DeviceKind) -> DeviceSnapshot:
+async def require_kind(devices: IOperatorDeviceCommands, device_id: str, kind: DeviceKind) -> DeviceSnapshot:
     """The device, refused with the kind's own not-found code when it does not advertise the kind's interface."""
     with answering_for(device_id):
-        try:
-            device = await devices.device(device_id)
-        except RuntimeError as exc:
-            # The connection roster raises RuntimeError when the caller may not see the device.
-            raise OperationError.of(
-                ErrorCode.AUTH_ERROR, str(exc),
-            ) from exc
+        device = await devices.device(device_id)
     if kind.interface is not None and kind.interface not in device.interfaces:
         assert kind.not_found is not None
         raise OperationError.of(
@@ -162,12 +141,7 @@ def claims_name_commands(op_classes: tuple[type, ...]) -> None:
 
 
 async def _resolved(runtime: ISystemRuntime, device_id: str, position_id: str) -> dict[str, JsonValue]:
-    try:
-        return await TeachpointResolver(runtime.teachpoints).resolve(device_id, position_id)
-    except KeyError as exc:
-        raise device_not_found(device_id) from exc
-    except TeachpointNotFoundError as exc:
-        raise teachpoint_not_found(exc) from exc
+    return await TeachpointResolver(runtime.teachpoints).resolve(device_id, position_id)
 
 
 _ARM = "ITransporter"
@@ -175,7 +149,7 @@ _LH = "ILiquidHandler"
 
 
 async def _send(
-    devices: IDeviceCommandRunner, device_id: str, interface: str, name: str, params: Mapping[str, JsonValue],
+    devices: IOperatorDeviceCommands, device_id: str, interface: str, name: str, params: Mapping[str, JsonValue],
 ) -> BaseModel:
     """Run the command `interface` declares under `name`, with its request built from `params`."""
     command = COMMANDS.commands_of(interface)[name]
@@ -189,7 +163,7 @@ def _done(message: str) -> TransporterCommandResponse:
 class TakesTheRunner(BoundOperation, Protocol):
     """An Operation built from the device command runner alone."""
 
-    def __init__(self, *, devices: IDeviceCommandRunner) -> None: ...
+    def __init__(self, *, devices: IOperatorDeviceCommands) -> None: ...
 
 
 class ClaimsCommands(BoundOperation, Protocol):
@@ -207,7 +181,7 @@ class ClaimsAndTakesTheRunner(TakesTheRunner, Protocol):
 class TakesTheRuntimeAndTheRunner(BoundOperation, Protocol):
     """An Operation built from the runtime and the device command runner."""
 
-    def __init__(self, *, runtime: ISystemRuntime, devices: IDeviceCommandRunner) -> None: ...
+    def __init__(self, *, runtime: ISystemRuntime, devices: IOperatorDeviceCommands) -> None: ...
 
 
 class BatchCommand(BaseModel):
@@ -271,7 +245,7 @@ class NamedCommands:
     An operator's hold keeps runs off the device, not the operator: these go through while it is held.
     """
 
-    def __init__(self, runtime: ISystemRuntime, devices: IDeviceCommandRunner, device_id: str) -> None:
+    def __init__(self, runtime: ISystemRuntime, devices: IOperatorDeviceCommands, device_id: str) -> None:
         self._runtime = runtime
         self._devices = devices
         self._device_id = device_id
@@ -282,90 +256,114 @@ class NamedCommands:
         async with self._devices.hold(self._device_id) as held:
             yield type(self)(self._runtime, held, self._device_id)
 
+    @property
+    def device_id(self) -> str:
+        return self._device_id
+
     def name_of(self, command: BatchCommand, device: DeviceSnapshot) -> str:
-        """The name the device is sent, refused when an Operation of its own sends it: a lifecycle command or a claimed one."""
+        """The name the device is sent, refused when it is a reading, a deck write, or sent by an Operation of its own."""
         try:
             name = self._runtime.devices.command_name(self._device_id, command.command)
-        except KeyError as exc:
-            raise device_not_found(self._device_id) from exc
+        except DeviceUnknownError as exc:
+            raise unknown_device(self._device_id) from exc
         if name in COMMANDS.lifecycle_names():
             raise LifecycleCommandByNameError(name, self._device_id, LIFECYCLE_OPERATIONS[name])
+        refuse_engine_only_command(self._device_id, name)
         claimed = claimed_by(name, device)
         if claimed is not None:
             raise ClaimedCommandByNameError(name, self._device_id, claimed.binding)
-        return name
-
-    async def run(self, command: BatchCommand, reason: str | None) -> NamedCommandResult:
-        device = await self._devices.device(self._device_id)
-        name = self.name_of(command, device)
         if reads_a_property(device, name):
             raise InvalidCommandError(
                 f"{name!r} on {self._device_id!r} is a reading, not a command. "
                 f"Read it from GET /api/devices/{self._device_id}."
             )
+        return name
+
+    async def run(self, command: BatchCommand, reason: str | None) -> NamedCommandResult:
+        device = await self._devices.device(self._device_id)
+        name = self.name_of(command, device)
         return await self._devices.run_named(
             self._device_id, name, command.params, timeout_seconds=command.timeout, confirm=command.confirm,
             reason=reason,
         )
 
 
-def named_commands(runtime: ISystemRuntime | None, devices: IDeviceCommandRunner, device_id: str) -> NamedCommands:
+def named_commands(runtime: ISystemRuntime | None, devices: IOperatorDeviceCommands, device_id: str) -> NamedCommands:
     """Commands by name to a device the runner knows; refused while no runtime is built, as the runner refuses."""
     if runtime is None:
         refuse_unbuilt(device_id)
     return NamedCommands(runtime, devices, device_id)
 
 
-def _error_type(exc: DeviceError) -> str:
-    if isinstance(exc, CommandExecutionError):
-        return exc.error_type
-    if isinstance(exc, CommandTimeoutError):
-        # A timeout whose outcome an incident now tracks is still a timeout to a batch reader.
-        return CommandTimeoutError.__name__
-    return type(exc).__name__
+# A command after one of these would act on a record that is missing what happened.
+_STOPS_THE_BATCH = frozenset({ErrorCode.COMMAND_NOT_SAVED, ErrorCode.INTERNAL_ERROR})
+
+
+def _failed(
+    command: BatchCommand, error: ErrorEnvelope, outcome: InstrumentOutcome, started: float,
+) -> BatchCommandResultDTO:
+    return BatchCommandResultDTO(
+        command=command.command, success=False, duration_ms=(time.perf_counter() - started) * 1000,
+        error=error, outcome=outcome,
+    )
 
 
 async def _run_one(named: NamedCommands, command: BatchCommand, reason: str | None) -> BatchCommandResultDTO:
-    """One batch command's outcome. A failure is reported, not raised, so the batch can say how far it got."""
+    """One batch command's outcome. A failure, a refusal or a bug in Orca is reported, not raised, so the batch can say how far it got."""
     started = time.perf_counter()
     try:
         ran = await named.run(command, reason)
-    except DeviceLockedError as exc:
-        return BatchCommandResultDTO(
-            command=command.command, success=False, duration_ms=0.0, error=str(exc), error_type="DeviceLockedError",
-        )
-    except (
-        CommandNotSavedError, ConfirmationRequiredError, DeviceOfflineError, CommandTimeoutError, CommandExecutionError,
-    ) as exc:
-        return BatchCommandResultDTO(
-            command=command.command, success=False, duration_ms=(time.perf_counter() - started) * 1000,
-            error=str(exc), error_type=_error_type(exc),
-        )
-    except (TipsNotPresentError, PartialChannelFailureError) as exc:
-        return BatchCommandResultDTO(
-            command=command.command, success=False, duration_ms=(time.perf_counter() - started) * 1000,
-            error=str(exc), error_type=type(exc).__name__,
-        )
+    except Exception as exc:
+        answer = answer_for(exc, named.device_id)
+        if answer is not None:
+            error = ErrorEnvelope(code=answer.surface_code(), message=answer.message, extras=answer.extras)
+            return _failed(command, error, instrument_outcome_of(exc), started)
+        logger.exception("batch command %r failed on an error no operator answer covers", command.command)
+        # Our own bug may have struck after the device took the command.
+        internal = ErrorEnvelope(code=ErrorCode.INTERNAL_ERROR, message=INTERNAL_MESSAGE)
+        return _failed(command, internal, InstrumentOutcome.UNKNOWN, started)
     return BatchCommandResultDTO(command=command.command, success=True, duration_ms=ran.duration_ms, result=ran.value)
+
+
+@dataclass(frozen=True)
+class FirstFailure:
+    index: int
+    command: str
+    error: ErrorEnvelope
+
+
+@dataclass(frozen=True)
+class BatchRun:
+    results: list[BatchCommandResultDTO]
+    first_failure: FirstFailure | None
+    total_duration_ms: float
+    stopped_before_end: bool
+
+    @property
+    def failed_at_index(self) -> int | None:
+        return None if self.first_failure is None else self.first_failure.index
 
 
 async def run_batch(
     named: NamedCommands, commands: list[BatchCommand], *, stop_on_error: bool, reason: str | None,
-) -> tuple[list[BatchCommandResultDTO], int | None, float]:
+) -> BatchRun:
     """Run the commands in order under one hold."""
     started = time.perf_counter()
     results: list[BatchCommandResultDTO] = []
-    failed_at: int | None = None
+    first_failure: FirstFailure | None = None
     async with named.held() as held:
         for index, command in enumerate(commands):
             result = await _run_one(held, command, reason)
             results.append(result)
-            if not result.success:
-                failed_at = index
-                # Every later command would act on a record missing this one.
-                if stop_on_error or result.error_type == "CommandNotSavedError":
-                    break
-    return results, failed_at, (time.perf_counter() - started) * 1000
+            if result.error is None:
+                continue
+            if first_failure is None:
+                first_failure = FirstFailure(index, command.command, result.error)
+            if stop_on_error or result.error.code in _STOPS_THE_BATCH:
+                break
+    return BatchRun(
+        results, first_failure, (time.perf_counter() - started) * 1000, stopped_before_end=len(results) < len(commands),
+    )
 
 
 class DeviceBatchExecuteOperation:
@@ -375,7 +373,7 @@ class DeviceBatchExecuteOperation:
     Response: ClassVar[type[BaseModel]] = BATCH_EXECUTE.response
     binding: ClassVar[RestBinding] = BATCH_EXECUTE.binding
 
-    def __init__(self, *, runtime: ISystemRuntime | None, devices: IDeviceCommandRunner) -> None:
+    def __init__(self, *, runtime: ISystemRuntime | None, devices: IOperatorDeviceCommands) -> None:
         self._runtime = runtime
         self._devices = devices
 
@@ -387,16 +385,21 @@ class DeviceBatchExecuteOperation:
             # Refused before any command runs, so a batch never stops half-done on a name it could have refused.
             for command in commands:
                 named.name_of(command, device)
-            results, failed_at, total_ms = await run_batch(
+            ran = await run_batch(
                 named, commands,
                 stop_on_error=req.stop_on_error, reason=req.reason,
             )
-        if failed_at is None:
-            return BatchExecuteResponse(success=True, results=results, total_duration_ms=total_ms)
+        failure = ran.first_failure
+        if failure is None:
+            return BatchExecuteResponse(success=True, results=ran.results, total_duration_ms=ran.total_duration_ms)
         # A failed command makes the batch an error; what ran before it rides in the extras.
-        extras = BatchFailureExtras(failed_at_index=failed_at, results=results, total_duration_ms=total_ms)
+        extras = BatchFailureExtras(
+            failed_at_index=failure.index, results=ran.results, total_duration_ms=ran.total_duration_ms,
+            stopped_before_end=ran.stopped_before_end,
+        )
         raise OperationError.of(
-            ErrorCode.BATCH_ERROR, f"batch failed at command {failed_at}", **extras.model_dump(mode="json"),
+            ErrorCode.BATCH_ERROR, f"batch failed at command {failure.index} ({failure.command}): {failure.error.message}",
+            **extras.model_dump(mode="json"),
         )
 
 
@@ -408,7 +411,7 @@ class TransporterMoveToOperation:
     binding: ClassVar[RestBinding] = MOVE_TO.binding
     claims: ClassVar[tuple[tuple[str, str], ...]] = ()
 
-    def __init__(self, *, devices: IDeviceCommandRunner, runtime: ISystemRuntime) -> None:
+    def __init__(self, *, devices: IOperatorDeviceCommands, runtime: ISystemRuntime) -> None:
         self._devices = devices
         self._runtime = runtime
 
@@ -421,13 +424,13 @@ class TransporterMoveToOperation:
 
 
 @asynccontextmanager
-async def _holding(devices: IDeviceCommandRunner, device_id: str) -> AsyncIterator[IDeviceCommandRunner]:
+async def _holding(devices: IOperatorDeviceCommands, device_id: str) -> AsyncIterator[IOperatorDeviceCommands]:
     with answering_for(device_id):
         async with devices.hold(device_id) as held:
             yield held
 
 
-async def _reach(devices: IDeviceCommandRunner, device_id: str, command: str, position_id: str) -> None:
+async def _reach(devices: IOperatorDeviceCommands, device_id: str, command: str, position_id: str) -> None:
     """A pick or place at a site, held across the move. The arm resolves its own taught position, waypoints and grip."""
     # Not a driver request: the runner hands a pick or place to the transporter, which builds the request itself.
     async with _holding(devices, device_id) as held:
@@ -442,7 +445,7 @@ class TransporterPickPlateOperation:
     binding: ClassVar[RestBinding] = PICK_PLATE.binding
     claims: ClassVar[tuple[tuple[str, str], ...]] = (("transporter", "pick_at_coords"),)
 
-    def __init__(self, *, devices: IDeviceCommandRunner) -> None:
+    def __init__(self, *, devices: IOperatorDeviceCommands) -> None:
         self._devices = devices
 
     async def run(self, req: PickPlateRequest) -> TransporterCommandResponse:
@@ -459,7 +462,7 @@ class TransporterPlacePlateOperation:
     binding: ClassVar[RestBinding] = PLACE_PLATE.binding
     claims: ClassVar[tuple[tuple[str, str], ...]] = (("transporter", "place_at_coords"),)
 
-    def __init__(self, *, devices: IDeviceCommandRunner) -> None:
+    def __init__(self, *, devices: IOperatorDeviceCommands) -> None:
         self._devices = devices
 
     async def run(self, req: PlacePlateRequest) -> TransporterCommandResponse:
@@ -476,7 +479,7 @@ class TransporterOpenGripperOperation:
     binding: ClassVar[RestBinding] = OPEN_GRIPPER.binding
     claims: ClassVar[tuple[tuple[str, str], ...]] = (("transporter", "open_gripper"),)
 
-    def __init__(self, *, devices: IDeviceCommandRunner, runtime: ISystemRuntime | None) -> None:
+    def __init__(self, *, devices: IOperatorDeviceCommands, runtime: ISystemRuntime | None) -> None:
         self._devices = devices
         self._runtime = runtime
 
@@ -502,16 +505,13 @@ class LiquidHandlerConfigureDeckOperation:
     binding: ClassVar[RestBinding] = CONFIGURE_DECK.binding
     claims: ClassVar[tuple[tuple[str, str], ...]] = (("liquid_handler", "configure_deck"),)
 
-    def __init__(self, *, devices: IDeviceCommandRunner, runtime: ISystemRuntime) -> None:
+    def __init__(self, *, devices: IOperatorDeviceCommands, runtime: ISystemRuntime) -> None:
         self._devices = devices
         self._runtime = runtime
 
     async def run(self, req: ConfigureDeckRequest) -> ConfigureDeckResponse:
         await require_kind(self._devices, req.device_id, DeviceKind.LIQUID_HANDLER)
-        try:
-            config = await self._runtime.deck_layouts.get(req.device_id, req.layout_name)
-        except KeyError as exc:
-            raise OperationError.of(ErrorCode.LIQUID_HANDLER_NOT_FOUND, message_of(exc), device_id=req.device_id) from exc
+        config = await self._runtime.deck_layouts.get(req.device_id, req.layout_name)
         if config is None:
             raise OperationError.of(
                 ErrorCode.DECK_LAYOUT_NOT_FOUND,
@@ -540,7 +540,7 @@ def _pipetting(route: str, served: OperatorRoute) -> type[ClaimsAndTakesTheRunne
         binding: ClassVar[RestBinding] = served.binding
         claims: ClassVar[tuple[tuple[str, str], ...]] = (("liquid_handler", route),)
 
-        def __init__(self, *, devices: IDeviceCommandRunner) -> None:
+        def __init__(self, *, devices: IOperatorDeviceCommands) -> None:
             self._devices = devices
 
         async def run(self, req: PipettingRequest) -> LiquidHandlerPipettingResponse:
@@ -571,7 +571,7 @@ class SaveCurrentPositionOperation:
     binding: ClassVar[RestBinding] = SAVE_CURRENT_POSITION.binding
 
     def __init__(
-        self, *, devices: IDeviceCommandRunner, runtime: ISystemRuntime | None, registries: IDeploymentRegistries,
+        self, *, devices: IOperatorDeviceCommands, runtime: ISystemRuntime | None, registries: IDeploymentRegistries,
     ) -> None:
         self._devices = devices
         self._runtime = runtime
@@ -597,7 +597,7 @@ class SaveCurrentPositionOperation:
         # A reading missing an axis would store a wrong teachpoint, because missing axes default to 0.0.
         try:
             validate_coords(req.coord_type, position)
-        except ValueError as exc:
+        except InvalidTeachpointCoordsError as exc:
             raise OperationError.of(
                 ErrorCode.POSITION_ERROR, f"device returned an invalid {req.coord_type} position: {exc}", device_id=device_id,
             ) from exc
@@ -610,27 +610,19 @@ class SaveCurrentPositionOperation:
                 access_config_name=req.access_config_name,
                 gateway=req.gateway,
                 orientation=req.orientation,
+                gripper_at=req.gripper_at,
+                site=req.site,
             )
-        except (KeyError, ValueError) as exc:
-            raise _validation_error(message_of(exc), device_id) from exc
-        try:
+            stated = [] if req.gripper_at is None else [teachpoint.position_id]
+            await refuse_a_gripper_at_on_a_waypoint(runtime.teachpoints, device_id, [teachpoint], stated)
             await runtime.teachpoints.add(device_id, teachpoint, reason=req.reason, confirm=True)
-        except KeyError as exc:
-            raise device_not_found(device_id) from exc
         except SetupEntryExistsError as exc:
             raise OperationError.of(
                 ErrorCode.ALREADY_EXISTS, str(exc), device_id=device_id,
             ) from exc
-        except ValueError as exc:
-            raise _validation_error(str(exc), device_id) from exc
         logger.info("saved current position as teachpoint '%s' for device %s (%s)", req.position_id, device_id, req.coord_type)
-        return TeachpointDTO.from_value(device_id, teachpoint)
-
-
-def _validation_error(message: str, device_id: str) -> OperationError:
-    return OperationError.of(
-        ErrorCode.VALIDATION_ERROR, message, device_id=device_id,
-    )
+        [dto] = await dtos_of(runtime.teachpoints, device_id, [teachpoint])
+        return dto
 
 
 DEVICE_COMMAND_RUNNER_OPERATIONS: tuple[type[TakesTheRunner], ...] = (

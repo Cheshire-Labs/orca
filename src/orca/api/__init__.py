@@ -1,6 +1,7 @@
 """The public package for serving Orca's REST API."""
 
-from orca.api.errors import ErrorEnvelope, error_response, install_error_handlers
+from orca.api.errors import error_response, install_error_handlers
+from orca.operator_error import ErrorEnvelope
 from orca.api.event_feed import EventFeed
 from orca.api.health import health_router
 from orca.api.generic_catalog import GenericOperationCatalog, check_run_holding, with_runtime

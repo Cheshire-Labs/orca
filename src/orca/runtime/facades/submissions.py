@@ -20,6 +20,7 @@ and terminates.
 
 from typing import Iterator, Mapping, Protocol, Sequence
 
+from orca.workflow_models.labware_group import ADOPTED_GROUP_ID
 from orca.runtime.danger import DangerLevel, dangerous
 from orca.runtime.execution import Execution, StopOutcome
 from orca.runtime.execution_record import ExecutionRecord
@@ -27,6 +28,8 @@ from orca.runtime.execution_phase import ExecutionPhase
 from orca.workflow_models.labware_group import LabwareGroup
 from orca.modes.run_modes import WorkflowRunMode
 from orca.runtime.facade_interfaces import ISubmissionFacade
+from orca.runtime.start_plan_lines import StartPlan
+from orca.runtime.errors import SubmissionNotFoundError
 from orca.runtime.status_models import SubmissionCloseResult, SubmissionSnapshot
 from orca.workflow_models.submission import Submission
 from orca.workflow_models.submission_modes import BatchMode
@@ -56,6 +59,17 @@ class ISubmissionRuntimeAccess(Protocol):
         mode: WorkflowRunMode | None = None,
         sim_speedup: float | None = None,
     ) -> Submission: ...
+
+    async def plan_starts(
+        self,
+        workflow: WorkflowTemplate,
+        groups: Sequence[LabwareGroup] = (),
+        variables: Mapping[str, OptionValue] | None = None,
+        batch_mode: BatchMode = BatchMode.STANDALONE,
+        deployment_profile: str | None = None,
+        mode: WorkflowRunMode | None = None,
+        sim_speedup: float | None = None,
+    ) -> StartPlan: ...
 
     def close_execution(self, execution_id: str) -> ExecutionPhase: ...
 
@@ -130,6 +144,22 @@ class SubmissionFacade(ISubmissionFacade):
             sim_speedup=sim_speedup,
         )
         return _snapshot(submission)
+
+    async def plan(
+        self, *,
+        workflow_name: str,
+        groups: tuple[LabwareGroup, ...] = (),
+        variables: dict[str, OptionValue] | None = None,
+        batch_mode: BatchMode = BatchMode.STANDALONE,
+        deployment_profile: str | None = None,
+        mode: WorkflowRunMode | None = None,
+        sim_speedup: float | None = None,
+    ) -> StartPlan:
+        return await self._runtime.plan_starts(
+            self._runtime.system.get_workflow_template(workflow_name),
+            groups=groups, variables=variables, batch_mode=batch_mode,
+            deployment_profile=deployment_profile, mode=mode, sim_speedup=sim_speedup,
+        )
 
     @dangerous(
         name="submission.submit_method",
@@ -232,7 +262,7 @@ class SubmissionFacade(ISubmissionFacade):
             for submission in execution.submissions:
                 if submission.id == submission_id:
                     return submission
-        raise KeyError(f"No submission with id '{submission_id}'")
+        raise SubmissionNotFoundError(submission_id)
 
 
 def _snapshot(submission: Submission) -> SubmissionSnapshot:
@@ -240,7 +270,7 @@ def _snapshot(submission: Submission) -> SubmissionSnapshot:
         id=submission.id,
         execution_id=submission.execution_id,
         workflow_name=submission.workflow_name,
-        group_count=len(submission.groups),
+        group_count=sum(1 for group in submission.groups if group.id != ADOPTED_GROUP_ID),
         status=submission.status,
         batch_mode=submission.batch_mode,
         submitted_at=submission.submitted_at.isoformat(),

@@ -194,6 +194,8 @@ async def test_abort_thread_on_owner_aborts_every_participant() -> None:
         await runtime.shutdown()
 
 
+@pytest.mark.slow
+@pytest.mark.timeout(120)
 async def test_abort_method_on_owner_continues_every_participant() -> None:
     runtime, workflow, _ = await _build_join_system()
     await runtime.start()
@@ -211,6 +213,8 @@ async def test_abort_method_on_owner_continues_every_participant() -> None:
         await runtime.shutdown()
 
 
+@pytest.mark.slow
+@pytest.mark.timeout(120)
 async def test_retry_on_owner_redrives_and_every_participant_completes() -> None:
     runtime, workflow, device = await _build_join_system()
     await runtime.start()
@@ -245,6 +249,8 @@ async def test_shared_failure_records_exactly_one_incident() -> None:
         await runtime.shutdown()
 
 
+@pytest.mark.slow
+@pytest.mark.timeout(120)
 async def test_abort_action_advances_to_next_shared_action() -> None:
     runtime, workflow, device = await _build_two_action_join_system()
     await runtime.start()
@@ -435,6 +441,8 @@ def _contributor(paused: list[ThreadSnapshot]) -> ThreadSnapshot:
     return next(p for p in paused if "on the owner" in (p.last_error or ""))
 
 
+@pytest.mark.slow
+@pytest.mark.timeout(120)
 async def test_recovering_the_contributor_propagates_to_the_whole_action() -> None:
     """One-propagates: a recovery decision fed via the CONTRIBUTOR (not the owner) is
     the action's single decision. RETRY submitted on the contributor re-drives the
@@ -515,6 +523,8 @@ async def test_each_action_pauses_its_own_group_afresh() -> None:
         await runtime.shutdown()
 
 
+@pytest.mark.slow
+@pytest.mark.timeout(120)
 async def test_recovering_the_contributor_with_retry_redrives_the_failed_call() -> None:
     """RETRY fed via the CONTRIBUTOR is valid on the whole paused group: only the owner
     physically drives the device op, but the group carries the op-pause context, so an

@@ -25,7 +25,7 @@ from tests.sdk_features.kit import (
 )
 from tests.test_helpers import wait_until
 
-pytestmark = [pytest.mark.asyncio, pytest.mark.timeout(180)]
+pytestmark = [pytest.mark.asyncio, pytest.mark.timeout(180), pytest.mark.slow]
 
 
 class _QueueForTheNextReceiver:
@@ -45,7 +45,7 @@ async def test_each_overflow_calls_the_strategy_once_and_goes_where_it_routes() 
     strategy = _QueueForTheNextReceiver()
     receiver_full = asyncio.Event()
     workflow = capacity_workflow(
-        lab, transfers, capacity=CapacityPolicy(max_contributions=2), overflow_strategy=strategy,
+        lab, transfers, capacity=CapacityPolicy(max_uses=2), overflow_strategy=strategy,
         hold_transfer=(1, receiver_full), on_either_handler=True,
     )
     world = await build_world(lab, workflow)

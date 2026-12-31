@@ -8,13 +8,23 @@ Acquisition variant determines how the engine obtains the physical labware.
 from dataclasses import dataclass, field
 from typing import Union
 
+from orca.operator_error import ErrorCode, InvalidRequestError
 
-class AcquisitionValidationError(ValueError):
+
+class AcquisitionValidationError(InvalidRequestError, ValueError):
     """Raised at submit time when a member's Acquisition cannot be satisfied.
 
     Example: BarcodeAcquisition whose barcode is not in the labware service, or
     LocationAcquisition whose source_location does not exist in the topology.
     """
+
+    code = ErrorCode.VALIDATION_ERROR
+
+
+class LabwareGroupRefusedError(InvalidRequestError, ValueError):
+    """A submitted labware group that cannot be built as stated."""
+
+    code = ErrorCode.VALIDATION_ERROR
 
 
 @dataclass(frozen=True)
@@ -41,6 +51,9 @@ class LocationAcquisition:
 Acquisition = Union[PoolAcquisition, BarcodeAcquisition, LocationAcquisition]
 
 
+# The group a submission with no groups runs under.
+ADOPTED_GROUP_ID = "operator-placed"
+
 @dataclass(frozen=True)
 class LabwareGroupMember:
     """One labware participant in a group, keyed by the @orca.thread function name."""
@@ -61,14 +74,14 @@ class LabwareGroup:
 
     def __post_init__(self) -> None:
         if ":" in self.id:
-            raise ValueError(
+            raise LabwareGroupRefusedError(
                 f"LabwareGroup id {self.id!r} must not contain ':'; it delimits "
                 "the internal labware slot key."
             )
         seen: set[str] = set()
         for m in self.members:
             if m.thread_template_name in seen:
-                raise ValueError(
+                raise LabwareGroupRefusedError(
                     f"LabwareGroup has duplicate member for thread template "
                     f"'{m.thread_template_name}'"
                 )

@@ -14,8 +14,6 @@ timed-out step, or a not-yet-started execution all map to not-found.
 from orca.operations.binding import RestBinding
 from typing import ClassVar
 from pydantic import BaseModel
-from orca.operations.error_codes import ErrorCode
-from orca.operations.protocol import OperationError
 from orca.runtime.runtime_interface import ISystemRuntime
 from orca.operations.manual_step_models import (
     ConfirmManualStepRequest,
@@ -35,19 +33,9 @@ class ConfirmManualStepOperation:
         self._runtime = runtime
 
     async def run(self, req: ConfirmManualStepRequest) -> ConfirmManualStepResponse:
-        try:
-            await self._runtime.submissions.confirm_manual_step(
-                req.execution_id, req.step_id, reason=req.reason, confirm=True,
-            )
-        except KeyError as exc:
-            raise OperationError.of(
-                ErrorCode.MANUAL_STEP_NOT_FOUND,
-                f"manual step {req.step_id!r} not found in execution "
-                f"{req.execution_id!r}; run 'manual-step list' to see "
-                "pending steps",
-                execution_id=req.execution_id,
-                step_id=req.step_id,
-            ) from exc
+        await self._runtime.submissions.confirm_manual_step(
+            req.execution_id, req.step_id, reason=req.reason, confirm=True,
+        )
         return ConfirmManualStepResponse(
             execution_id=req.execution_id, step_id=req.step_id,
         )
@@ -64,14 +52,7 @@ class ListPendingManualStepsOperation:
     async def run(
         self, req: ListPendingManualStepsRequest,
     ) -> ListPendingManualStepsResponse:
-        try:
-            records = self._runtime.list_pending_manual_steps(req.execution_id)
-        except KeyError as exc:
-            raise OperationError.of(
-                ErrorCode.EXECUTION_NOT_FOUND,
-                f"execution {req.execution_id!r} not found",
-                execution_id=req.execution_id,
-            ) from exc
+        records = self._runtime.list_pending_manual_steps(req.execution_id)
         return ListPendingManualStepsResponse(
             pending=tuple(PendingManualStepDTO.from_record(r) for r in records),
         )

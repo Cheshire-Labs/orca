@@ -76,6 +76,10 @@ def set_grip_profile(
     resource_width: Optional[float] = typer.Option(
         None, "--resource-width", help="Jaw separation on this labware's skirt.",
     ),
+    resource_length: Optional[float] = typer.Option(
+        None, "--resource-length",
+        help="Jaw separation on this labware's skirt when it is held by ROW_A or ROW_LAST, across its length.",
+    ),
     resource_height: Optional[float] = typer.Option(None, "--resource-height"),
     travel_margin: Optional[float] = typer.Option(None, "--travel-margin"),
     jaw_opening: Optional[float] = typer.Option(None, "--jaw-opening"),
@@ -83,12 +87,10 @@ def set_grip_profile(
         None, "--plate-present-margin",
         help="How far above a nest this labware still reads as present, in mm.",
     ),
-    z_offset: Optional[float] = typer.Option(
-        None, "--z-offset", help="Grip height relative to what a position was taught with.",
-    ),
     grip_distance_from_top: Optional[float] = typer.Option(
         None, "--grip-distance-from-top",
-        help="How far below its top this labware is gripped, in mm.",
+        help="How far below its top this labware is gripped, in mm. Arms grip it higher or lower than the teaching "
+             "plate by the difference.",
     ),
     speed: Optional[float] = typer.Option(
         None, "--speed", help="Percent of full speed.",
@@ -104,17 +106,18 @@ def set_grip_profile(
 
     The approach fields (access type, clearance, z above, grasp offset) are not
     here: a teachpoint supplies them for every move and resolves after this layer,
-    so change them on the access config it references. For one labware at one
-    position, use a per-labware override on the teachpoint instead.
+    so change them on the access config it references. Nor is z offset: it is
+    worked out from the resource height and grip distance from top. For one
+    labware at one position, use a per-labware override on the teachpoint instead.
     """
     try:
         patch = MoveParameterPatch.model_validate({
             "resource_width": resource_width,
+            "resource_length": resource_length,
             "resource_height": resource_height,
             "travel_margin": travel_margin,
             "jaw_opening": jaw_opening,
             "plate_present_margin": plate_present_margin,
-            "z_offset": z_offset,
             "grip_distance_from_top": grip_distance_from_top,
             "speed": speed,
         })

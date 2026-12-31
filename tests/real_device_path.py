@@ -17,7 +17,7 @@ from cheshire_drivers.device_setup import BUILTIN_CLIENT, DeviceSetup
 
 from orca.driver_management.device_factory_context import use_device_factory
 from orca.driver_management.device_factory_protocol import DeviceDriver, IDeviceDriverProvider
-from orca.gateway.mode_resolution import HasSystem, ResourceLookup
+from orca.device_commands.mode_resolution import HasSystem, ResourceLookup
 from orca.resource_models.resources import IResource
 from orca.gateway.device_gateway import DeviceGateway
 from orca.gateway.in_process_client import InProcessClient
@@ -28,7 +28,8 @@ from orca.runtime.device_assignment import assign_devices, interfaces_from_setup
 from orca.runtime.runtime_interface import ISystemRuntime
 from orca.runtime.server_events import ServerEvents
 from orca.system.system_interface import ISystem
-from orca.runtime.startup import CheckRunDevices, DeviceConnections, PackageSetupStoreFactory, build_check_run_devices
+from orca.runtime.startup import CheckRunDevices, PackageSetupStoreFactory, build_check_run_devices
+from orca.runtime.server_parts import DeviceConnections
 from orca.runtime.store_factory import default_package_root
 
 

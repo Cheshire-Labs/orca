@@ -10,6 +10,10 @@ class RunLabwareItem(BaseModel):
 
     model_config = ConfigDict(frozen=True, extra="forbid")
     thread_template_name: str
+    position_id: str | None = Field(
+        default=None,
+        description="One of the thread's start positions, to load that one only. None loads every start position.",
+    )
     volume_ul: float | None = Field(
         default=None, ge=0,
         description="uL in every well of a plate, in a trough's pool, or in a tube. None leaves the workflow's own figure.",
@@ -49,8 +53,9 @@ class OccupiedRunSpot(BaseModel):
     labware_name: str
     labware_template_name: str
     same_template: bool = Field(
-        description="True when the labware there is of the thread's own labware template; a run can use it "
-                    "only if no run has used it. False means it must be removed before this thread's labware is loaded.",
+        description="True when the labware there is of the thread's own labware template; a run takes it "
+                    "only if no run has used it, or if the submission names its barcode. False means it must be "
+                    "removed before this thread's labware is loaded.",
     )
 
 

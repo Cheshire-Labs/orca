@@ -33,6 +33,7 @@ from typer._click import Context as ClickContext
 from orca.cli import output, resolve
 from orca.cli.control_plane import ControlPlaneError
 from orca.cli.output import OutputMode
+from orca.cli.shared import STATE, parse_vars
 from orca.variables.errors import OptionValue
 
 
@@ -75,7 +76,7 @@ def _hide_cloud_verbs_in_help() -> bool:
     if not _argv_is_help_invocation():
         # `hidden=` only changes --help output, so a command that prints none skips every probe.
         return False
-    from orca.cli.backend import _daemon_reachable, cloud_backend_installed  # avoid import cycle at app load
+    from orca.cli.backend import _daemon_reachable, cloud_backend_installed
     if not cloud_backend_installed():
         return True
     flag_value = _backend_signal_from_argv()
@@ -121,7 +122,7 @@ def _hide_local_verbs_in_help() -> bool:
         return False
     if not (os.environ.get("ORCA_CLOUD_URL") and os.environ.get("ORCA_CLOUD_API_KEY")):
         return False
-    from orca.cli.backend import _daemon_reachable  # avoid import cycle at app load
+    from orca.cli.backend import _daemon_reachable
     return not _daemon_reachable()
 
 
@@ -167,18 +168,6 @@ app = typer.Typer(
     rich_markup_mode="rich",
     pretty_exceptions_show_locals=False,
 )
-
-
-# -- Global context (set by root callback, read by verbs) ---------------------
-
-
-class _GlobalState:
-    force: bool = False
-    verbose: bool = False
-    backend: str | None = None  # None = use precedence (env/config/auto); else "local" or "cloud"
-
-
-STATE = _GlobalState()
 
 
 @app.callback()
@@ -244,35 +233,6 @@ def version() -> None:
         output.emit_json({"version": v})
     elif output.get_mode() != OutputMode.QUIET:
         typer.echo(f"orca {v}")
-
-
-def parse_vars(vars_str: str) -> dict[str, OptionValue]:
-    """Parse `--vars KEY=VAL,KEY2=VAL2` into a dict. Best-effort value typing."""
-    if not vars_str.strip():
-        return {}
-    result: dict[str, OptionValue] = {}
-    for pair in vars_str.split(","):
-        if "=" not in pair:
-            output.fail(
-                f"invalid --vars entry {pair!r}; expected KEY=VALUE",
-                code=output.EXIT_USAGE,
-            )
-        k, _, v = pair.partition("=")
-        k = k.strip()
-        v = v.strip()
-        if v.lower() == "true":
-            result[k] = True
-        elif v.lower() == "false":
-            result[k] = False
-        else:
-            try:
-                result[k] = int(v)
-            except ValueError:
-                try:
-                    result[k] = float(v)
-                except ValueError:
-                    result[k] = v
-    return result
 
 
 _TERMINAL_STATES = {"completed", "partial_completed", "failed", "aborted"}
@@ -349,7 +309,6 @@ def run(
         return
 
     # Poll until terminal or timeout.
-    from orca.cli.execution import error_paused_threads
     output.info(f"waiting up to {timeout}s for completion...")
     deadline = time.time() + timeout
     final = record
@@ -359,7 +318,7 @@ def run(
         # execution non-terminal forever (it waits for an operator). Detect
         # it so --wait fails fast with a recover hint instead of burning the
         # whole timeout on a poll that can never reach a terminal state.
-        paused = error_paused_threads(final)
+        paused = final.error_paused_threads()
         if paused:
             t = paused[0]
             in_call = (

@@ -1,6 +1,6 @@
 """Shared build for a workflow whose entry labware is placed by hand.
 
-`start=pad1, end=pad1` with a one-device method, in both spellings of a
+`start=pad1, end=pad1` (or `end=pad2`) with a one-device method, in both spellings of a
 hand-placed entry: bare `start=pad_loc` and explicit
 `start=(pad_loc, MANUAL_PLACE)`. Several suites need this exact shape, so
 it lives here rather than in whichever test file happened to build it first.
@@ -85,6 +85,7 @@ async def _build_manual_place_system(
     leave_in_place: bool = False,
     *,
     labware_service: ILabwareService | None = None,
+    end_name: str = "pad1",
 ) -> ISystem:
     """One-device workflow with a `start=pad1, end=pad1` ManualPlace entry thread.
 
@@ -96,6 +97,8 @@ async def _build_manual_place_system(
     the same intent: bare `start=pad_loc` and `start=(pad_loc, MANUAL_PLACE)`.
 
     `leave_in_place` keeps the plate on the system at its end; otherwise SIM takes it away.
+
+    `end_name="pad2"` ends the plate off its start pad, so more than one plate can wait on pad1.
     """
     if plate_name is None:
         plate_name = f"plate_{workflow_name}"
@@ -103,12 +106,12 @@ async def _build_manual_place_system(
     registry = ResourceRegistry()
     shaker = create_test_device("shaker1")
     registry.add_resource(shaker)
-    transporter = create_test_transporter("robot1", ["shaker1", "pad1"])
+    transporter = create_test_transporter("robot1", ["shaker1", "pad1", "pad2"])
     registry.add_resource(transporter)
     pool = ResourcePool("shaker1", [shaker])
     registry.add_resource_pool(pool)
     system_map = SystemMap(registry)
-    await wire_system_map(system_map, devices={"shaker1": shaker}, pads=["pad1"])
+    await wire_system_map(system_map, devices={"shaker1": shaker}, pads=["pad1", "pad2"])
 
     @orca.action(device=pool, inputs=[plate])
     async def shake_action(ctx: ActionContext) -> None:
@@ -126,7 +129,9 @@ async def _build_manual_place_system(
         (pad_loc, MANUAL_PLACE) if explicit_manual_place else pad_loc
     )
 
-    @orca.thread(labware=plate, start=start_arg, end=(pad_loc, LEAVE_IN_PLACE) if leave_in_place else pad_loc)
+    end_loc = system_map.get_location(end_name)
+
+    @orca.thread(labware=plate, start=start_arg, end=(end_loc, LEAVE_IN_PLACE) if leave_in_place else end_loc)
     async def plate_thread(
         ctx: ThreadContext,
     ) -> AsyncGenerator[MethodTemplate, None]:

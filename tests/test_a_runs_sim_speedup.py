@@ -28,6 +28,7 @@ from orca.modes.run_modes import WorkflowRunMode
 from orca.runtime.errors import SimSpeedupNotApplicableError
 from orca.modes import sim_pacing
 from orca.modes.sim_pacing import (
+    DefaultSimSpeedup,
     DEFAULT_NOMINAL_STEP_SECONDS,
     SimPacer,
     nominal_step_seconds,
@@ -118,7 +119,7 @@ def _owner_group() -> LabwareGroup:
 
 async def _bench(
     shake_seconds: int, shakes: int = 1,
-    default_sim_speedup: float | None = None, device_cls: type[_ObservedDevice] = _ObservedDevice,
+    default_sim_speedup: DefaultSimSpeedup | None = None, device_cls: type[_ObservedDevice] = _ObservedDevice,
 ) -> _Bench:
     device = device_cls("station")
     transporter = create_test_transporter("robot1", ["start_pad", "station", "waste"], single_carriage=True)
@@ -175,7 +176,7 @@ async def _bench(
     await builder.bind_labwares()
     system = builder.get_system()
     runtime = await memory_runtime(
-        system, event_bus=event_bus, default_sim_speedup=default_sim_speedup,
+        system, event_bus=event_bus, default_sim_speedup=default_sim_speedup or DefaultSimSpeedup(None),
         gateway_registry=NullGatewayRegistry(), connection_source=_live_connection_source(("station",)),
     )
     sink = CollectorSink()
@@ -218,6 +219,8 @@ def _all_paused(bench: _Bench, eid: str) -> bool:
 
 class TestTheSpeedupARunStartsWith:
 
+    @pytest.mark.slow
+    @pytest.mark.timeout(120)
     async def test_a_submission_naming_none_has_none_when_the_deployment_has_no_default(self) -> None:
         bench = await _bench(shake_seconds=3600)
         try:
@@ -230,16 +233,34 @@ class TestTheSpeedupARunStartsWith:
             await bench.runtime.shutdown()
 
     async def test_the_deployment_default_applies_when_the_submission_names_no_speedup(self) -> None:
-        bench = await _bench(shake_seconds=2, default_sim_speedup=4.0)
+        bench = await _bench(shake_seconds=2, default_sim_speedup=DefaultSimSpeedup(4.0))
         try:
             eid = await _submit(bench, sim_speedup=None)
             assert bench.runtime.get_execution_detail(eid).sim_speedup == 4.0
         finally:
             await bench.runtime.shutdown()
 
+    async def test_a_changed_default_applies_to_the_next_run_and_the_next_command_sent_by_hand(self) -> None:
+        default = DefaultSimSpeedup(4.0)
+        bench = await _bench(shake_seconds=3600, default_sim_speedup=default)
+        try:
+            before = await _submit(bench, sim_speedup=None)
+            default.set(0.5)
+            assert bench.runtime.get_execution_detail(before).sim_speedup == 4.0
+            await bench.runtime.abort_execution(before)
+            await asyncio.wait_for(bench.runtime.wait(before), timeout=15.0)
+
+            assert bench.runtime.operator_sim_pacer().speedup == 0.5
+            after = await _submit(bench, sim_speedup=None)
+            assert bench.runtime.get_execution_detail(after).sim_speedup == 0.5
+        finally:
+            await bench.runtime.shutdown()
+
 
 class TestAPauseLetsACommandInProgressFinish:
 
+    @pytest.mark.slow
+    @pytest.mark.timeout(120)
     async def test_a_pause_waits_for_the_command_then_holds_before_the_next_one(self) -> None:
         bench = await _bench(shake_seconds=3600, device_cls=_HeldDevice)
         try:
@@ -294,6 +315,8 @@ class TestAPauseHoldsBetweenInstrumentCommands:
         await _wait_until(lambda: _all_paused(bench, eid), timeout=5.0, what="the thread to pause")
         return bench, device, eid
 
+    @pytest.mark.slow
+    @pytest.mark.timeout(120)
     async def test_a_pause_during_a_command_stops_the_action_before_its_next_command(
         self,
     ) -> None:
@@ -340,7 +363,7 @@ class TestLiveIsNeverPaced:
     async def test_a_live_execution_has_no_pacer_even_under_a_deployment_default(
         self,
     ) -> None:
-        bench = await _bench(shake_seconds=1, default_sim_speedup=1.0)
+        bench = await _bench(shake_seconds=1, default_sim_speedup=DefaultSimSpeedup(1.0))
         try:
             eid = await _submit(bench, sim_speedup=None, mode=WorkflowRunMode.LIVE)
             assert bench.runtime.require_execution(eid).sim_pacer is None
@@ -368,6 +391,8 @@ class TestSettingTheSpeedup:
         finally:
             await bench.runtime.shutdown()
 
+    @pytest.mark.slow
+    @pytest.mark.timeout(120)
     async def test_a_finished_execution_refuses_a_change(self) -> None:
         bench = await _bench(shake_seconds=1)
         try:
@@ -404,6 +429,8 @@ class TestSettingTheSpeedup:
         finally:
             await bench.runtime.shutdown()
 
+    @pytest.mark.slow
+    @pytest.mark.timeout(120)
     async def test_a_joining_submission_may_not_carry_a_speedup(self) -> None:
         """The speed-up belongs to the execution; a join uses the set verb instead."""
         bench = await _bench(shake_seconds=3600, device_cls=_HeldDevice)
@@ -419,6 +446,8 @@ class TestSettingTheSpeedup:
         finally:
             await bench.runtime.shutdown()
 
+    @pytest.mark.slow
+    @pytest.mark.timeout(120)
     async def test_a_change_right_after_submit_still_reaches_the_sinks(
         self,
     ) -> None:

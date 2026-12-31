@@ -18,7 +18,7 @@ endpoint for these on the CLI, so they require full UUIDs (same precedent as
 import typer
 
 from orca.cli import output, resolve
-from orca.cli.app import STATE
+from orca.cli.shared import STATE
 from orca.cli.backend import get_client
 
 

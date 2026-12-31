@@ -23,7 +23,7 @@ from orca.resource_models.labware import LabwareInstance
 from orca.workflow_models.labware_state import (
     InMemoryLabwareRegistry, LabwareState,
 )
-from orca.runtime.recoverable_timeout import recoverable_timeout_coordinator
+from orca.device_commands.time_limit import recoverable_timeout_coordinator
 from orca.workflow_models.labware_threads.executing_labware_thread import (
     ExecutingLabwareThread,
 )

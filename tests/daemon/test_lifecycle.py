@@ -50,6 +50,11 @@ def test_read_corrupt_json_returns_none(pid_file: Path) -> None:
     assert read_pid_file(pid_file) is None
 
 
+def test_read_a_file_that_is_not_utf8_returns_none(pid_file: Path) -> None:
+    pid_file.write_bytes(b"\xff\xfe not text")
+    assert read_pid_file(pid_file) is None
+
+
 def test_read_valid_json_wrong_shape_returns_none(pid_file: Path) -> None:
     """JSON that parses but doesn't match DaemonInfo schema must return None."""
     pid_file.write_text(json.dumps({"unexpected": "shape"}))

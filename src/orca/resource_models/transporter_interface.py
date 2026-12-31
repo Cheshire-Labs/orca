@@ -1,5 +1,7 @@
 from orca.resource_models.location import Location
+from cheshire_drivers.plate_side import PlateSide
 from cheshire_drivers.teachpoints import Teachpoint
+from orca.resource_models.arm_paths import ReachPath
 from orca.resource_models.labware_placeable_interface import IPlateMover
 from orca.resource_models.resources import IInitializable, IResource
 from orca.resource_models.tracked_lock import TrackedLock
@@ -36,12 +38,12 @@ class ITransporter(IResource, IInitializable, IPlateMover, ABC):
         raise NotImplementedError
 
     @abstractmethod
-    async def pick(self, location: Location) -> None:
+    async def pick(self, location: Location, through: PlateSide | None = None, *, path: ReachPath) -> None:
         """Pick the labware currently at `location` into the gripper."""
         raise NotImplementedError
 
     @abstractmethod
-    async def place(self, location: Location) -> None:
+    async def place(self, location: Location, through: PlateSide | None = None, *, path: ReachPath) -> None:
         """Place the labware in the gripper down at `location`."""
         raise NotImplementedError
 

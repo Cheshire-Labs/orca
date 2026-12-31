@@ -22,9 +22,9 @@ import pytest
 
 from tests.real_device_path import on_its_own_device_path
 
-from tests.example_builds import build_smc
+from tests.example_builds import package_setup_stores, build_smc
 from tests.thread_recorder import ThreadRecorder
-from tests.test_helpers import assert_translator_carriage_pairs, execution_outcome, state_every_liquid_handler_head_empty
+from tests.test_helpers import assert_translator_carriage_pairs, execution_outcome
 from orca.modes.run_modes import WorkflowRunMode
 from tests.memory_activity import close_memory_activity, memory_runtime
 
@@ -32,7 +32,7 @@ from tests.memory_activity import close_memory_activity, memory_runtime
 @pytest.mark.asyncio
 async def test_reused_tip_rack_is_held_open_by_declared_feeders() -> None:
     """tips_384 is one rack reused across actions owned by plate_1 AND neut_plate.
-    Both must declare ``contributes_to=["tips_384"]`` so its slot stays open via
+    Both must declare ``uses=["tips_384"]`` so its slot stays open via
     the FEEDER path (held open for the declared consumers' whole multi-second
     lifetimes). Without the declaration it falls to the worker-quiescence
     fallback, which closes the slot on a momentary no-live-worker snapshot and,
@@ -63,13 +63,12 @@ class SmcRunResult:
 async def _run_smc_with_a_recorder() -> SmcRunResult:
     smc = await build_smc()
     assert smc.workflow is not None
-    runtime = await memory_runtime(smc.system, event_bus=smc.event_bus)
+    runtime = await memory_runtime(smc.system, event_bus=smc.event_bus, package_setup=package_setup_stores("examples.smc_assay"))
     recorder = ThreadRecorder()
     runtime.register_plugin(recorder)
 
     await runtime.start()
 
-    await state_every_liquid_handler_head_empty(runtime)
     submission = await runtime.submit(smc.workflow, mode=WorkflowRunMode.CHECK_RUN)
     await execution_outcome(runtime, submission, timeout=900.0)
     await runtime.shutdown()

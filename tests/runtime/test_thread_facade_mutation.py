@@ -68,7 +68,7 @@ class TestAbortMethod:
     async def test_abort_method_rejects_thread_not_in_execution(self) -> None:
         facade, _runtime, system = _make_facade(["other-thread"])
 
-        with pytest.raises(KeyError, match="not part of execution"):
+        with pytest.raises(KeyError, match="not found in execution"):
             await facade.abort_method(
                 "exec-1", "missing-thread", method_name="incubate",
                 reason="bench requested abort", confirm=True,
@@ -142,7 +142,7 @@ class TestLockEviction:
 
         facade, runtime, _system = _make_facade(["t1"])
 
-        with pytest.raises(KeyError, match="not part of execution"):
+        with pytest.raises(KeyError, match="not found in execution"):
             await facade.recover(
                 "exec-1", "missing-thread", RecoveryDecision.RETRY, confirm=True,
             )

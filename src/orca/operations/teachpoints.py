@@ -1,22 +1,21 @@
 """Teachpoints on a transporter. Every route but delete needs a built runtime."""
 
-from collections.abc import Mapping
+from collections.abc import Collection, Mapping, Sequence
 from typing import ClassVar
 
+from cheshire_drivers.plate_side import DEFAULT_GRIPPER_AT, PlateSide
 from cheshire_drivers.move_parameters import MoveParameterPatch
 from cheshire_drivers.teachpoints import Teachpoint
 from pydantic import BaseModel, JsonValue
 
 from orca.operations.binding import RestBinding
 from orca.operations.catalog_models import NoContent
-from orca.operations.device_commands import device_not_found
-from orca.operations.error_codes import ErrorCode
-from orca.operations.protocol import OperationError, message_of
+from orca.operator_error import ErrorCode, InvalidRequestError, OperatorError
+from orca.operations.protocol import OperationError
+from orca.operator_error import message_of
 from orca.operations.wire_models import TeachpointDTO
 from orca.runtime.danger import record_audit
-from orca.runtime.errors import NotATransporterError
 from orca.runtime.facades.teachpoints import DELETE_TEACHPOINT
-from orca.resource_models.move_parameters import MoveParameterEditRefused
 from orca.runtime.facade_interfaces import IAccessConfigFacade, ITeachpointFacade
 from orca.runtime.runtime_interface import ISystemRuntime
 from orca.runtime.setup_files import SetupEntryExistsError
@@ -41,18 +40,17 @@ from orca.operations.teachpoint_models import (
 )
 
 
-def no_such_transporter(exc: KeyError, device_id: str) -> OperationError:
-    """422 `validation_error` for a device that is not a transporter, else 404 `device_not_found`."""
-    if isinstance(exc, NotATransporterError):
-        return validation_error(message_of(exc), device_id)
-    return device_not_found(device_id)
-
-
 def validation_error(message: str, device_id: str | None = None, **extras: JsonValue) -> OperationError:
     """`validation_error`, for a teachpoint refused before it reaches storage."""
     if device_id is not None:
         extras["device_id"] = device_id
     return OperationError.of(ErrorCode.VALIDATION_ERROR, message, **extras)
+
+
+class TeachpointRefusedError(InvalidRequestError, ValueError):
+    """A teachpoint that cannot be built as sent: an unknown access config, or fields the teachpoint refuses."""
+
+    code = ErrorCode.VALIDATION_ERROR
 
 
 def _not_found(message: str, device_id: str) -> OperationError:
@@ -81,25 +79,59 @@ async def build_from_wire(
     access_config_name: str | None,
     gateway: str | None,
     orientation: str | None,
-    taught_with: str | None = None,
     by_labware: Mapping[str, MoveParameterPatch] | None = None,
+    gripper_at: PlateSide | None = None,
+    site: str | None = None,
 ) -> Teachpoint:
-    """Look up the access config by name, then build. Raises KeyError or ValueError."""
+    """Look up the access config by name, then build. ``gripper_at`` left out is COLUMN_1. Raises TeachpointRefusedError."""
     access = None
     if access_config_name is not None:
         access = await access_configs.get(access_config_name)
         if access is None:
-            raise ValueError(f"AccessConfig {access_config_name!r} not found; create it first")
-    return build_teachpoint(
-        coord_type=coord_type,
-        position_id=position_id,
-        coords=coords,
-        access=access,
-        orientation=orientation,
-        gateway=gateway,
-        taught_with=taught_with,
-        by_labware=by_labware,
-    )
+            raise TeachpointRefusedError(f"AccessConfig {access_config_name!r} not found; create it first")
+    try:
+        return build_teachpoint(
+            coord_type=coord_type,
+            position_id=position_id,
+            coords=coords,
+            access=access,
+            orientation=orientation,
+            gateway=gateway,
+            by_labware=by_labware,
+            gripper_at=DEFAULT_GRIPPER_AT if gripper_at is None else gripper_at,
+            site=site,
+        )
+    except OperatorError:
+        raise
+    except ValueError as exc:
+        # The teachpoint model checks the caller's fields, and it lives in cheshire-drivers, so it raises ValueError.
+        raise TeachpointRefusedError(message_of(exc)) from exc
+
+
+class GripperAtOnAWaypointError(InvalidRequestError, ValueError):
+    code = ErrorCode.VALIDATION_ERROR
+
+    def __init__(self, names: Sequence[str]) -> None:
+        super().__init__(
+            f"{', '.join(repr(name) for name in names)} reach no site, so they are waypoints, and a waypoint has no "
+            "gripper_at. Leave gripper_at out, or name the site the teachpoint reaches with site."
+        )
+
+
+async def refuse_a_gripper_at_on_a_waypoint(
+    teachpoints: ITeachpointFacade, device_id: str, written: Sequence[Teachpoint], stated: Collection[str],
+) -> None:
+    """Raises GripperAtOnAWaypointError when a teachpoint in ``stated``, the ones whose write named a gripper_at,
+    reaches no site once ``written`` is saved."""
+    named = sorted((await teachpoints.waypoints(device_id, written)) & set(stated))
+    if named:
+        raise GripperAtOnAWaypointError(named)
+
+
+async def dtos_of(teachpoints: ITeachpointFacade, device_id: str, values: Sequence[Teachpoint]) -> list[TeachpointDTO]:
+    """The wire rows for ``values``, a waypoint's with no gripper_at."""
+    waypoints = await teachpoints.waypoints(device_id)
+    return [TeachpointDTO.from_value(device_id, tp, waypoint=tp.position_id in waypoints) for tp in values]
 
 
 class ListTeachpointsOperation:
@@ -113,14 +145,12 @@ class ListTeachpointsOperation:
     async def run(self, req: ListTeachpointsRequest) -> TeachpointListResponse:
         if req.device_id is None:
             rows = await self._teachpoints.list_all()
-            return TeachpointListResponse([TeachpointDTO.from_value(d, tp) for d, tp in rows])
-        try:
-            teachpoints = await self._teachpoints.list(req.device_id)
-        except KeyError as exc:
-            raise no_such_transporter(exc, req.device_id) from exc
-        return TeachpointListResponse(
-            [TeachpointDTO.from_value(req.device_id, tp) for tp in teachpoints],
-        )
+            dtos: list[TeachpointDTO] = []
+            for device_id in dict.fromkeys(d for d, _tp in rows):
+                dtos.extend(await dtos_of(self._teachpoints, device_id, [tp for d, tp in rows if d == device_id]))
+            return TeachpointListResponse(dtos)
+        teachpoints = await self._teachpoints.list(req.device_id)
+        return TeachpointListResponse(await dtos_of(self._teachpoints, req.device_id, teachpoints))
 
 
 class GetTeachpointOperation:
@@ -132,13 +162,11 @@ class GetTeachpointOperation:
         self._teachpoints = runtime.teachpoints
 
     async def run(self, req: GetTeachpointRequest) -> TeachpointDTO:
-        try:
-            teachpoint = await self._teachpoints.get(req.device_id, req.name)
-        except KeyError as exc:
-            raise no_such_transporter(exc, req.device_id) from exc
+        teachpoint = await self._teachpoints.get(req.device_id, req.name)
         if teachpoint is None:
             raise _no_such_teachpoint(req.device_id, req.name)
-        return TeachpointDTO.from_value(req.device_id, teachpoint)
+        [dto] = await dtos_of(self._teachpoints, req.device_id, [teachpoint])
+        return dto
 
 
 class UpdateTeachpointOperation:
@@ -153,38 +181,30 @@ class UpdateTeachpointOperation:
         self._access_configs = access_configs
 
     async def run(self, req: UpdateTeachpointRequest) -> TeachpointDTO:
-        try:
-            existing = await self._teachpoints.get(req.device_id, req.name)
-        except KeyError as exc:
-            raise no_such_transporter(exc, req.device_id) from exc
+        existing = await self._teachpoints.get(req.device_id, req.name)
         if existing is None:
             raise _no_such_teachpoint(req.device_id, req.name)
         coord_type = coord_type_for(existing)
-        try:
-            validate_coords(coord_type, req.coords)
-        except ValueError as exc:
-            raise validation_error(str(exc)) from exc
-        try:
-            teachpoint = await build_from_wire(
-                self._access_configs,
-                position_id=req.name,
-                coord_type=coord_type,
-                coords=req.coords,
-                access_config_name=(
-                    req.access_config_name if req.update_access_config else existing.access_config_name
-                ),
-                gateway=req.gateway if req.update_gateway else existing.gateway,
-                orientation=req.orientation if req.update_orientation else existing.orientation,
-                taught_with=req.taught_with if req.update_taught_with else existing.taught_with,
-                by_labware=existing.by_labware,
-            )
-        except (KeyError, ValueError) as exc:
-            raise validation_error(message_of(exc), req.device_id) from exc
-        try:
-            await self._teachpoints.update(req.device_id, teachpoint, reason=req.reason, confirm=True)
-        except KeyError as exc:
-            raise _no_such_teachpoint(req.device_id, req.name) from exc
-        return TeachpointDTO.from_value(req.device_id, teachpoint)
+        validate_coords(coord_type, req.coords)
+        teachpoint = await build_from_wire(
+            self._access_configs,
+            position_id=req.name,
+            coord_type=coord_type,
+            coords=req.coords,
+            access_config_name=(
+                req.access_config_name if req.update_access_config else existing.access_config_name
+            ),
+            gateway=req.gateway if req.update_gateway else existing.gateway,
+            orientation=req.orientation if req.update_orientation else existing.orientation,
+            by_labware=existing.by_labware,
+            gripper_at=req.gripper_at if req.update_gripper_at else existing.gripper_at,
+            site=req.site if req.update_site else existing.site,
+        )
+        stated = [teachpoint.position_id] if req.update_gripper_at else []
+        await refuse_a_gripper_at_on_a_waypoint(self._teachpoints, req.device_id, [teachpoint], stated)
+        await self._teachpoints.update(req.device_id, teachpoint, reason=req.reason, confirm=True)
+        [dto] = await dtos_of(self._teachpoints, req.device_id, [teachpoint])
+        return dto
 
 
 class SetLabwareOverrideOperation:
@@ -198,18 +218,12 @@ class SetLabwareOverrideOperation:
         self._teachpoints = runtime.teachpoints
 
     async def run(self, req: SetLabwareOverrideRequest) -> TeachpointDTO:
-        try:
-            teachpoint = await self._teachpoints.apply_labware_override(
-                req.device_id, req.name, req.labware_type,
-                req.set, req.clear, reason=req.reason, confirm=True,
-            )
-        except KeyError as exc:
-            raise _not_found(message_of(exc), req.device_id) from exc
-        except MoveParameterEditRefused as exc:
-            raise OperationError.of(
-                ErrorCode.VALIDATION_ERROR, str(exc), fields=list(exc.fields),
-            ) from exc
-        return TeachpointDTO.from_value(req.device_id, teachpoint)
+        teachpoint = await self._teachpoints.apply_labware_override(
+            req.device_id, req.name, req.labware_type,
+            req.set, req.clear, reason=req.reason, confirm=True,
+        )
+        [dto] = await dtos_of(self._teachpoints, req.device_id, [teachpoint])
+        return dto
 
 
 class ClearLabwareOverrideOperation:
@@ -223,12 +237,9 @@ class ClearLabwareOverrideOperation:
         self._teachpoints = runtime.teachpoints
 
     async def run(self, req: ClearLabwareOverrideRequest) -> NoContent:
-        try:
-            dropped = await self._teachpoints.clear_labware_override(
-                req.device_id, req.name, req.labware_type, reason=req.reason, confirm=True,
-            )
-        except KeyError as exc:
-            raise _not_found(message_of(exc), req.device_id) from exc
+        dropped = await self._teachpoints.clear_labware_override(
+            req.device_id, req.name, req.labware_type, reason=req.reason, confirm=True,
+        )
         if not dropped:
             raise _not_found(
                 f"Teachpoint {req.name!r} on device {req.device_id!r} has no "
@@ -253,12 +264,9 @@ class DeleteTeachpointOperation:
 
     async def run(self, req: DeleteTeachpointRequest) -> NoContent:
         if self._runtime is not None:
-            try:
-                deleted = await self._runtime.teachpoints.delete(
-                    req.device_id, req.name, reason=req.reason, confirm=True,
-                )
-            except KeyError as exc:
-                raise no_such_transporter(exc, req.device_id) from exc
+            deleted = await self._runtime.teachpoints.delete(
+                req.device_id, req.name, reason=req.reason, confirm=True,
+            )
         else:
             deleted = await self._delete_from_the_file(req)
         if not deleted:

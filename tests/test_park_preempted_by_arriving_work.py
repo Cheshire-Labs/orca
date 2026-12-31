@@ -307,7 +307,7 @@ async def _build_contended_park_system() -> tuple[
         start=system_map.get_location("start_plate"),
         end=system_map.get_location("end_plate"),
         func=_plate_thread,
-        contributes_to=["rack"],
+        uses=["rack"],
     )
     rack_thread = ThreadTemplate(
         labware_template=rack,

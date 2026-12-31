@@ -5,6 +5,7 @@ in the stacker output, waiting for the handler, so the reagent cannot come out. 
 deadlock. The plate in the output moves aside to a pad, the output is kept for the reagent, and
 the run finishes. One plate moves per deadlock.
 """
+from cheshire_drivers.plate_side import PlateSide
 import asyncio
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -13,7 +14,9 @@ from unittest.mock import patch
 
 import pytest
 
+from orca.runtime.runtime_state import LastStop
 from orca.modes.run_modes import WorkflowRunMode
+from orca.resource_models.arm_paths import ReachPath
 from orca.resource_models.labware import LabwareInstance
 from orca.resource_models.location import Location
 from orca.runtime.labware_service import LabwareService
@@ -21,7 +24,7 @@ from orca.runtime.labware_store import InMemoryLabwareStore
 from orca.runtime.stall_detector import SystemStallError
 from orca.runtime.startup import STALL_CHECK_INTERVAL_SECONDS
 from orca.runtime.system_runtime import SystemRuntime
-from orca.sdk.build import SystemBuild
+from orca.runtime.system_build import SystemBuild
 from orca.system.reservation_manager.location_reservation import LocationReservation
 from orca.workflow_models.actions.move_handler import MoveHandler
 from tests.memory_activity import memory_ops_store
@@ -95,18 +98,18 @@ def _the_shared_stacker_deadlock(runtime: SystemRuntime) -> Iterator[_ArmLog]:
             await wait_until(the_second_sample_is_out, timeout=10.0, message="the second sample never came out")
         return await acquire(handler, thread_id, labware, location)
 
-    async def logged_pick(location: Location) -> None:
+    async def logged_pick(location: Location, through: PlateSide | None, path: ReachPath) -> None:
         assert location.labware is not None
         if not first_sample and location.position_id == _STACKER_OUTPUT:
             first_sample.append(location.labware.name)
         carrying.append((location.labware.name, location.position_id))
-        await pick(location)
+        await pick(location, through, path)
 
-    async def logged_place(location: Location) -> None:
+    async def logged_place(location: Location, through: PlateSide | None, path: ReachPath) -> None:
         if log.never_put_down_on_a_pad and location.position_id in _PADS:
             log.carrying_a_plate_aside.set()
             await asyncio.Event().wait()
-        await place(location)
+        await place(location, through, path)
         plate, source = carrying.pop()
         log.carries.append((plate, source, location.position_id))
 
@@ -130,11 +133,11 @@ def _new_lab() -> _Lab:
 
 async def _started_on_one_stacker(
     groups: int, *, parking_pads: tuple[str, ...] | None = None, pads_no_arm_reaches: tuple[str, ...] = (),
-    lab: _Lab | None = None, after_reload: bool = False, stall_check_interval: float = STALL_CHECK_INTERVAL_SECONDS,
+    lab: _Lab | None = None, last_stop: LastStop = LastStop.RESTART, stall_check_interval: float = STALL_CHECK_INTERVAL_SECONDS,
 ) -> tuple[_Lab, SystemBuild, SystemRuntime]:
     lab = lab if lab is not None else _new_lab()
     build, runtime = await _started(
-        _shared_stacker(groups), lab, reagent_stacker="stacker", after_reload=after_reload,
+        _shared_stacker(groups), lab, reagent_stacker="stacker", last_stop=last_stop,
         stall_check_interval=stall_check_interval, parking_pads=parking_pads, pads_no_arm_reaches=pads_no_arm_reaches,
     )
     return lab, build, runtime
@@ -153,6 +156,8 @@ def _assert_one_plate_moved_per_deadlock_and_the_reagent_came_out_next(log: _Arm
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("groups", [2, 3, 4, 5])
+@pytest.mark.slow
+@pytest.mark.timeout(120)
 async def test_every_group_finishes_and_one_plate_moves_aside_per_deadlock(groups: int) -> None:
     lab, build, runtime = await _started_on_one_stacker(groups)
     try:
@@ -196,6 +201,8 @@ async def test_with_only_a_pad_no_arm_reaches_the_run_pauses() -> None:
 
 
 @pytest.mark.asyncio
+@pytest.mark.slow
+@pytest.mark.timeout(120)
 async def test_a_reload_while_the_plate_is_carried_aside_leaves_the_next_run_working() -> None:
     lab, build, runtime = await _started_on_one_stacker(2)
     try:
@@ -205,7 +212,7 @@ async def test_a_reload_while_the_plate_is_carried_aside_leaves_the_next_run_wor
             await runtime.submit(template, groups=_groups(_shared_stacker(2), 0, range(2)), mode=WorkflowRunMode.SIM)
             await asyncio.wait_for(log.carrying_a_plate_aside.wait(), timeout=20.0)
             await runtime.shutdown()
-        _, build, runtime = await _started_on_one_stacker(2, lab=lab, after_reload=True)
+        _, build, runtime = await _started_on_one_stacker(2, lab=lab, last_stop=LastStop.RELOAD)
         await runtime.labware.clear_all_labware(reason="the interrupted run's plates were taken off the deck", confirm=True)
         # The shutdown can cancel a dispense, and a fresh run refuses the faulted stacker until someone looks at it.
         await runtime.devices.clear_fault("stacker", reason="the operator looked at the stacker", confirm=True)
@@ -218,6 +225,8 @@ async def test_a_reload_while_the_plate_is_carried_aside_leaves_the_next_run_wor
 
 
 @pytest.mark.asyncio
+@pytest.mark.slow
+@pytest.mark.timeout(120)
 async def test_a_sample_waiting_for_a_handler_another_execution_is_using_is_left_in_the_output() -> None:
     """The other execution's action is running, so the wait is slow, not stuck: nothing moves aside."""
     lab, build, runtime = await _started_on_one_stacker(1)
@@ -242,6 +251,8 @@ async def test_a_sample_waiting_for_a_handler_another_execution_is_using_is_left
 
 
 @pytest.mark.asyncio
+@pytest.mark.slow
+@pytest.mark.timeout(120)
 async def test_a_deadlock_across_two_executions_is_broken_the_same_way() -> None:
     """One execution's sample holds the handler and waits for its reagent. The other execution's
     sample fills the output."""

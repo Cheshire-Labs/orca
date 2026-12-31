@@ -76,7 +76,14 @@ _DC_DTO_PAIRS = [
 
 
 # check_run is read from the execution's record, not from ExecutionDetail.
-_FIELDS_NOT_ON_THE_DATACLASS = {GetExecutionDetailResponse: {"check_run"}}
+# error_paused_thread_count is counted from the detail's threads when the list row is built.
+_FIELDS_NOT_ON_THE_DATACLASS = {
+    GetExecutionDetailResponse: {"check_run"},
+    ExecutionRecordModel: {"error_paused_thread_count"},
+    MethodTemplateDTO: {"labware"},
+}
+# A labware's orientation goes on the wire as two fields: turned at a site, held_by in a gripper.
+_FIELDS_SPLIT_ON_THE_WIRE = {LabwareSnapshotModel: {"orientation": {"turned", "held_by"}}}
 
 
 @pytest.mark.parametrize(("dc_cls", "dto_cls"), _DC_DTO_PAIRS)
@@ -84,7 +91,9 @@ def test_dto_fields_match_dataclass_fields(
     dc_cls: type, dto_cls: type,
 ) -> None:
     """Every (dataclass, DTO) pair must have exactly matching field names."""
-    dc_fields = {f.name for f in dataclasses.fields(dc_cls)}
+    split = _FIELDS_SPLIT_ON_THE_WIRE.get(dto_cls, {})
+    dc_fields = {f.name for f in dataclasses.fields(dc_cls) if f.name not in split}
+    dc_fields |= {wire for wires in split.values() for wire in wires}
     dto_fields = set(dto_cls.model_fields)
     missing_in_dto = dc_fields - dto_fields
     extra_in_dto = dto_fields - dc_fields - _FIELDS_NOT_ON_THE_DATACLASS.get(dto_cls, set())
@@ -235,7 +244,7 @@ def test_failure_policy_method_template_dto_wire_is_name_string() -> None:
 
     assert dto.failure_policy is FailurePolicy.PAUSE
     payload = json.loads(dto.model_dump_json())
-    assert payload == {"workflow_name": "assay", "name": "shake_2hr", "failure_policy": "PAUSE"}
+    assert payload == {"workflow_name": "assay", "name": "shake_2hr", "failure_policy": "PAUSE", "labware": None}
 
 
 def test_failure_policy_method_template_dto_abort_wire() -> None:
@@ -248,7 +257,7 @@ def test_failure_policy_method_template_dto_abort_wire() -> None:
     dto = MethodTemplateDTO.from_dc(snap)
     assert dto.failure_policy is FailurePolicy.ABORT
     payload = json.loads(dto.model_dump_json())
-    assert payload == {"workflow_name": "assay", "name": "read_endpoint", "failure_policy": "ABORT"}
+    assert payload == {"workflow_name": "assay", "name": "read_endpoint", "failure_policy": "ABORT", "labware": None}
 
 
 def test_failure_policy_validator_accepts_name_string() -> None:
@@ -320,7 +329,7 @@ def test_teachpoint_dto_emits_flat_coords() -> None:
         access=None,
         gateway=None,
     )
-    cart_dto = TeachpointDTO.from_value("robot1", cartesian)
+    cart_dto = TeachpointDTO.from_value("robot1", cartesian, waypoint=False)
     assert cart_dto.coord_type == "cartesian"
     assert "type" not in cart_dto.coords
     assert "orientation" not in cart_dto.coords
@@ -335,7 +344,7 @@ def test_teachpoint_dto_emits_flat_coords() -> None:
         access=None,
         gateway=None,
     )
-    joint_dto = TeachpointDTO.from_value("robot1", joint)
+    joint_dto = TeachpointDTO.from_value("robot1", joint, waypoint=False)
     assert joint_dto.coord_type == "joint"
     assert "type" not in joint_dto.coords
     assert joint_dto.coords["gripper"] == 6.0

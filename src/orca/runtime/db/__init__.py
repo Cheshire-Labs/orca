@@ -1,6 +1,6 @@
 """orca-core persistence layer: engine-agnostic SQLAlchemy foundation."""
 
-from orca.runtime.db.base import Base, utc_now
+from orca.runtime.db.base import Base
 from orca.runtime.db.engine import (
     apply_sqlite_pragmas,
     create_all_tables,
@@ -17,7 +17,6 @@ from orca.runtime.db.models import (
 
 __all__ = [
     "Base",
-    "utc_now",
     "apply_sqlite_pragmas",
     "create_all_tables",
     "create_tables",

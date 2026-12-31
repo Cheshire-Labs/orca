@@ -8,7 +8,7 @@ ExecutingMethod, and ExecutingWorkflow without circular imports.
 Reuse of the active receiver requires BOTH gates to pass: the spawn callback
 tests ``can_continue and slot.has_room()``. It is a conjunction, not a
 precedence -- either one saying no sends the contribution to the overflow
-strategy, so a permissive can_continue does NOT override max_contributions
+strategy, so a permissive can_continue does NOT override max_uses
 (nor the reverse).
 
 Under-fill (declared N, only M<N arrive) strands no receiver, whichever loop it
@@ -44,7 +44,7 @@ class CapacityPolicy:
     """Per-slot capacity declaration attached via `wf.thread(thread, capacity=...)`.
 
     BOTH GATES MUST PASS to reuse the active receiver: the spawn callback tests
-    ``can_continue and slot.has_room()``. So max_contributions=N is an upper
+    ``can_continue and slot.has_room()``. So max_uses=N is an upper
     bound, not a guarantee -- a labware reporting can_continue()=False (e.g.
     TipRackInstance with no tips_present in the ops history, or a registered
     can_continue_fn) overflows to a fresh receiver with far fewer than N
@@ -54,13 +54,13 @@ class CapacityPolicy:
     a contribution already bound to this receiver whose action has not run yet.
     """
 
-    max_contributions: int
+    max_uses: int
     overflow_action: OverflowAction = OverflowAction.NEW
 
     def __post_init__(self) -> None:
-        if self.max_contributions <= 0:
+        if self.max_uses <= 0:
             raise ValueError(
-                f"max_contributions must be > 0, got {self.max_contributions}"
+                f"max_uses must be > 0, got {self.max_uses}"
             )
 
 

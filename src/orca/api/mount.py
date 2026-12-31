@@ -17,7 +17,8 @@ from orca.api.interfaces import (
     OperationEntry,
 )
 from orca.operations.binding import FileAnswer, RestBinding, check_binding, operation_id_of
-from orca.operations.error_mapping import known_operation_error
+from orca.api.request_fields import named_by
+from orca.operations.error_mapping import answer_for
 from orca.operations.operator_device import claims_name_commands
 from orca.api.errors import envelope_of
 from orca.operations.protocol import OperationError
@@ -178,7 +179,7 @@ def _mount(
         try:
             result = await entry.build(context).run(payload)
         except Exception as exc:
-            known = known_operation_error(exc)
+            known = answer_for(exc, named_by(payload, "device_id"))
             if known is None:
                 raise
             raise to_http(known) from exc

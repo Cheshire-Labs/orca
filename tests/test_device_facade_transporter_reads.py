@@ -10,15 +10,15 @@ The step an operator's initialize runs after the command resolves either kind
 too, and an unknown name answers `device_not_found`.
 """
 
+from tests.operation_answers import answered
 from orca.config import OrcaConfig
 from collections.abc import AsyncGenerator
 
 import pytest
 
-from orca.gateway.controller.exceptions import DeviceUnknownError
+from orca.device_commands.exceptions import DeviceUnknownError
 from orca.operations.device import InitializeDeviceOperation
 from orca.operations.device_models import InitializeDeviceRequest
-from orca.operations.protocol import OperationError
 from tests.runtime.operator_calls import recording_runner
 
 import orca.orca as orca
@@ -119,11 +119,11 @@ async def test_get_supported_commands_returns_descriptors_for_transporter() -> N
     assert descriptors == []
 
 
-async def test_unknown_device_name_raises_keyerror() -> None:
+async def test_an_unknown_device_name_is_refused_as_not_found() -> None:
     system = await _build_system()
     runtime = await memory_runtime(system, gateway_registry=NullGatewayRegistry())
 
-    with pytest.raises(KeyError):
+    with pytest.raises(DeviceUnknownError):
         await runtime.devices.get_device_status("does_not_exist")
 
 
@@ -144,7 +144,7 @@ async def test_initialize_of_an_unknown_device_is_not_found() -> None:
     runtime = await memory_runtime(system, gateway_registry=NullGatewayRegistry())
     runner = recording_runner(fails_with=DeviceUnknownError("does_not_exist"))
 
-    with pytest.raises(OperationError) as refused:
+    with answered("does_not_exist") as refused:
         await InitializeDeviceOperation(runtime=runtime, devices=runner).run(
             InitializeDeviceRequest(device_id="does_not_exist"),
         )

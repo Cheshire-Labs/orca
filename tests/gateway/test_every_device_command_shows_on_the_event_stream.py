@@ -13,14 +13,14 @@ from pydantic import JsonValue
 from orca.events.execution_context import DeviceCommandContext
 from orca.events.runtime_event import RuntimeEvent
 from orca.gateway.controller import DeviceController
-from orca.gateway.controller.command_events import one_command
-from orca.gateway.controller.command_pipeline import DeviceCommandPipeline
-from orca.modes.sim_pacing import SimPacer, current_sim_pacer
+from orca.device_commands.events import one_command
+from orca.device_commands.pipeline import DeviceCommandPipeline
+from orca.modes.sim_pacing import DefaultSimSpeedup, SimPacer, current_sim_pacer
 from orca.modes.run_modes import RunningThread, current_execution_id, current_thread
-from orca.gateway.controller.exceptions import CommandExecutionError, CommandNotSavedError, DeviceLockedError
-from orca.gateway.operator_commands import OperatorControl, OperatorDeviceCommands
+from orca.device_commands.exceptions import CommandExecutionError, CommandNotSavedError, DeviceLockedError
+from orca.runtime.operator.commands import OperatorControl, OperatorDeviceCommands
 from orca.operations.error_mapping import error_label
-from orca.gateway.registry.snapshot import DeviceSnapshot
+from orca.device_commands.snapshot import DeviceSnapshot
 from orca.modes.run_modes import WorkflowRunMode
 from orca.runtime.server_events import ServerEvents
 from orca.runtime.sinks import CollectorSink
@@ -252,7 +252,7 @@ async def test_an_operator_command_refused_before_the_device_shows_failed_with_i
     events.add_sink(sink)
     controller = MagicMock()
     controller.command_events = events
-    runner = OperatorDeviceCommands(gateway_with(controller=controller), lambda: None)
+    runner = OperatorDeviceCommands(gateway_with(controller=controller), lambda: None, error_label)
 
     with pytest.raises(DeviceLockedError):
         await runner.run_named("shaker_1", "shake", {"speed": 500})
@@ -445,10 +445,13 @@ async def test_a_command_no_run_paces_states_no_speed_up() -> None:
     assert [c.sim_speedup for c in _contexts(sink)] == [None, None]
 
 
-async def _sent_speedup(mode: WorkflowRunMode, default_sim_speedup: float | None) -> float | None:
+async def _sent_speedup(mode: WorkflowRunMode, default_sim_speedup: float | None, changed_to: float | None = None) -> float | None:
     """The speed-up a shake in `mode` carries to orca-client when no run paces it."""
     tracker, connections = _connected()
-    controller = new_controller(tracker, connections, default_sim_speedup=default_sim_speedup)
+    default = DefaultSimSpeedup(default_sim_speedup)
+    controller = new_controller(tracker, connections, default_sim_speedup=default)
+    if changed_to is not None:
+        default.set(changed_to)
     task = asyncio.create_task(controller.execute_command(
         "shaker_1", "shake", {"speed": 500.0, "duration": 1.0}, timeout_seconds=30, effective_mode=mode,
     ))
@@ -463,6 +466,10 @@ async def _sent_speedup(mode: WorkflowRunMode, default_sim_speedup: float | None
 async def test_a_simulated_device_no_run_paces_waits_at_the_servers_default_speed_up() -> None:
     """A device set to sim inside a LIVE run is still paced by its simulator, as it is for a command sent by hand."""
     assert await _sent_speedup(WorkflowRunMode.SIM, default_sim_speedup=2.0) == 2.0
+
+
+async def test_a_default_changed_while_the_server_runs_paces_the_next_command() -> None:
+    assert await _sent_speedup(WorkflowRunMode.SIM, default_sim_speedup=2.0, changed_to=0.5) == 0.5
 
 
 async def test_a_live_device_is_never_paced() -> None:

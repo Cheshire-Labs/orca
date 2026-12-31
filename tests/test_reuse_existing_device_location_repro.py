@@ -71,7 +71,7 @@ async def test_reuse_existing_on_device_location_does_not_self_collide(caplog) -
     dev1 = system_map.resolve_journey_location("dev1")
 
     @orca.thread(labware=plate_main, start=pad1, end=pad1,
-                 contributes_to=["reservoir"])
+                 uses=["reservoir"])
     async def main_thread(
         ctx: ThreadContext,
     ) -> AsyncGenerator[IMethodTemplate, None]:

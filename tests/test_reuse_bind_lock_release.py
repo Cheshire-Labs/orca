@@ -1,18 +1,7 @@
-"""Review item L8: `_resolve_reuse_bind` must release `spawn_lock`
-BEFORE the slow `await self._labware_service.register(fresh)` call.
+"""A reuse bind claims its spot under the spot's lock and lets go of the lock before the slow store write.
 
-On a DB-backed labware store, `register()` is a network round-trip.
-Holding the per-Location spawn_lock across that I/O serializes every
-spawn-bind dispatch on the location -- even ones for different threads
-that would have bound to the freshly-claimed labware. The lock only
-needs to span the read-check-claim window: once
-`Location.initialize_labware(fresh)` writes `_labware = fresh`, the next
-contender's `start_loc.labware is not None` check sees the new labware
-and binds.
-
-This test instruments a slow `ILabwareStore.register` and asserts the
-lock is released the moment the slot claim is visible, BEFORE the I/O
-completes.
+The read, the store lookup and the claim are one step, so two binds on one spot share one labware. The store
+write after the claim runs outside the lock, so a slow database does not hold up other spawns on the spot.
 """
 
 import asyncio
@@ -64,6 +53,7 @@ def _make_thread_template(template_name: str, start_loc: Location) -> Any:
     tt.start_reuse_existing = True
     tt.labware_template = _make_labware_template(template_name)
     tt.start_location = start_loc
+    tt.start_locations = [start_loc]
     return tt
 
 
@@ -97,16 +87,14 @@ def _make_executing_workflow_stub(
     holder._labware_service = LabwareService(store)
     holder._system = system
     holder._workflow = MagicMock(id="exec-test")
-    holder._resolve_reuse_bind = (
-        ExecutingWorkflow._resolve_reuse_bind.__get__(holder, _Holder)
-    )
+    holder._thread_manager = MagicMock(threads=[])
+    for name in ("_resolve_reuse_bind", "_labware_standing_on", "_claim", "_finish_the_bind", "_a_free_start"):
+        setattr(holder, name, getattr(ExecutingWorkflow, name).__get__(holder, _Holder))
     return holder
 
 
 async def test_spawn_lock_released_before_store_register() -> None:
-    """The key L8 invariant: when `_resolve_reuse_bind` is partway
-    through its slow `register()` I/O, the spawn_lock must already be
-    released so other dispatch paths aren't blocked."""
+    """While the slow store write runs, the spot's lock is already released and the claim already shows."""
     store = _BlockingStore()
     system = _make_system_stub()
     pad = PlatePad("pad1")
@@ -115,17 +103,9 @@ async def test_spawn_lock_released_before_store_register() -> None:
     ew = _make_executing_workflow_stub(system, store)
 
     task = asyncio.create_task(ew._resolve_reuse_bind(template))
-    # Wait until the slow register() has been entered. That guarantees
-    # the slot claim happened AND the await on the store began.
     await store.register_entered.wait()
 
-    # The invariant: by the time register() is in flight, the lock
-    # MUST already be released (the L8 fix). Pre-fix code would still
-    # hold the lock here.
-    assert start_loc.spawn_lock.locked() is False, (
-        "spawn_lock still held during slow store.register() -- L8 regressed"
-    )
-    # And the slot is visibly claimed.
+    assert start_loc.spawn_lock.locked() is False, "spawn_lock still held during the slow store.register()"
     assert start_loc.labware is not None
     assert start_loc.labware.template_name == "plate_x"
 
@@ -136,11 +116,8 @@ async def test_spawn_lock_released_before_store_register() -> None:
     assert resolved.created_fresh is True
 
 
-async def test_lock_held_for_existing_match_branch() -> None:
-    """Sanity: when the slot already holds a matching instance, the
-    bind-and-return path stays INSIDE the lock (no I/O happens, so
-    holding the lock costs nothing). This pins that the L8 restructure
-    didn't accidentally widen the lock-release to the bind branch too."""
+async def test_a_matching_labware_already_on_the_spot_is_bound_without_a_store_write() -> None:
+    """The slot already holds a matching instance: it is bound as it stands and nothing is registered."""
     store = _BlockingStore()
     system = _make_system_stub()
     pad = PlatePad("pad1")
@@ -161,3 +138,26 @@ async def test_lock_held_for_existing_match_branch() -> None:
     assert start_loc.spawn_lock.locked() is False
     # No I/O happened on the bind path.
     assert store.register_entered.is_set() is False
+
+
+class _YieldingStore(InMemoryLabwareStore):
+    """A store whose position lookup gives other tasks a turn, as a database round trip does."""
+
+    async def get_by_position(self, position_id: str) -> LabwareInstance | None:
+        await asyncio.sleep(0)
+        return await super().get_by_position(position_id)
+
+
+async def test_two_binds_on_one_empty_spot_share_one_labware() -> None:
+    """The read, the store lookup and the claim are one step, so a second bind sees the first one's labware."""
+    store = _YieldingStore()
+    system = _make_system_stub()
+    start_loc = Location("pad1", resource=PlatePad("pad1"))
+    template = _make_thread_template("plate_x", start_loc)
+    first = _make_executing_workflow_stub(system, store)
+    second = _make_executing_workflow_stub(system, store)
+
+    one, two = await asyncio.gather(first._resolve_reuse_bind(template), second._resolve_reuse_bind(template))
+
+    assert one is not None and two is not None
+    assert one.labware_instance is two.labware_instance is start_loc.labware

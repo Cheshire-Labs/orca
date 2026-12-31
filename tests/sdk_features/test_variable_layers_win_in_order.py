@@ -22,7 +22,7 @@ from tests.sdk_features.kit import (
 from tests.sdk_features.variable_world import Reads, variable_workflow
 from tests.test_helpers import wait_until
 
-pytestmark = [pytest.mark.asyncio, pytest.mark.timeout(120)]
+pytestmark = [pytest.mark.asyncio, pytest.mark.timeout(120), pytest.mark.slow]
 
 Layer = Callable[[FeatureWorld, str], Awaitable[None]]
 

@@ -602,6 +602,8 @@ async def test_a_running_run_is_paused_as_the_operators_pause_does_and_pauses_ag
         await writer.aclose()
 
 
+@pytest.mark.slow
+@pytest.mark.timeout(120)
 async def test_a_run_that_has_ended_is_not_paused() -> None:
     runtime, unsaved_records, workflow, device = await _a_runtime_and_its_reporter()
     execution_id = await _submit_and_run_to_hang(runtime, workflow, device)

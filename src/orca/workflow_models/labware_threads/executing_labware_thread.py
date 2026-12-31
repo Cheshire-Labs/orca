@@ -1,7 +1,7 @@
 from abc import ABC, abstractmethod
 import logging
 import asyncio
-from typing import AsyncGenerator, Awaitable, Callable, Dict, List, Optional, NoReturn
+from typing import AsyncGenerator, Awaitable, Callable, Dict, List, NoReturn
 
 from orca.events.custom_emit import EventEmitter
 from orca.events.event_bus_interface import IEventBus
@@ -22,7 +22,7 @@ from orca.workflow_models.labware_state import (
     LabwareSlot,
     LabwareState,
 )
-from orca.gateway.controller.exceptions import DeviceOfflineError
+from orca.device_commands.exceptions import DeviceOfflineError, error_type_of
 from orca.resource_models.device_deck_site import DeviceDeckSite
 from orca.resource_models.location import Location
 from orca.resource_models.tracked_lock import LockWait, current_lock_wait
@@ -43,7 +43,6 @@ from orca.system.reservation_manager.errors import (
 from orca.system.system_map import RouteGraphMissingTeachpointError
 from orca.workflow_models.actions.move_handler import MoveHandler
 from orca.workflow_models.thread_status_recorder import IThreadStatusRecorder
-from orca.system.reservation_manager.location_reservation import LocationReservation
 from orca.workflow_models.actions.dynamic_resource_action import DynamicResourceActionResolver, UnresolvedLocationAction
 from orca.workflow_models.actions.location_action import LocationAction
 from orca.workflow_models.actions.operation_recovery import (
@@ -59,9 +58,8 @@ from orca.resource_models.error_policy_overrides import (
 from orca.workflow_models.actions.executable_location_action import (
     ExecutableLocationAction,
 )
-from orca.workflow_models.actions.move_action import MoveAction
+from orca.workflow_models.actions.move_action import MoveAction, MoveOwner, ThreadMoveStatusPublisher
 from orca.workflow_models.action_template import ActionTemplate
-from orca.workflow_models.event_step import BranchStepTemplate, WaitStepTemplate
 from orca.workflow_models.interfaces import ILabwareThread, IMethod
 from orca.workflow_models.labware_threads.labware_thread import LabwareThreadInstance
 from orca.async_util import drain_cancelled_waiters
@@ -70,7 +68,6 @@ from orca.workflow_models.labware_threads.co_labware_coordinator import (
     CoLabwareWaitOutcome,
 )
 from orca.workflow_models.labware_threads.i_thread_context import IMySlotView, IThreadContext
-from orca.resource_models.location_history import LocationHistory
 from orca.workflow_models.actions.location_action import ResidencyCheck
 from orca.workflow_models.labware_threads.reservation_holdover import ReservationHoldover
 from orca.workflow_models.labware_threads.template_dispatch import schedule_action_template
@@ -94,8 +91,8 @@ from orca.workflow_models.spawn_actions import (
     select_end_spawn_action,
     select_spawn_action,
 )
-from orca.workflow_models.method import ExecutingMethod, MethodInstance, SharedRendezvousResolved
-from orca.workflow_models.method_template import IMethodTemplate, JoinTemplate, MethodTemplate
+from orca.workflow_models.method import ExecutingMethod, SharedRendezvousResolved
+from orca.workflow_models.method_template import IMethodTemplate, MethodTemplate
 from orca.workflow_models.shared_action_coordination import (
     ActionResolution,
     SharedActionCoordination,
@@ -111,15 +108,13 @@ from orca.modes.run_modes import (
     current_run_mode,
     current_thread,
 )
-from orca.runtime.recoverable_timeout import recoverable_timeout_coordinator
+from orca.device_commands.time_limit import recoverable_timeout_coordinator
 from orca.modes.sim_pacing import SimPacer, current_sim_pacer, pacer_for_run_mode
 from orca.workflow_models.workflows.registry_interfaces import IMethodRegistry
 from orca.variables.variable_store import IVariableResolver, NullVariableResolver
-from orca.workflow_models.method_context import MethodContext
 from orca.workflow_models.thread_context import ThreadContext
-from orca.workflow_models.actions.method_action_factory import MethodActionFactory
-from orca.workflow_models.workflows.workflow_registry import ExecutingMethodRegistry, IExecutingMethodRegistry, ThreadRegistry
-from orca.workflow_models.errors import CoLabwareLostError, AutoSpawnFailedError, SpawnDidNotPlaceError, TransitLabwareMissingDeckSiteError
+from orca.workflow_models.workflows.workflow_registry import ExecutingMethodRegistry, ThreadRegistry
+from orca.workflow_models.errors import ThreadNotResumableError, CoLabwareLostError, AutoSpawnFailedError, RecoveryRefusedError, SpawnDidNotPlaceError, TransitLabwareMissingDeckSiteError
 
 AutoSpawnCallback = Callable[[str, ExecutingMethod, WorkflowRunMode], Awaitable[None]]
 CapacityPrecheckCallback = Callable[[str, GroupExecutionContext | None, ExecutingMethod], Awaitable[None]]
@@ -204,12 +199,19 @@ async def _settled(outcome: asyncio.Future[ActionResolution]) -> bool:
     return True
 
 
+PlatesInTheWayCallback = Callable[
+    [str, list[tuple[str, str | None]], GroupExecutionContext | None, ExecutingMethod, str, bool],
+    list[LabwareInstance],
+]
+
+
 class ExecutingLabwareThread(ILabwareThread, IThreadContext):
 
     # Class-level default so test code that bypasses __init__ via __new__()
     # observes None rather than AttributeError. Real instances shadow this
     # via __init__'s instance assignment.
     _capacity_precheck_callback: CapacityPrecheckCallback | None = None
+    _plates_in_the_way_callback: PlatesInTheWayCallback | None = None
     _status_recorder: IThreadStatusRecorder | None = None
 
     def __init__(self,
@@ -253,7 +255,7 @@ class ExecutingLabwareThread(ILabwareThread, IThreadContext):
         self._assigned_method: ExecutingMethod | None = None
         self._bound_to_bring_labware_to: IMethod | None = None
 
-        self._completed_methods: List[ExecutingMethod] = []
+        self._methods_done_with: List[ExecutingMethod] = []
         self._labware_location_service = labware_location_service
         self._command_pipeline = command_pipeline
 
@@ -285,6 +287,7 @@ class ExecutingLabwareThread(ILabwareThread, IThreadContext):
         self._manual_start = False
         self._auto_spawn_callback: AutoSpawnCallback | None = None
         self._capacity_precheck_callback: CapacityPrecheckCallback | None = None
+        self._plates_in_the_way_callback: PlatesInTheWayCallback | None = None
         self._work_finished_hook: Callable[..., None] | None = None
         self._auto_spawned: set[tuple[str, str]] = set()
         self._partner_constraints: dict[str, dict[str, str]] = {
@@ -424,6 +427,37 @@ class ExecutingLabwareThread(ILabwareThread, IThreadContext):
     def set_capacity_precheck_callback(self, callback: CapacityPrecheckCallback) -> None:
         self._capacity_precheck_callback = callback
 
+    def set_plates_in_the_way_callback(self, callback: PlatesInTheWayCallback) -> None:
+        self._plates_in_the_way_callback = callback
+
+    def _entry_check_for(
+        self, unresolved: UnresolvedLocationAction,
+    ) -> Callable[[Location], list[LabwareInstance]] | None:
+        callback, method, mine = self._plates_in_the_way_callback, self._assigned_method, self._thread.labware_template
+        if callback is None or method is None or mine is None:
+            return None
+        others = [
+            (template.name, unresolved.deck_site_of(template))
+            for template in unresolved.expected_input_templates
+            if not isinstance(template, AnyLabwareTemplate) and template.name != mine.name
+        ]
+        if not others:
+            return None
+        context = self._contributor_context()
+        mine_id = self._thread.labware.id
+        return lambda device: callback(
+            device.position_id, others, context, method, mine_id, self.current_location.owner_mutex_id is not None,
+        )
+
+    def _contributor_context(self) -> GroupExecutionContext | None:
+        if self._thread.submission_id is None:
+            return None
+        return GroupExecutionContext(
+            group_id=self._thread.group_id,
+            submission_id=self._thread.submission_id,
+            batch_mode=self._thread.batch_mode,
+        )
+
     def set_work_finished_hook(self, hook: Callable[..., None]) -> None:
         """Register a callback fired when this thread stops being able to
         contribute: any terminal state, or the park waiting to be collected.
@@ -501,7 +535,11 @@ class ExecutingLabwareThread(ILabwareThread, IThreadContext):
 
     @property
     def completed_methods(self) -> List[ExecutingMethod]:
-        return self._completed_methods
+        return [m for m in self._methods_done_with if m.status == MethodStatus.COMPLETED]
+
+    @property
+    def methods_done_with(self) -> List[ExecutingMethod]:
+        return list(self._methods_done_with)
 
     @property
     def assigned_method(self) -> ExecutingMethod | None:
@@ -853,9 +891,9 @@ class ExecutingLabwareThread(ILabwareThread, IThreadContext):
     def resume_from_manual_pause(self) -> None:
         """Resume a manually paused thread. Raises if paused from error."""
         if self.status != LabwareThreadStatus.PAUSED:
-            raise ValueError(f"Thread {self.name} is not paused (status: {self.status.name})")
+            raise ThreadNotResumableError(f"Thread {self.name} is not paused (status: {self.status.name})")
         if self._last_error is not None:
-            raise ValueError(
+            raise ThreadNotResumableError(
                 f"Thread {self.name} is paused due to error, use recover_thread with a decision"
             )
         self._pause_request_event.clear()
@@ -870,9 +908,9 @@ class ExecutingLabwareThread(ILabwareThread, IThreadContext):
         `handle_recovery`), so refuse loudly instead.
         """
         if self.status != LabwareThreadStatus.PAUSED:
-            raise ValueError(f"Thread {self.name} is not paused (status: {self.status.name})")
+            raise RecoveryRefusedError(f"Thread {self.name} is not paused (status: {self.status.name})")
         if self._last_error is None:
-            raise ValueError(
+            raise RecoveryRefusedError(
                 f"Thread {self.name} is manually paused, not error-paused. "
                 f"Resume it instead of recovering it."
             )
@@ -923,8 +961,8 @@ class ExecutingLabwareThread(ILabwareThread, IThreadContext):
             and site not in (PauseSite.DEVICE_OP, PauseSite.COMMAND_SAVE)
             else recovery.because
         )
-        raise ValueError(
-            f"Thread {self.name} stopped at {site.value} and does not honour "
+        raise RecoveryRefusedError(
+            f"Thread {self.name} stopped at {site} and does not honour "
             f"{decision.name} there, because {because}. It honours "
             f"{honoured}. The thread is still paused; send one of those."
         )
@@ -944,7 +982,7 @@ class ExecutingLabwareThread(ILabwareThread, IThreadContext):
         recorded = self._ledger_position(move.labware)
         if recorded is not None and recorded.position_id == move.target.position_id:
             return
-        raise ValueError(
+        raise RecoveryRefusedError(
             f"Thread {self.name} is paused on a failed move of "
             f"'{move.labware.name}' to '{move.target.position_id}', and the "
             f"ledger has it at "
@@ -1156,7 +1194,7 @@ class ExecutingLabwareThread(ILabwareThread, IThreadContext):
             labware_name=self._thread.labware.name,
             location=self._thread.start_location.position_id,
             spawn=type(spawn).__name__,
-            placement=placement.value,
+            placement=placement,
         )
 
     def stop(self) -> None:
@@ -1196,8 +1234,12 @@ class ExecutingLabwareThread(ILabwareThread, IThreadContext):
         assert self._assigned_method is not None and self._thread.labware_template is not None
         if not self._assigned_method.shared_coord.is_contributor(self._thread.id):
             return False
+        return not self._the_action_takes_my_plate(unresolved)
+
+    def _the_action_takes_my_plate(self, unresolved: UnresolvedLocationAction) -> bool:
+        assert self._thread.labware_template is not None
         mine = self._thread.labware_template.name
-        return not any(
+        return any(
             isinstance(template, AnyLabwareTemplate) or template.name == mine
             for template in unresolved.expected_input_templates
         )
@@ -1232,13 +1274,7 @@ class ExecutingLabwareThread(ILabwareThread, IThreadContext):
         # queue while a later template pauses for operator. Without this,
         # the queued contribution's receiver would block waiting for the
         # paused template's labware.
-        contributor_ctx: GroupExecutionContext | None = None
-        if self._thread.submission_id is not None:
-            contributor_ctx = GroupExecutionContext(
-                group_id=self._thread.group_id,
-                submission_id=self._thread.submission_id,
-                batch_mode=self._thread.batch_mode,
-            )
+        contributor_ctx = self._contributor_context()
         if self._capacity_precheck_callback is not None:
             for input_template in candidates:
                 # Raises CapacityExceededError (and emits
@@ -1351,6 +1387,7 @@ class ExecutingLabwareThread(ILabwareThread, IThreadContext):
         current_sim_pacer.set(self._sim_pacer())
 
         try:
+            await self._record_that_its_run_took_the_labware()
             await self._start_body()
         except Exception as exc:
             if self._a_crash_pauses(exc):
@@ -1364,6 +1401,15 @@ class ExecutingLabwareThread(ILabwareThread, IThreadContext):
             # guarded terminal fire must never replace it.
             self._fire_thread_failed(exc)
             raise
+
+    async def _record_that_its_run_took_the_labware(self) -> None:
+        # Labware that stays (tips, reagents) serves every run, so a run never uses it up.
+        template = self._thread.thread_template
+        if self._status_recorder is None or self._context is None:
+            return
+        if template is not None and template.start_reuse_existing:
+            return
+        await self._status_recorder.record_labware_taken(self._context.execution_id, self._thread.labware)
 
     def _a_crash_pauses(self, error: Exception) -> bool:
         """An error the thread's own handling did not catch pauses, unless the author chose ABORT or the thread is
@@ -1402,7 +1448,7 @@ class ExecutingLabwareThread(ILabwareThread, IThreadContext):
                     labware_name=self._thread.labware.name,
                     labware_id=self._thread.labware.id,
                     last_position_id=location.position_id if location is not None else None,
-                    error_type=type(error).__name__,
+                    error_type=error_type_of(error),
                     error_message=str(error),
                 ),
             )
@@ -1543,7 +1589,7 @@ class ExecutingLabwareThread(ILabwareThread, IThreadContext):
                 self._tell_the_waiting_method_its_labware_is_gone()
                 raise
         finally:
-            for method in self._completed_methods:
+            for method in self._methods_done_with:
                 self._declare_unresolved_anchor_inserts(
                     method.dropped_anchor_inserts, "action")
             if self._assigned_method is not None:
@@ -1613,250 +1659,246 @@ class ExecutingLabwareThread(ILabwareThread, IThreadContext):
         self._holdover.force_release()
 
     async def _run_method_loop(self) -> None:
-        # consume methods from the lane (generator + insertions)
+        while (method := await self._take_the_next_method()) is not None:
+            await self._name_my_partners_or_pause()
+            if method.is_wait_step:
+                await self._run_the_wait_step(method)
+                continue
+            self._attach_the_method_to_this_thread(method)
+            if self._mark_skipped_if_asked(method):
+                await self._set_the_skipped_method_aside(method)
+                continue
+            await self._run_the_method(method)
+        await self._handle_thread_completion()
+
+    async def _take_the_next_method(self) -> ExecutingMethod | None:
         while True:
             try:
                 self._assigned_method = await self._method_lane.next()
+                return self._assigned_method
             except StopAsyncIteration:
-                break
+                return None
             except (_ThreadStopSignal, _ThreadAbortedSignal):
                 raise
             except Exception as error:
-                # A thread-body error pauses under PAUSE policy and surfaces under ABORT,
-                # unless it pauses under any policy (see ``error_policy_overrides``).
-                if (
-                    self._effective_failure_policy() == FailurePolicy.ABORT
-                    and not self._pauses_under_any_policy(error)
-                ):
-                    self._failed_under_abort_policy = True
-                    raise error
-                decision = await self._pause_for_error(
-                    error, f"thread step failed: {type(error).__name__}: {error}",
-                    PauseSite.THREAD_STEP,
-                )
-                if decision == RecoveryDecision.RETRY:
-                    continue
-                self._check_abort_thread(decision, error)
-                raise error
+                await self._pause_for_a_failed_thread_step(error)
 
-            await self._name_my_partners_or_pause()
+    async def _pause_for_a_failed_thread_step(self, error: Exception) -> None:
+        # A thread-body error pauses under PAUSE policy and surfaces under ABORT,
+        # unless it pauses under any policy (see ``error_policy_overrides``).
+        if (
+            self._effective_failure_policy() == FailurePolicy.ABORT
+            and not self._pauses_under_any_policy(error)
+        ):
+            self._failed_under_abort_policy = True
+            raise error
+        decision = await self._pause_for_error(
+            error, f"thread step failed: {type(error).__name__}: {error}",
+            PauseSite.THREAD_STEP,
+        )
+        if decision == RecoveryDecision.RETRY:
+            return
+        self._check_abort_thread(decision, error)
+        raise error
 
-            # WaitStep: adapter yields a sentinel with wait_event_name set.
-            # Handle the event wait in the thread loop so skip and retry work.
-            if self._assigned_method.is_wait_step:
-                skipped = self._method_lane.should_skip(self._assigned_method.name)
-                if skipped:
-                    orca_logger.info(
-                        "Thread %s - Skipped event wait: %s",
-                        self._thread.name, self._assigned_method.name,
-                    )
-                    self._assigned_method = None
-                    continue
-                assert self._event_channel_registry is not None
-                wait_event_name = self._assigned_method.wait_event_name
-                assert wait_event_name is not None
-                await self.wait_for_event(
-                    self._event_channel_registry.get_or_create(wait_event_name),
-                    self._assigned_method.wait_timeout,
-                )
-                self._assigned_method = None
-                continue
-
-            self._assigned_method.set_current_thread(
-                self._thread.id, self._thread.name, self._thread.submission_id, self._thread.group_id,
+    async def _run_the_wait_step(self, method: ExecutingMethod) -> None:
+        if self._method_lane.should_skip(method.name):
+            orca_logger.info(
+                "Thread %s - Skipped event wait: %s",
+                self._thread.name, method.name,
             )
-            if self._event_channel_registry is not None:
-                self._assigned_method.set_event_channel_registry(self._event_channel_registry)
-
-            skipped_by_lane = self._method_lane.should_skip(self._assigned_method.name)
-            should_skip = self._assigned_method.was_skipped or self._assigned_method.was_aborted or skipped_by_lane
-            if should_skip:
-                if skipped_by_lane and not self._assigned_method.was_skipped:
-                    try:
-                        self._assigned_method.mark_skipped()
-                    except ValueError:
-                        # Shared method race: method became IN_PROGRESS between
-                        # skip request and lane consumption. Enter normally.
-                        orca_logger.warning(
-                            f"Thread {self._thread.name} - Cannot skip '{self._assigned_method.name}' "
-                            f"(status={self._assigned_method.status.name}). Entering method normally."
-                        )
-                        should_skip = False
-
-            if should_skip:
-                orca_logger.info(
-                    f"Thread {self._thread.name} - "
-                    f"{'Aborted' if self._assigned_method.was_aborted else 'Skipped'} "
-                    f"method: {self._assigned_method.name}"
-                )
-                self._completed_methods.append(self._assigned_method)
-                self._assigned_method = None
-                if self._pause_request_event.is_set():
-                    await self._handle_manual_pause()
-                continue
-
-            orca_logger.info(f"Thread {self._thread.name} - Starting method: {self._assigned_method.name}")
-
-            while not self._assigned_method.completed.is_set():
-                # Step 1: consume next action template (does NOT block on reservation)
-                try:
-                    unresolved = await self._assigned_method.consume_next_unresolved_action(
-                        self._action_resolver
-                    )
-                except Exception as error:
-                    decision = await self._pause_for_error(
-                        error, f"action resolution failed: {type(error).__name__}: {error}",
-                        PauseSite.ACTION_RESOLUTION,
-                    )
-                    if decision == RecoveryDecision.RETRY:
-                        self._fire(ThreadEvent.RECOVERY_RETRY)
-                        continue
-                    # No action is bound yet, so the narrower aborts have
-                    # nothing to discard and end the thread instead, which is
-                    # what HONOURED_DECISIONS says this site does. Falling
-                    # through would FAIL the thread and the execution with it.
-                    if decision in _ABORTS_THAT_END_AN_UNBOUND_THREAD:
-                        decision = RecoveryDecision.ABORT_THREAD
-                    self._check_abort_thread(decision, error)
-                    raise error
-
-                if unresolved is None:
-                    self._holdover.release_current_when_drained()
-                    break
-
-                if self._holdover.has_current():
-                    potential_locations = self._action_resolver.get_potential_locations(unresolved)
-                    self._holdover.maybe_release_for_next_action(potential_locations)
-
-                # Step 2: reserve the device (blocks until granted).
-                #
-                # Only the OWNER thread (the thread that yields the method
-                # directly, not via orca.join) submits the device reservation.
-                # The owner's thread_id matches any hold-over reservation on the
-                # device, so the request grants re-entrantly. Contributors park on
-                # the method's _current_action_resolved event and read the cached
-                # _current_action once the owner has bound it. Without this split,
-                # a contributor that wins the race to resolve_current_action holds
-                # _resolving_action_lock across an indefinite retry loop -- its
-                # reservation request carries the contributor's thread_id, which
-                # does not match the holder's hold-over and is rejected forever,
-                # blocking the owner from ever acquiring the lock to submit its
-                # own re-entrant request that would succeed.
-                try:
-                    if self._assigned_method.shared_coord.is_contributor(self._thread.id):
-                        self._assigned_action = await self._wait_for_the_owner_to_bind()
-                    else:
-                        self._assigned_action = await self._assigned_method.resolve_current_action(
-                            self._thread.id,
-                            self.current_location,
-                            self._action_resolver,
-                            requesting_labware=self._thread.labware,
-                            status_sink=self,
-                        )
-                except SharedRendezvousResolved as resolved:
-                    # Pre-binding: the owner published a terminal outcome before
-                    # binding an action. Follow it without pausing (only the owner pauses).
-                    self._react_to_shared_outcome(resolved.outcome)
-                    continue
-                except AcquisitionYieldRequested:
-                    await self._vacate_for_acquisition_yield()
-                    continue
-                except UnresolvableDeadlockError as error:
-                    # Typed catch for unresolvable-deadlock
-                    # declarations. Record the typed
-                    # IncidentCategory.UNRESOLVABLE_DEADLOCK incident +
-                    # fan out pause_all_threads(execution_id) BEFORE
-                    # entering the per-thread pause path so the deadlock
-                    # surfaces on every operator surface (orca incidents
-                    # list / GET /api/incidents) and
-                    # the rest of the execution halts cleanly.
-                    self._record_unresolvable_deadlock(error)
-                    decision = await self._pause_for_error(
-                        error, f"action resolution failed: {type(error).__name__}: {error}",
-                        PauseSite.DEADLOCK,
-                        event=ThreadEvent.UNRESOLVABLE_DEADLOCK,
-                    )
-                    if decision == RecoveryDecision.RETRY:
-                        self._fire(ThreadEvent.RECOVERY_RETRY)
-                        continue
-                    # No bound action to skip pre-binding: any non-RETRY recovery aborts
-                    # the rendezvous (owner + contributor) rather than zombie-park PAUSED.
-                    self._publish_owner_slot_outcome_on_exit(RecoveryDecision.ABORT_THREAD)
-                    raise _ThreadAbortedSignal(str(error))
-                except _ThreadStopSignal:
-                    raise
-                except Exception as error:
-                    # ``ActionReservationTimeoutError`` flows
-                    # through the same operator-pause path as any other
-                    # action-resolution error -- operator chooses
-                    # RETRY / ABORT / etc. The typed exception class only
-                    # adds structured shape to ``last_error`` so future
-                    # envelope translators (when needed) can dispatch on
-                    # ``isinstance``; today it is consumed via
-                    # ``thread.last_error`` as a string.
-                    decision = await self._pause_for_error(
-                        error, f"action resolution failed: {type(error).__name__}: {error}",
-                        PauseSite.ACTION_RESOLUTION,
-                    )
-                    if decision == RecoveryDecision.RETRY:
-                        self._fire(ThreadEvent.RECOVERY_RETRY)
-                        continue
-                    # No bound action to skip pre-binding: any non-RETRY recovery aborts
-                    # the rendezvous (owner + contributor) rather than zombie-park PAUSED.
-                    self._publish_owner_slot_outcome_on_exit(RecoveryDecision.ABORT_THREAD)
-                    raise _ThreadAbortedSignal(str(error))
-
-                orca_logger.info(
-                    f"Thread {self._thread.name} - Action resolved: {self._assigned_action.action.command} "
-                    f"at {self._assigned_action.action.location.name}"
-                )
-
-                # Pool may have resolved to a different physical device than
-                # the held reservation (e.g., shaker_collection). Release if so.
-                self._holdover.maybe_release_for_next_action(
-                    {self._assigned_action.action.location}
-                )
-
-                left_out = self._why_a_left_out_plate_blocks_the_action(unresolved)
-                if left_out:
-                    await self._pause_for_labware_that_will_not_come(CoLabwareLostError(left_out))
-                    continue
-
-                # Spawn contributors only after the owner holds the device; a
-                # pre-reservation spawn floods the single-lane bridges (deadlock).
-                await self._auto_spawn_with_recovery(unresolved)
-
-                target_sites = self._resolve_action_target_sites(unresolved)
-                for site in target_sites:
-                    refuse_a_tube_at_a_deck_site(self._thread.labware, site)
-                self._assigned_action.action.set_site_correlation({
-                    template.name: f"{self._assigned_action.action.location.position_id}/{site}"
-                    for template, site in unresolved.deck_positions.items()
-                })
-                if self._is_a_joiner_the_action_does_not_take(unresolved):
-                    await self._hold_before_the_next_command()
-                    await self._follow_shared_action_outcome()
-                else:
-                    while self.current_location not in target_sites:
-                        await self._hold_before_the_next_command()
-                        await self._resolve_and_execute_move(target_sites)
-
-                    await self._hold_before_the_next_command()
-                    await self._handle_thread_at_assigned_action_location()
-
-                if self._pause_request_event.is_set():
-                    await self._handle_manual_pause()
-
-            orca_logger.info(f"Thread {self._thread.name} - Method completed: {self._assigned_method.name}")
-            self._completed_methods.append(self._assigned_method)
             self._assigned_method = None
+            return
+        assert self._event_channel_registry is not None
+        wait_event_name = method.wait_event_name
+        assert wait_event_name is not None
+        await self.wait_for_event(
+            self._event_channel_registry.get_or_create(wait_event_name),
+            method.wait_timeout,
+        )
+        self._assigned_method = None
 
-            # Cooperative pause: check between methods
-            if self._pause_request_event.is_set():
-                await self._handle_manual_pause()
+    def _attach_the_method_to_this_thread(self, method: ExecutingMethod) -> None:
+        method.set_current_thread(
+            self._thread.id, self._thread.name, self._thread.submission_id, self._thread.group_id,
+        )
+        if self._event_channel_registry is not None:
+            method.set_event_channel_registry(self._event_channel_registry)
 
-        # all methods in the thread are completed, now move to end location
-        await self._handle_thread_completion()
+    def _mark_skipped_if_asked(self, method: ExecutingMethod) -> bool:
+        skipped_by_lane = self._method_lane.should_skip(method.name)
+        if not (method.was_skipped or method.was_aborted or skipped_by_lane):
+            return False
+        if skipped_by_lane and not method.was_skipped:
+            try:
+                method.mark_skipped()
+            except ValueError:
+                # Shared method race: method became IN_PROGRESS between
+                # skip request and lane consumption. Enter normally.
+                orca_logger.warning(
+                    f"Thread {self._thread.name} - Cannot skip '{method.name}' "
+                    f"(status={method.status.name}). Entering method normally."
+                )
+                return False
+        return True
+
+    async def _set_the_skipped_method_aside(self, method: ExecutingMethod) -> None:
+        orca_logger.info(
+            f"Thread {self._thread.name} - "
+            f"{'Aborted' if method.was_aborted else 'Skipped'} "
+            f"method: {method.name}"
+        )
+        self._methods_done_with.append(method)
+        self._assigned_method = None
+        if self._pause_request_event.is_set():
+            await self._handle_manual_pause()
+
+    async def _run_the_method(self, method: ExecutingMethod) -> None:
+        orca_logger.info(f"Thread {self._thread.name} - Starting method: {method.name}")
+        while not method.completed.is_set():
+            if not await self._run_the_next_action(method):
+                break
+        orca_logger.info(f"Thread {self._thread.name} - Method completed: {method.name}")
+        self._methods_done_with.append(method)
+        self._assigned_method = None
+        if self._pause_request_event.is_set():
+            await self._handle_manual_pause()
+
+    async def _run_the_next_action(self, method: ExecutingMethod) -> bool:
+        # False when the method has no action left.
+        try:
+            unresolved = await method.consume_next_unresolved_action(self._action_resolver)
+        except Exception as error:
+            await self._pause_for_a_failed_action_lookup(error)
+            return True
+
+        if unresolved is None:
+            self._holdover.release_current_when_drained()
+            return False
+
+        if self._holdover.has_current():
+            potential_locations = self._action_resolver.get_potential_locations(unresolved)
+            self._holdover.maybe_release_for_next_action(potential_locations)
+
+        if await self._reserve_the_action(method, unresolved):
+            await self._carry_out_the_reserved_action(unresolved)
+        return True
+
+    async def _pause_for_a_failed_action_lookup(self, error: Exception) -> None:
+        decision = await self._pause_for_error(
+            error, f"action resolution failed: {type(error).__name__}: {error}",
+            PauseSite.ACTION_RESOLUTION,
+        )
+        if decision == RecoveryDecision.RETRY:
+            self._fire(ThreadEvent.RECOVERY_RETRY)
+            return
+        # No action is bound yet, so the narrower aborts have nothing to discard
+        # and end the thread instead, as HONOURED_DECISIONS says this site does.
+        if decision in _ABORTS_THAT_END_AN_UNBOUND_THREAD:
+            decision = RecoveryDecision.ABORT_THREAD
+        self._check_abort_thread(decision, error)
+        raise error
+
+    async def _reserve_the_action(self, method: ExecutingMethod, unresolved: UnresolvedLocationAction) -> bool:
+        # False when this turn must start over. Only the owner reserves: a contributor's request would
+        # never match the owner's hold-over, and its retries would hold the lock the owner needs.
+        try:
+            if method.shared_coord.is_contributor(self._thread.id):
+                self._assigned_action = await self._wait_for_the_owner_to_bind()
+            else:
+                self._assigned_action = await method.resolve_current_action(
+                    self._thread.id,
+                    self.current_location,
+                    self._action_resolver,
+                    requesting_labware=self._thread.labware,
+                    status_sink=self,
+                    entry_check=self._entry_check_for(unresolved),
+                )
+        except SharedRendezvousResolved as resolved:
+            # The owner published a terminal outcome before binding an action.
+            # Follow it without pausing (only the owner pauses).
+            self._react_to_shared_outcome(resolved.outcome)
+            return False
+        except AcquisitionYieldRequested:
+            await self._vacate_for_acquisition_yield()
+            return False
+        except UnresolvableDeadlockError as error:
+            # Record the incident and pause every thread of the execution before this one pauses.
+            self._record_unresolvable_deadlock(error)
+            await self._pause_and_abort_the_rendezvous_unless_retried(
+                error, PauseSite.DEADLOCK, ThreadEvent.UNRESOLVABLE_DEADLOCK,
+            )
+            return False
+        except _ThreadStopSignal:
+            raise
+        except Exception as error:
+            await self._pause_and_abort_the_rendezvous_unless_retried(
+                error, PauseSite.ACTION_RESOLUTION, ThreadEvent.ERROR_PAUSE,
+            )
+            return False
+        return True
+
+    async def _pause_and_abort_the_rendezvous_unless_retried(
+        self, error: Exception, site: PauseSite, event: ThreadEvent,
+    ) -> None:
+        decision = await self._pause_for_error(
+            error, f"action resolution failed: {type(error).__name__}: {error}",
+            site,
+            event=event,
+        )
+        if decision == RecoveryDecision.RETRY:
+            self._fire(ThreadEvent.RECOVERY_RETRY)
+            return
+        # No bound action to skip pre-binding: any non-RETRY recovery aborts
+        # the rendezvous (owner + contributor) rather than zombie-park PAUSED.
+        self._publish_owner_slot_outcome_on_exit(RecoveryDecision.ABORT_THREAD)
+        raise _ThreadAbortedSignal(str(error))
+
+    async def _carry_out_the_reserved_action(self, unresolved: UnresolvedLocationAction) -> None:
+        assert self._assigned_action is not None
+        orca_logger.info(
+            f"Thread {self._thread.name} - Action resolved: {self._assigned_action.action.command} "
+            f"at {self._assigned_action.action.location.name}"
+        )
+
+        # Pool may have resolved to a different physical device than
+        # the held reservation (e.g., shaker_collection). Release if so.
+        self._holdover.maybe_release_for_next_action(
+            {self._assigned_action.action.location}
+        )
+
+        left_out = (
+            self._why_a_left_out_plate_blocks_the_action(unresolved)
+            or self._why_the_owner_has_no_part_in_it(unresolved)
+        )
+        if left_out:
+            await self._pause_for_labware_that_will_not_come(CoLabwareLostError(left_out))
+            return
+
+        # Spawn contributors only after the owner holds the device; a
+        # pre-reservation spawn floods the single-lane bridges (deadlock).
+        await self._auto_spawn_with_recovery(unresolved)
+
+        target_sites = self._resolve_action_target_sites(unresolved)
+        for site in target_sites:
+            refuse_a_tube_at_a_deck_site(self._thread.labware, site)
+        self._assigned_action.action.set_site_correlation({
+            template.name: f"{self._assigned_action.action.location.position_id}/{site}"
+            for template, site in unresolved.deck_positions.items()
+        })
+        if self._is_a_joiner_the_action_does_not_take(unresolved):
+            await self._hold_before_the_next_command()
+            await self._follow_shared_action_outcome()
+        else:
+            while self.current_location not in target_sites:
+                await self._hold_before_the_next_command()
+                await self._resolve_and_execute_move(target_sites)
+
+            await self._hold_before_the_next_command()
+            await self._handle_thread_at_assigned_action_location()
+
+        if self._pause_request_event.is_set():
+            await self._handle_manual_pause()
 
     async def _hold_before_the_next_command(self) -> None:
         """Honour a pending pause before the next move leg or action starts; a stop there ends the thread."""
@@ -1887,7 +1929,7 @@ class ExecutingLabwareThread(ILabwareThread, IThreadContext):
             return [mutex]
         labware = self._thread.labware
         template = labware.template if labware is not None else None
-        declared = unresolved.deck_positions.get(template) if template is not None else None
+        declared = unresolved.deck_site_of(template) if template is not None else None
         working = sites
         expected = len(unresolved.expected_input_templates)
         if expected > len(working):
@@ -2274,6 +2316,35 @@ class ExecutingLabwareThread(ILabwareThread, IThreadContext):
             for labware, thread in self._thread.left_out.items() if labware in missing
         )
 
+    def _why_the_owner_has_no_part_in_it(self, unresolved: UnresolvedLocationAction) -> str:
+        """Why the action can never start, when this plate owns the method and the action does not take it:
+        the plate would hold a site the plates the action takes may need."""
+        assert self._assigned_action is not None and self._assigned_method is not None
+        assert self._thread.labware_template is not None
+        if self._assigned_method.shared_coord.is_contributor(self._thread.id):
+            return ""
+        if self._the_action_takes_my_plate(unresolved) or self._my_plate_can_stay_for(unresolved):
+            return ""
+        mine = self._thread.labware_template.name
+        return (
+            f"Thread {self._thread.name}: action '{self._assigned_action.action.command}' of method "
+            f"'{self._assigned_method.name}' does not take plate '{mine}'. Plate '{mine}' owns the method, so it "
+            f"would hold a site on the action's device that the action's plates need. Add '{mine}' to the action's "
+            f"inputs, or yield the method from the "
+            f"thread of a plate the action takes. ABORT_ACTION skips the action, ABORT_THREAD ends this plate."
+        )
+
+    def _my_plate_can_stay_for(self, unresolved: UnresolvedLocationAction) -> bool:
+        """True when this plate already sits on the action's device and the device has a site for every plate
+        the action takes besides it."""
+        assert self._assigned_action is not None
+        device = self._assigned_action.action.location
+        here = self.current_location
+        if here != device and here.owner_mutex_id != device.position_id:
+            return False
+        sites = len(self._move_handler.system_map.sites_of(device.position_id)) or 1
+        return sites > len(unresolved.expected_input_templates)
+
     async def _pause_for_labware_that_will_not_come(self, error: CoLabwareLostError) -> None:
         assert self._assigned_method is not None
         decision = await self._pause_for_error(error, str(error), PauseSite.CO_LABWARE_LOST)
@@ -2295,89 +2366,8 @@ class ExecutingLabwareThread(ILabwareThread, IThreadContext):
             await self._follow_shared_action_outcome()
             return
 
-        while True:
-            self._assigned_action.action.refresh_labware_presence()
-            self._assigned_method.shared_coord.signal_lost_among(set(self._assigned_action.action.missing_input_report()))
-            self._fire(ThreadEvent.CO_LABWARE_AWAITED)
-            action = self._assigned_action.action
-            self._move_handler.note_co_labware_wait(
-                self._thread.id, lambda: {labware.id for labware in action.peek_missing_input_labware()},
-            )
-            try:
-                outcome = await CoLabwareCoordinator.wait(
-                    stop_event=self._stop_event,
-                    exit_event=self._assigned_method.exit_signal,
-                    pause_event=self._pause_request_event,
-                    co_labware_event=action.all_labware_is_present,
-                    labware_lost_event=self._assigned_method.shared_coord.labware_lost,
-                    timeout=self.co_labware_timeout,
-                )
-            finally:
-                self._move_handler.end_co_labware_wait(self._thread.id)
-
-            if outcome is CoLabwareWaitOutcome.CO_LABWARE_LOST:
-                missing = set(self._assigned_action.action.missing_input_report())
-                lost = self._assigned_method.shared_coord.take_lost_labware(missing)
-                if not lost:
-                    continue
-                await self._pause_for_labware_that_will_not_come(CoLabwareLostError(
-                    f"Thread {self._thread.name}: {', '.join(lost)} ended before reaching "
-                    f"{self._assigned_action.action.location.name} for action "
-                    f"'{self._assigned_action.action.command}'. ABORT_ACTION skips the action, "
-                    f"ABORT_THREAD ends this plate."
-                ))
-                return
-
-            if outcome is CoLabwareWaitOutcome.STOP_REQUESTED:
-                # Stop is per-thread; only the reservation owner releases.
-                # Contributors in a shared method share the owner's
-                # ExecutableLocationAction object -- releasing here would
-                # drop the still-alive owner's device reservation.
-                if self._assigned_action.action.reservation.thread_id == self._thread.id:
-                    self._assigned_action.action.release_reservation()
-                self._assigned_action = None
-                raise _ThreadStopSignal()
-
-            if outcome is CoLabwareWaitOutcome.PAUSE_REQUESTED:
-                # A cancel_pending_pause between the wake and this turn wins
-                # (the cancel contract): re-enter the wait, do not latch PAUSED.
-                if self._pause_request_event.is_set():
-                    await self._handle_manual_pause()
-                continue
-
-            if outcome is CoLabwareWaitOutcome.METHOD_EXIT:
-                orca_logger.info(
-                    f"Thread {self._thread.name} - Method '{self._assigned_method.name}' "
-                    f"{'aborted' if self._assigned_method.was_aborted else 'skipped'} "
-                    f"while awaiting co-labware at {self._assigned_action.action.location.name}"
-                )
-                # Symmetric with the STOP_REQUESTED guard above: contributors
-                # share the owner's ExecutableLocationAction; only the owner
-                # releases the underlying device reservation.
-                if self._assigned_action.action.reservation.thread_id == self._thread.id:
-                    self._assigned_action.action.release_reservation()
-                self._assigned_action = None
-                return
-
-            if outcome is CoLabwareWaitOutcome.TIMEOUT:
-                missing_names = ", ".join(
-                    self._assigned_action.action.missing_input_report()
-                ) or "unknown"
-                timed_out = TimeoutError(
-                    f"Thread {self._thread.name} timed out ({self.co_labware_timeout}s) waiting "
-                    f"for co-labware at {self._assigned_action.action.location.name}. "
-                    f"Missing: {missing_names}"
-                )
-                self._record_co_labware_timeout()
-                decision = await self._pause_for_error(timed_out, str(timed_out), PauseSite.CO_LABWARE_WAIT)
-                if decision == RecoveryDecision.RETRY:
-                    self._fire(ThreadEvent.RECOVERY_RETRY)
-                    continue
-                # An arrived contributor aborts cleanly rather than zombie-parking.
-                self._publish_owner_slot_outcome_on_exit(RecoveryDecision.ABORT_THREAD)
-                raise _ThreadAbortedSignal(str(timed_out))
-
-            break
+        if not await self._wait_until_the_co_labware_is_present():
+            return
 
         # An abort can land between the co-labware wakeup and this segment
         # (accept-partial drain); honor it instead of driving the dead method.
@@ -2392,6 +2382,115 @@ class ExecutingLabwareThread(ILabwareThread, IThreadContext):
                 self._assigned_action = None
             return
 
+        await self._execute_the_assigned_action()
+
+    async def _wait_until_the_co_labware_is_present(self) -> bool:
+        # False when the action will not run: its labware was lost, or its method exited.
+        while True:
+            outcome = await self._wait_for_the_co_labware()
+
+            if outcome is CoLabwareWaitOutcome.CO_LABWARE_LOST:
+                if await self._pause_if_the_co_labware_was_lost():
+                    return False
+                continue
+
+            if outcome is CoLabwareWaitOutcome.STOP_REQUESTED:
+                self._let_go_of_the_assigned_action()
+                raise _ThreadStopSignal()
+
+            if outcome is CoLabwareWaitOutcome.PAUSE_REQUESTED:
+                # A cancel_pending_pause between the wake and this turn wins
+                # (the cancel contract): re-enter the wait, do not latch PAUSED.
+                if self._pause_request_event.is_set():
+                    await self._handle_manual_pause()
+                continue
+
+            if outcome is CoLabwareWaitOutcome.METHOD_EXIT:
+                self._leave_the_exited_method()
+                return False
+
+            if outcome is CoLabwareWaitOutcome.TIMEOUT:
+                await self._pause_on_the_co_labware_timeout()
+                continue
+
+            return True
+
+    async def _wait_for_the_co_labware(self) -> CoLabwareWaitOutcome:
+        assert self._assigned_action is not None
+        assert self._assigned_method is not None
+        self._assigned_action.action.refresh_labware_presence()
+        self._assigned_method.shared_coord.signal_lost_among(set(self._assigned_action.action.missing_input_report()))
+        self._fire(ThreadEvent.CO_LABWARE_AWAITED)
+        action = self._assigned_action.action
+        self._move_handler.note_co_labware_wait(
+            self._thread.id, lambda: {labware.id for labware in action.peek_missing_input_labware()},
+        )
+        try:
+            return await CoLabwareCoordinator.wait(
+                stop_event=self._stop_event,
+                exit_event=self._assigned_method.exit_signal,
+                pause_event=self._pause_request_event,
+                co_labware_event=action.all_labware_is_present,
+                labware_lost_event=self._assigned_method.shared_coord.labware_lost,
+                timeout=self.co_labware_timeout,
+            )
+        finally:
+            self._move_handler.end_co_labware_wait(self._thread.id)
+
+    async def _pause_if_the_co_labware_was_lost(self) -> bool:
+        assert self._assigned_action is not None
+        assert self._assigned_method is not None
+        missing = set(self._assigned_action.action.missing_input_report())
+        lost = self._assigned_method.shared_coord.take_lost_labware(missing)
+        if not lost:
+            return False
+        await self._pause_for_labware_that_will_not_come(CoLabwareLostError(
+            f"Thread {self._thread.name}: {', '.join(lost)} ended before reaching "
+            f"{self._assigned_action.action.location.name} for action "
+            f"'{self._assigned_action.action.command}'. ABORT_ACTION skips the action, "
+            f"ABORT_THREAD ends this plate."
+        ))
+        return True
+
+    def _let_go_of_the_assigned_action(self) -> None:
+        assert self._assigned_action is not None
+        # Contributors share the owner's ExecutableLocationAction; only the owner
+        # releases the device reservation, which is still the owner's to use.
+        if self._assigned_action.action.reservation.thread_id == self._thread.id:
+            self._assigned_action.action.release_reservation()
+        self._assigned_action = None
+
+    def _leave_the_exited_method(self) -> None:
+        assert self._assigned_action is not None
+        assert self._assigned_method is not None
+        orca_logger.info(
+            f"Thread {self._thread.name} - Method '{self._assigned_method.name}' "
+            f"{'aborted' if self._assigned_method.was_aborted else 'skipped'} "
+            f"while awaiting co-labware at {self._assigned_action.action.location.name}"
+        )
+        self._let_go_of_the_assigned_action()
+
+    async def _pause_on_the_co_labware_timeout(self) -> None:
+        assert self._assigned_action is not None
+        missing_names = ", ".join(
+            self._assigned_action.action.missing_input_report()
+        ) or "unknown"
+        timed_out = TimeoutError(
+            f"Thread {self._thread.name} timed out ({self.co_labware_timeout}s) waiting "
+            f"for co-labware at {self._assigned_action.action.location.name}. "
+            f"Missing: {missing_names}"
+        )
+        self._record_co_labware_timeout()
+        decision = await self._pause_for_error(timed_out, str(timed_out), PauseSite.CO_LABWARE_WAIT)
+        if decision == RecoveryDecision.RETRY:
+            self._fire(ThreadEvent.RECOVERY_RETRY)
+            return
+        # An arrived contributor aborts cleanly rather than zombie-parking.
+        self._publish_owner_slot_outcome_on_exit(RecoveryDecision.ABORT_THREAD)
+        raise _ThreadAbortedSignal(str(timed_out))
+
+    async def _execute_the_assigned_action(self) -> None:
+        assert self._assigned_action is not None
         self._fire(ThreadEvent.ACTION_RESOLVED)
         orca_logger.info(
             f"Thread {self._thread.name} - Executing: {self._assigned_action.action.command} "
@@ -2417,7 +2516,16 @@ class ExecutingLabwareThread(ILabwareThread, IThreadContext):
             f"at {self._assigned_action.action.location.name}"
         )
         await asyncio.sleep(0)
+        await self._emit_the_tip_events()
 
+        owns_reservation = (
+            self._assigned_action.action.reservation.thread_id == self._thread.id
+        )
+        self._holdover.acquire_after_action(self._assigned_action, owns_reservation)
+        self._assigned_action = None
+
+    async def _emit_the_tip_events(self) -> None:
+        assert self._assigned_action is not None
         tip_context = ThreadExecutionContext(
             execution_id=self._context.execution_id,
             workflow_name=self._context.workflow_name,
@@ -2429,12 +2537,6 @@ class ExecutingLabwareThread(ILabwareThread, IThreadContext):
         await CoLabwareCoordinator.emit_tip_events(
             self._assigned_action, tip_context, self._event_bus,
         )
-
-        owns_reservation = (
-            self._assigned_action.action.reservation.thread_id == self._thread.id
-        )
-        self._holdover.acquire_after_action(self._assigned_action, owns_reservation)
-        self._assigned_action = None
 
     def _record_unresolvable_deadlock(
         self, error: UnresolvableDeadlockError,
@@ -2542,7 +2644,7 @@ class ExecutingLabwareThread(ILabwareThread, IThreadContext):
             target=self._move_action.target.position_id,
             transporter=self._move_action.transporter.name,
             labware=self._move_action.labware.name,
-            error_type=type(error).__name__,
+            error_type=error_type_of(error),
             error_message=str(error),
         )
         try:
@@ -2574,7 +2676,7 @@ class ExecutingLabwareThread(ILabwareThread, IThreadContext):
             target=self._move_action.target.position_id,
             transporter=self._move_action.transporter.name,
             labware=self._move_action.labware.name,
-            error_type=type(error).__name__,
+            error_type=error_type_of(error),
             error_message=str(error),
         )
         try:
@@ -2614,7 +2716,7 @@ class ExecutingLabwareThread(ILabwareThread, IThreadContext):
         context = ActionFailedContext(
             action_command=self._assigned_action.action.command,
             method_name=self._assigned_method.name,
-            error_type=type(error).__name__,
+            error_type=error_type_of(error),
             error_message=str(error),
             device_command=device_command,
         )
@@ -2678,7 +2780,7 @@ class ExecutingLabwareThread(ILabwareThread, IThreadContext):
         context = ActionContinuedContext(
             action_command=self._assigned_action.action.command,
             method_name=self._assigned_method.name,
-            error_type=type(error).__name__,
+            error_type=error_type_of(error),
             error_message=str(error),
             unsaved_command=None if unsaved is None else unsaved.command,
             unsaved_request=None if unsaved is None else unsaved.request,
@@ -3118,12 +3220,14 @@ class ExecutingLabwareThread(ILabwareThread, IThreadContext):
                                         thread_name=self._thread.name,
                                         template_name=self._thread.template_name,
                                         group_id=self._thread.group_id)
+        publisher = ThreadMoveStatusPublisher(self._status_manager, context)
+        owner = MoveOwner(holder_id=self._thread.id, execution_id=self._context.execution_id)
 
         while True:
             if self._plan_is_stale():
                 return False
             executable_move_action = self._move_action.executable(
-                self._status_manager, context,
+                publisher, owner,
                 self._labware_location_service, self._require_pipeline(),
                 self._move_handler,
                 pause_checkpoint=self,
@@ -3317,8 +3421,7 @@ class ExecutingLabwareThread(ILabwareThread, IThreadContext):
             self._move_handler.note_cannot_yield(self._thread.id)
             await asyncio.sleep(0.5)
             return
-        paths = system_map.get_shortest_paths_to_deadlock_resolution(current.position_id)
-        pad_ids = {path[-1] for path in paths if len(path) > 1}
+        pad_ids = await self._move_handler.parking_pads_for(self._thread.labware, current)
         if not pad_ids:
             self._move_handler.note_cannot_yield(self._thread.id)
             await asyncio.sleep(0.5)
@@ -3518,14 +3621,8 @@ class ExecutingThreadFactory:
         self._variable_store = variable_store
         self._register_method_template = register_method_template
         self._residency_check = residency_check
-        # Late-bound. The factory is constructed during
-        # SystemBuild (SdkToSystemBuilder), BEFORE SystemRuntime exists.
-        # SystemRuntime.__init__ calls set_thread_incident_declarer so every
-        # thread minted after construction (i.e., during execution) gets
-        # the back-ref. Threads minted before set_thread_incident_declarer fires
-        # would get None -- there are none in practice (threads spawn only
-        # during execution), but the optional-None type makes test fixtures
-        # that bypass SystemRuntime trivial.
+        # Set after construction: the factory is built before the System and SystemRuntime that own
+        # these. With no SystemRuntime the declarer and the recorder stay None; System sets the pipeline.
         self._thread_incident_declarer: IThreadIncidentDeclarer | None = None
         self._status_recorder: IThreadStatusRecorder | None = None
         self._command_pipeline: SystemCommandPipeline | None = None
@@ -3535,12 +3632,6 @@ class ExecutingThreadFactory:
         self._command_pipeline = pipeline
 
     def set_thread_incident_declarer(self, declarer: IThreadIncidentDeclarer) -> None:
-        """Set the post-construction back-reference for thread-incident recording.
-
-        Called by SystemRuntime.__init__ once it has built its
-        IncidentDeclarer. Every
-        thread created after this returns will receive the back-ref.
-        """
         self._thread_incident_declarer = declarer
 
     def set_thread_status_recorder(self, recorder: IThreadStatusRecorder) -> None:
@@ -3587,7 +3678,7 @@ class IExecutingThreadRegistry(ABC):
 
     @abstractmethod
     def set_thread_incident_declarer(self, declarer: IThreadIncidentDeclarer) -> None:
-        """Forward the deadlock-declarer back-reference to the factory (S3 R1.5)."""
+        """Every thread created after this call records its incidents through ``declarer``."""
         raise NotImplementedError
 
     @abstractmethod
@@ -3596,7 +3687,7 @@ class IExecutingThreadRegistry(ABC):
 
     @abstractmethod
     def set_command_pipeline(self, pipeline: SystemCommandPipeline) -> None:
-        """Forward the placement chokepoint back-reference to the factory."""
+        """Every thread created after this call moves and places through ``pipeline``."""
         raise NotImplementedError
 
 class ExecutingThreadRegistry(IExecutingThreadRegistry):
@@ -3613,20 +3704,12 @@ class ExecutingThreadRegistry(IExecutingThreadRegistry):
         return list(self._executing_registry.values())
 
     def set_thread_incident_declarer(self, declarer: IThreadIncidentDeclarer) -> None:
-        """Forward the deadlock declarer down to the factory (S3 R1.5).
-
-        Called by System.set_thread_incident_declarer, which is called by
-        SystemRuntime.__init__ post-construction. Every thread minted
-        after this returns receives the back-ref.
-        """
         self._factory.set_thread_incident_declarer(declarer)
 
     def set_thread_status_recorder(self, recorder: IThreadStatusRecorder) -> None:
         self._factory.set_thread_status_recorder(recorder)
 
     def set_command_pipeline(self, pipeline: SystemCommandPipeline) -> None:
-        """Forward the placement chokepoint down to the factory (late-bound by
-        System after construction, like the incident declarer)."""
         self._factory.set_command_pipeline(pipeline)
 
     def create_executing_thread(self, thread_id: str, context: WorkflowExecutionContext) -> ExecutingLabwareThread:

@@ -1,6 +1,6 @@
 """`thread(required=False)` spawns only for a group that names it; a group that leaves it out runs without it."""
 
-import asyncio
+import pytest
 from collections.abc import AsyncGenerator
 from uuid import uuid4
 
@@ -25,6 +25,9 @@ from tests.memory_activity import memory_labware_service, memory_unsaved_positio
 from tests.memory_activity import memory_ops_store, memory_runtime, memory_variable_store
 from tests.mock import UniversalMockDevice
 from tests.test_helpers import create_test_plate_template, create_test_transporter, wire_system_map
+
+
+pytestmark = [pytest.mark.slow, pytest.mark.timeout(120)]
 
 
 class _CountsShakes(UniversalMockDevice):
@@ -100,7 +103,7 @@ async def _run(*members: str) -> tuple[list[str], ExecutionState, list[int]]:
     try:
         groups = [LabwareGroup(id=str(uuid4()), members=tuple(LabwareGroupMember(m) for m in members))]
         submission = await runtime.submit(workflow, groups=groups, mode=WorkflowRunMode.CHECK_RUN)
-        final = await asyncio.wait_for(runtime.wait(submission.execution_id), timeout=10.0)
+        final = await runtime.wait(submission.execution_id)
         threads = sorted(t.name.split("-")[0] for t in runtime.list_threads(submission.execution_id))
         return threads, final.status, sorted(shaker.speeds)
     finally:

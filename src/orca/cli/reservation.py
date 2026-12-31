@@ -1,13 +1,14 @@
 """`orca reservation ...` noun sub-app.
 
-Reservations are per-execution. `list` reads GET /api/reservations, filtered by
-`?execution_id=`, and `cancel` hits DELETE /api/executions/{id}/reservations/{rsv}.
+`list` reads GET /api/reservations. With `?execution_id=` it lists that run's holds; without it, every
+run's holds and the holds no run owns. `cancel` hits DELETE /api/executions/{id}/reservations/{rsv},
+so it cancels a run's hold only.
 """
 
 import typer
 
 from orca.cli import output, resolve
-from orca.cli.app import STATE
+from orca.cli.shared import STATE
 from orca.cli.backend import get_client
 
 
@@ -23,7 +24,7 @@ def list_reservations(
     ),
     all_executions: bool = typer.Option(
         False, "--all",
-        help="Span every tracked execution.",
+        help="Every run's reservations, and the ones no run holds.",
     ),
 ) -> None:
     """List reservations held by an execution (latest by default; --all spans)."""

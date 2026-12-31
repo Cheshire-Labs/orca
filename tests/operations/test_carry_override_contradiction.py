@@ -7,13 +7,14 @@ request in one go instead of bisecting it.
 
 from unittest.mock import AsyncMock, MagicMock
 
-import pytest
 from cheshire_drivers.move_parameters import MoveParameterField, MoveParameterPatch
 
+from tests.operation_answers import answered
 from orca.operations.protocol import OperationError
 from orca.operations.labware import SetLabwareCarryOverrideOperation
 from orca.operations.labware_models import SetLabwareCarryOverrideRequest
 from orca.resource_models.move_parameters import reject_contradiction
+from orca.runtime.errors import LabwareNotFoundError
 
 
 class _LabwareApplyingTheRule:
@@ -49,7 +50,7 @@ async def _refused(request: SetLabwareCarryOverrideRequest) -> OperationError:
     operation = SetLabwareCarryOverrideOperation(
         runtime=_runtime(_LabwareApplyingTheRule()),
     )
-    with pytest.raises(OperationError) as exc_info:
+    with answered() as exc_info:
         await operation.run(request)
     return exc_info.value
 
@@ -100,10 +101,10 @@ async def test_an_unknown_plate_is_still_a_not_found_rather_than_bad_input() -> 
     has to stay distinguishable from the one that is not."""
     runtime = MagicMock()
     runtime.labware = MagicMock()
-    runtime.labware.set_carry_override = AsyncMock(side_effect=KeyError("nope"))
+    runtime.labware.set_carry_override = AsyncMock(side_effect=LabwareNotFoundError("nope"))
     operation = SetLabwareCarryOverrideOperation(runtime=runtime)
 
-    with pytest.raises(OperationError) as exc_info:
+    with answered() as exc_info:
         await operation.run(SetLabwareCarryOverrideRequest(
             labware_id="nope", set=MoveParameterPatch(z_offset=1.0), clear=[],
         ))

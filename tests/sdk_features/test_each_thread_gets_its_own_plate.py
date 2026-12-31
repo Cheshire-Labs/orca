@@ -26,7 +26,7 @@ from tests.sdk_features.kit import (
     wells_named,
 )
 
-pytestmark = [pytest.mark.asyncio, pytest.mark.timeout(120)]
+pytestmark = [pytest.mark.asyncio, pytest.mark.timeout(120), pytest.mark.slow]
 
 
 async def test_each_thread_aspirates_from_its_own_plate_instance() -> None:

@@ -10,10 +10,11 @@ the first one's name, and the ledger recorded the wrong labware in the gripper.
 from unittest.mock import AsyncMock, Mock, patch
 
 import pytest
+from cheshire_drivers.plate_side import PlateOrientation, PlateSide
 
 from tests.real_device_path import the_real_device_path
 
-from orca.gateway.controller.exceptions import CommandExecutionError, MoveNotSavedError
+from orca.device_commands.exceptions import CommandExecutionError, MoveNotSavedError
 from orca.resource_models.labware import LabwareInstance
 from orca.resource_models.labware_location_service import PlacementState
 from orca.resource_models.location import Location
@@ -31,6 +32,8 @@ from tests.test_helpers import (
     create_test_labware_instance,
     create_test_transporter,
 )
+from orca.workflow_models.actions.move_action import ThreadMoveStatusPublisher
+from tests.test_helpers import thread_move_owner
 
 
 def _status_manager() -> Mock:
@@ -63,8 +66,8 @@ async def _build_move(
     reservation.set_location(target)
     move.set_reservation(reservation)
     executing = ExecutableMoveAction(
-        status_manager=_status_manager(),
-        context=_thread_context(),
+        status_publisher=ThreadMoveStatusPublisher(_status_manager(), _thread_context()),
+        owner=thread_move_owner(_thread_context()),
         action=move,
         labware_location_service=labware_location_service,
         command_pipeline=make_command_pipeline(labware_location_service),
@@ -146,13 +149,12 @@ async def test_a_retry_that_already_holds_the_labware_reaches_the_place() -> Non
     target = Location("target_loc", resource=PlatePad("target_pad"))
     transporter = create_test_transporter("robot1", ["source_loc", "target_loc"])
 
+    service = _service_placing_at(transporter.gripper_location)
     executing, labware = await _build_move(
-        source=source, target=target, transporter=transporter,
-        labware_location_service=_service_placing_at(
-            transporter.gripper_location
-        ),
+        source=source, target=target, transporter=transporter, labware_location_service=service,
     )
     await transporter.gripper_location.place_labware(labware)
+    service.turn(labware, PlateOrientation.in_a_gripper(PlateSide.COLUMN_1))
     await the_real_device_path().connect_built()
 
     with pytest.raises(CommandExecutionError, match="place rejected: gripper is empty"):

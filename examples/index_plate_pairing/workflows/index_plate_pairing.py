@@ -54,7 +54,7 @@ def build_workflow(topology: Topology) -> WorkflowTemplate:
     # A thread is the path of one piece of labware: its start, its methods in order, its end.
     # `orca.join` brings the labware to a method that another thread runs.
 
-    @orca.thread(labware=sample_plate, start="sample_pad", end="waste", contributes_to=["index_plate"])
+    @orca.thread(labware=sample_plate, start="sample_pad", end="waste", uses=["index_plate"])
     async def sample_plate_thread(ctx: ThreadContext):
         # Name the index plate this sample plate needs, by barcode.
         index_barcode = INDEX_PLATE_FOR_SAMPLE_PLATE.get(ctx.labware.barcode or "")

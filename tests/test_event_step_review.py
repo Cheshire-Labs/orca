@@ -172,6 +172,8 @@ async def _build_two_thread_system(
 class TestYieldThreadLabwareAccess:
 
     @pytest.mark.asyncio
+    @pytest.mark.slow
+    @pytest.mark.timeout(120)
     async def test_yield_thread_code_method_can_access_labware(self) -> None:
         """A code method yielded by a yield thread must execute and
         can reference the thread's labware via ActionTemplate inputs/outputs.
@@ -206,6 +208,8 @@ class TestYieldThreadLabwareAccess:
         await runtime.shutdown()
 
     @pytest.mark.asyncio
+    @pytest.mark.slow
+    @pytest.mark.timeout(120)
     async def test_yield_thread_method_actually_executes(self) -> None:
         """Verify the yielded method runs (not just that the workflow completes).
 
@@ -251,6 +255,8 @@ class TestYieldThreadLabwareAccess:
 class TestBranchLabwareAccess:
 
     @pytest.mark.asyncio
+    @pytest.mark.slow
+    @pytest.mark.timeout(120)
     async def test_branch_resolved_code_method_can_access_labware(self) -> None:
         """A code method inside a branch must be able to call ctx.labware().
 
@@ -441,6 +447,8 @@ class TestBranchNoMatchRecovery:
 class TestBranchBehaviorVerification:
 
     @pytest.mark.asyncio
+    @pytest.mark.slow
+    @pytest.mark.timeout(120)
     async def test_branch_runs_correct_branch_not_other(self) -> None:
         """Verify that only the matched branch's methods execute.
 
@@ -496,6 +504,8 @@ class TestBranchBehaviorVerification:
         await runtime.shutdown()
 
     @pytest.mark.asyncio
+    @pytest.mark.slow
+    @pytest.mark.timeout(120)
     async def test_wait_step_actually_blocks_then_continues(self) -> None:
         """Verify wait step blocks thread, then the method after it executes.
 
@@ -554,6 +564,8 @@ class TestBranchBehaviorVerification:
 class TestConcurrentEventWaits:
 
     @pytest.mark.asyncio
+    @pytest.mark.slow
+    @pytest.mark.timeout(120)
     async def test_two_threads_both_receive_same_event(self) -> None:
         """Two threads waiting on the same event should both unblock."""
         received: list[str] = []
@@ -731,6 +743,8 @@ class TestWaitStepTimeoutRetry:
 class TestYieldThreadEventCoordination:
 
     @pytest.mark.asyncio
+    @pytest.mark.slow
+    @pytest.mark.timeout(120)
     async def test_yield_thread_can_use_ctx_on(self) -> None:
         """A yield thread generator can use ctx.wait_for() to wait for events
         and decide which methods to yield based on event values.

@@ -142,3 +142,11 @@ def test_list_renders_every_arm(fake_client) -> None:
 
     assert result.exit_code == 0
     assert "pf400" in result.stdout
+
+
+def test_set_sends_the_jaw_width_for_a_grip_by_a_row_side(fake_client) -> None:
+    result = runner.invoke(app, ["move-defaults", "set", "pf400", "--resource-length", "120"])
+
+    assert result.exit_code == 0, result.output
+    assert fake_client.patched is not None
+    assert fake_client.patched[1].set.model_dump(exclude_none=True) == {"resource_length": 120.0}

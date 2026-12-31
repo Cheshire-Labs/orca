@@ -55,22 +55,22 @@ class TestEditing:
         await facade.apply("costar_96", MoveParameterPatch(resource_width=76.0), confirm=True)
 
         profile = await facade.apply(
-            "costar_96", MoveParameterPatch(z_offset=2.5), confirm=True,
+            "costar_96", MoveParameterPatch(grip_distance_from_top=2.5), confirm=True,
         )
 
-        assert profile.patch == MoveParameterPatch(resource_width=76.0, z_offset=2.5)
+        assert profile.patch == MoveParameterPatch(resource_width=76.0, grip_distance_from_top=2.5)
 
     @pytest.mark.asyncio
     async def test_clearing_hands_one_field_back_without_touching_the_others(self) -> None:
         facade = _facade()
         await facade.apply(
             "costar_96",
-            MoveParameterPatch(resource_width=76.0, z_offset=2.5),
+            MoveParameterPatch(resource_width=76.0, grip_distance_from_top=2.5),
             confirm=True,
         )
 
         profile = await facade.apply(
-            "costar_96", MoveParameterPatch(), clear=["z_offset"], confirm=True,
+            "costar_96", MoveParameterPatch(), clear=["grip_distance_from_top"], confirm=True,
         )
 
         assert profile.patch == MoveParameterPatch(resource_width=76.0)
@@ -82,14 +82,14 @@ class TestEditing:
         facade = _facade()
         await facade.apply(
             "costar_96",
-            MoveParameterPatch(resource_width=76.0, z_offset=2.5),
+            MoveParameterPatch(resource_width=76.0, grip_distance_from_top=2.5),
             confirm=True,
         )
 
         profile = await facade.apply(
             "costar_96",
             MoveParameterPatch(resource_width=80.0),
-            clear=["z_offset"],
+            clear=["grip_distance_from_top"],
             confirm=True,
         )
 
@@ -172,7 +172,7 @@ async def test_what_the_labware_itself_says_is_still_taken() -> None:
 
     stored = await facade.apply(
         "costar_96",
-        MoveParameterPatch(resource_width=76.0, resource_height=43.5, z_offset=2.5),
+        MoveParameterPatch(resource_width=76.0, resource_height=43.5, grip_distance_from_top=2.5),
         confirm=True,
     )
 

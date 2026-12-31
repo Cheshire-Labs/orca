@@ -47,8 +47,10 @@ class Device(IDevice, IModeAware, Generic[TDriver], ABC):
                  name: str,
                  driver: TDriver,
                  site_names: list[str] | None = None,
+                 allows_turned: bool = False,
                  ) -> None:
         self._name = name
+        self._allows_turned = allows_turned
         # Physical labware positions this device owns: one site by
         # default; multi-position devices (centrifuge buckets) declare theirs.
         self._site_names: list[str] = list(site_names) if site_names else [DEFAULT_SITE]
@@ -67,6 +69,11 @@ class Device(IDevice, IModeAware, Generic[TDriver], ABC):
     @property
     def name(self) -> str:
         return self._name
+
+    @property
+    def allows_turned(self) -> bool:
+        """Whether a plate may sit turned on this device's sites."""
+        return self._allows_turned
 
     @property
     def driver(self) -> TDriver:

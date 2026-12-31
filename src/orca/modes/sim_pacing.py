@@ -3,8 +3,10 @@
 A simulated command lasts its real-world duration divided by the run's ``sim_speedup``:
 1 is real time, 100 is a hundred times faster, from SIM_SPEEDUP_RANGE. A run with no
 speed-up does not wait at all. Each server sets its own default (100 on a local
-install); ``off`` sets it to no waiting. The speed-up belongs to the execution and
-can change while it runs; a change applies from the next instrument command.
+install); ``off`` sets it to no waiting. The default can change while the server runs.
+
+The speed-up belongs to the execution and can change while it runs; a change applies
+from the next instrument command.
 
 The device's simulator does the waiting. The engine sends each command with the
 speed-up in force and the seconds it budgets for it. Bring-up and a command that
@@ -16,7 +18,7 @@ A thread seeds ``current_sim_pacer`` with None when its run mode is not SIM.
 import inspect
 import math
 from contextvars import ContextVar
-from typing import Any, Callable, Mapping, Sequence
+from typing import Any, Callable, Mapping, Protocol, Sequence
 
 from orca.modes.run_modes import WorkflowRunMode
 
@@ -67,6 +69,30 @@ def validate_sim_speedup(speedup: float) -> float:
 def validate_optional_sim_speedup(speedup: float | None) -> float | None:
     """None, a run that does not wait at all, or a speed-up in SIM_SPEEDUP_RANGE."""
     return None if speedup is None else validate_sim_speedup(speedup)
+
+
+class ISimSpeedup(Protocol):
+    @property
+    def speedup(self) -> float | None:
+        """The speed-up in force now. None does not wait at all."""
+        ...
+
+
+class DefaultSimSpeedup:
+    """One per server: what a sim run that names no speed-up starts at, and what a simulated command no run paces waits at.
+
+    None does not wait at all. It can change while the server runs; a change applies from the next command and the next run.
+    """
+
+    def __init__(self, speedup: float | None) -> None:
+        self._speedup = validate_optional_sim_speedup(speedup)
+
+    @property
+    def speedup(self) -> float | None:
+        return self._speedup
+
+    def set(self, speedup: float | None) -> None:
+        self._speedup = validate_optional_sim_speedup(speedup)
 
 
 class SimPacer:

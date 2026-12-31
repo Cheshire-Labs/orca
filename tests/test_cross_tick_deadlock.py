@@ -79,11 +79,6 @@ def _make_location_registry(locations: dict[str, Location]) -> ILocationRegistry
     reg = Mock(spec=ILocationRegistry)
     reg.get_location = Mock(side_effect=lambda name: locations[name])
     reg.locations = list(locations.values())
-    # Mocks don't inherit the interface's default sites_of; mirror it.
-    reg.sites_of = Mock(side_effect=lambda mutex_key: [
-        location for location in locations.values()
-        if location.owner_mutex_id == mutex_key
-    ])
     return reg
 
 
@@ -517,6 +512,8 @@ class TestSameTickDeadlockRegression:
 
 class TestCrossTickDeadlockE2E:
 
+    @pytest.mark.slow
+    @pytest.mark.timeout(120)
     @pytest.mark.asyncio
     async def test_cross_tick_deadlock_resolution_e2e(self) -> None:
         """

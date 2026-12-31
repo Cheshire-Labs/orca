@@ -1,4 +1,4 @@
-"""`ctx.has_more_work()`: a receiver stays open while a feeder two links up its `contributes_to` chain is live, and ends after."""
+"""`ctx.has_more_work()`: a receiver stays open while a feeder two links up its `uses` chain is live, and ends after."""
 
 import asyncio
 
@@ -34,7 +34,7 @@ from tests.test_helpers import let_the_loop_run, wait_until
 MID_SITE = "carrier-7-3"
 
 # Above the sum of the waits one test makes in turn, so a slow wait fails with its own message.
-pytestmark = [pytest.mark.asyncio, pytest.mark.timeout(270)]
+pytestmark = [pytest.mark.asyncio, pytest.mark.timeout(270), pytest.mark.slow]
 
 
 def _moves(source: str, target: str) -> DeclaredTracking:
@@ -90,12 +90,12 @@ async def test_the_receiver_waits_for_a_live_feeder_two_links_up_then_finishes()
     async def finish_method(ctx: MethodContext):
         yield finish
 
-    @orca.thread(labware=feeder, start=("stacker", DISPENSE), end="waste", contributes_to=["mid"])
+    @orca.thread(labware=feeder, start=("stacker", DISPENSE), end="waste", uses=["mid"])
     async def feeder_journey(ctx: ThreadContext):
         yield prepare_method
         yield make_mid_method
 
-    @orca.thread(labware=mid, start=SHELVES[0], end="waste", contributes_to=["final"])
+    @orca.thread(labware=mid, start=SHELVES[0], end="waste", uses=["final"])
     async def mid_journey(ctx: ThreadContext):
         yield orca.join(allows=[make_mid_method])
         yield use_final_method

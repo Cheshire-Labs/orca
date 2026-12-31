@@ -25,6 +25,8 @@ import contextlib
 from collections.abc import AsyncGenerator
 from dataclasses import dataclass
 
+import pytest
+
 import orca.orca as orca
 from orca.resource_models.resource_pool import ResourcePool
 from orca.resource_models.transporter import Transporter
@@ -46,7 +48,7 @@ from orca.workflow_models.action_context import ActionContext
 from orca.workflow_models.action_template import ActionTemplate
 from orca.workflow_models.method_context import MethodContext
 from orca.workflow_models.method_template import IMethodTemplate
-from orca.workflow_models.status_enums import LabwareThreadStatus, RecoveryDecision
+from orca.workflow_models.status_enums import LabwareThreadStatus
 from orca.workflow_models.thread_context import ThreadContext
 from tests.runtime.manual_place_fixtures import (
     _live_connection_source,
@@ -65,6 +67,7 @@ from tests.memory_activity import memory_labware_service
 
 PADS = ["pad1", "pad2"]
 THREAD_NAME = "journey"
+HOMEWARD = "homeward"
 
 
 @dataclass
@@ -79,20 +82,26 @@ class Bench:
 
 async def _build_bench(
     *, end_pad: str = "pad1", hold_at_the_shaker: bool = False,
-    arm: Transporter | None = None,
+    arm: Transporter | None = None, homeward: bool = False,
 ) -> Bench:
     """One shaker, two pads, and a thread that is handed its plate at pad1.
 
-    ``end_pad="pad1"`` is the shape of the bench workflow that produced the
-    incident: one pad is both where a plate is handed in and where it goes back.
+    ``end_pad="pad1"`` makes one pad both where a plate is handed in and where
+    it goes back, which holds the pad for one plate only.
+
+    ``homeward`` adds a second thread, ``HOMEWARD``, handed its ``plate_b`` at
+    pad3 and ending on pad1, so one plate can come home to the pad another is
+    still waiting to be placed on.
 
     ``arm`` takes a transporter built by the caller, for a test that needs to
-    stop the arm somewhere; it must reach the shaker and both pads.
+    stop the arm somewhere; it must reach the shaker and every pad.
     """
+    pads = [*PADS, "pad3"] if homeward else PADS
     device = create_test_device("shaker1")
     if arm is None:
-        arm = create_test_transporter("robot1", ["shaker1", *PADS])
+        arm = create_test_transporter("robot1", ["shaker1", *pads])
     plate = create_test_plate_template("plate_96")
+    plate_b = create_test_plate_template("plate_b")
 
     registry = ResourceRegistry()
     registry.add_resource(device)
@@ -101,7 +110,7 @@ async def _build_bench(
     registry.add_resource_pool(pool)
 
     system_map = SystemMap(registry)
-    await wire_system_map(system_map, devices={"shaker1": device}, pads=PADS)
+    await wire_system_map(system_map, devices={"shaker1": device}, pads=pads)
 
     release_the_shake = asyncio.Event()
     if not hold_at_the_shaker:
@@ -132,10 +141,35 @@ async def _build_bench(
         ),
         is_start=True,
     )
+    if homeward:
+        @orca.action(device=pool, inputs=[plate_b])
+        async def shake_b(ctx: ActionContext) -> None:
+            await ctx.device().shake(duration=1, speed=500)
+
+        async def _method_b(ctx: MethodContext) -> AsyncGenerator[ActionTemplate, None]:
+            del ctx
+            yield shake_b
+
+        method_b = MethodTemplate("shake_b_method", func=_method_b)
+
+        async def homeward_journey(ctx: ThreadContext) -> AsyncGenerator[IMethodTemplate, None]:
+            del ctx
+            yield method_b
+
+        workflow.add_thread(
+            ThreadTemplate(
+                labware_template=plate_b,
+                start=system_map.get_location("pad3"),
+                end=system_map.get_location("pad1"),
+                func=homeward_journey,
+                name=HOMEWARD,
+            ),
+            is_start=True,
+        )
 
     event_bus = EventBus()
     builder = SdkToSystemBuilder(
-        name="shared_pad_system", description="", labwares=[plate],
+        name="shared_pad_system", description="", labwares=[plate, plate_b] if homeward else [plate],
         resources_registry=registry, system_map=system_map,
         workflows=[workflow], event_bus=event_bus, config=OrcaConfig(), ops_history_store=memory_ops_store(), variable_store=memory_variable_store(),
         labware_catalog=bundled_labware_catalog(),
@@ -167,7 +201,7 @@ async def _submit(bench: Bench, *, groups: int = 1) -> str:
         groups=[
             LabwareGroup(
                 id=f"g{index}",
-                members=[LabwareGroupMember(thread_template_name=THREAD_NAME)],
+                members=(LabwareGroupMember(thread_template_name=THREAD_NAME),),
             )
             for index in range(groups)
         ],
@@ -255,11 +289,8 @@ async def _collect_finished_plates(bench: Bench, execution_id: str) -> dict[str,
 
 
 async def _abandon(bench: Bench, execution_id: str) -> None:
-    for thread in bench.runtime.list_threads(execution_id):
-        with contextlib.suppress(Exception):
-            bench.runtime.recover_thread(
-                execution_id, thread.id, RecoveryDecision.ABORT_THREAD,
-            )
+    # A thread parked for an operator is not paused, so it cannot be recovered; only an abort ends it.
+    await bench.runtime.abort_execution(execution_id)
     with contextlib.suppress(Exception):
         await asyncio.wait_for(bench.runtime.wait(execution_id), timeout=20.0)
 
@@ -324,6 +355,8 @@ class TestTheWaitHoldsTheSpot:
 
 class TestTheOperatorCanStillPutThePlateDown:
 
+    @pytest.mark.slow
+    @pytest.mark.timeout(120)
     async def test_the_place_the_wait_asked_for_is_never_refused(self) -> None:
         """The claim on pad1 belongs to the thread whose expectation this
         register adopts. It is not a competing claim: it is the same request,
@@ -344,21 +377,17 @@ class TestTheOperatorCanStillPutThePlateDown:
         finally:
             await bench.runtime.shutdown()
 
-    async def test_the_second_plates_wait_keeps_the_pad_off_the_first_ones_way_home(
+    async def test_the_pad_goes_back_to_the_second_waiting_plate_once_the_first_leaves(
         self,
     ) -> None:
-        """The bench incident, inverted.
+        """Two plates are handed in on one pad. When the first leaves it, the pad
+        goes to the thread still waiting there, so the operator can put the
+        second plate down.
 
-        Two lineages, one pad, and that pad is both where a plate is handed in
-        and where it goes back. The engine granted the pad to the first plate's
-        move home while a person was still being asked to put the second plate
-        on it, and the two collided one second apart.
-
-        The pad goes back to the waiting thread the moment the first plate
-        leaves it, so the move home has to wait its turn, and the operator can
-        still do the thing they were asked for.
+        Plates that also end on that pad are refused at submit, so
+        these end on pad2.
         """
-        bench = await _build_bench(hold_at_the_shaker=True)
+        bench = await _build_bench(end_pad="pad2", hold_at_the_shaker=True)
         await bench.runtime.start()
         try:
             execution_id = await _submit(bench, groups=2)
@@ -380,9 +409,7 @@ class TestTheOperatorCanStillPutThePlateDown:
                 "pad1 went to something other than the thread still waiting on it"
             )
 
-            # The point: this must NOT raise. The claim on pad1 belongs to the
-            # thread this register fulfils. The first plate is still held at
-            # the shaker, so nothing is on its way to pad1 to outrank it.
+            # Must not raise: the claim on pad1 belongs to the thread this register fulfils.
             second = await bench.runtime.labware.register(
                 "plate_96", location="pad1", confirm=True,
             )

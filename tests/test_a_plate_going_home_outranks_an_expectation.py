@@ -1,11 +1,15 @@
 """A plate that needs somewhere to land beats a plate nobody has placed yet.
 
-Ruled from the bench, 2026-09-03, watching a two-group run on a real
-Flex/PF400. One pad served both the hand-in and the way home. The first plate
-finished, staged next to the pad, and asked for it. The pad was empty, and the
-claim on it belonged to a thread waiting for a person to place the SECOND
-plate. So a real plate waited on an expectation, and the expectation waited on
-an operator who had been given no reason to act. Neither moved.
+Ruled from the bench, 2026-09-03, on a real Flex/PF400. One pad served both
+the hand-in and the way home. A plate finished, staged next to the pad, and
+asked for it. The pad was empty, and the claim on it belonged to a thread
+waiting for a person to place another plate. So a real plate waited on an
+expectation, and the expectation waited on an operator who had been given no
+reason to act. Neither moved.
+
+Two plates can no longer share one spot a single thread starts and ends on, so
+these tests use two threads: ``journey`` is handed its plate at pad1, and
+``homeward`` brings its plate home to pad1.
 
 Two halves, both here:
 
@@ -24,12 +28,16 @@ rule: an expectation still claims its spot, and still keeps it against
 everything that is not a plate looking for somewhere to land.
 """
 
+import pytest
 import asyncio
 
+from cheshire_drivers.plate_side import PlateSide
 from orca.resource_models.labware import LabwareInstance
 from orca.resource_models.location import Location
 from orca.resource_models.transporter import Transporter
+from orca.modes.run_modes import WorkflowRunMode
 from orca.runtime.errors import LocationReservedError
+from orca.workflow_models.labware_group import LabwareGroup, LabwareGroupMember
 from orca.system.reservation_manager.location_reservation import (
     LocationReservation,
     ReservationPriority,
@@ -37,6 +45,8 @@ from orca.system.reservation_manager.location_reservation import (
 from orca.workflow_models.status_enums import LabwareThreadStatus
 from tests.test_a_pending_placement_claims_its_spot import (
     Bench,
+    HOMEWARD,
+    THREAD_NAME,
     _abandon,
     _build_bench,
     _claim_holder,
@@ -49,6 +59,7 @@ from tests.test_helpers import (
     wait_until,
 )
 from tests.setup_package import teachpoint_file
+from orca.resource_models.arm_paths import ReachPath
 
 
 class ArmHeldOverThePad(Transporter):
@@ -69,10 +80,10 @@ class ArmHeldOverThePad(Transporter):
         self._hold_at = hold_at
         self.let_go = asyncio.Event()
 
-    async def _do_place(self, location: Location) -> None:
+    async def _do_place(self, location: Location, through: PlateSide | None, path: ReachPath) -> None:
         if location.position_id == self._hold_at:
             await self.let_go.wait()
-        await super()._do_place(location)
+        await super()._do_place(location, through, path)
 
 
 def _thread_holding(bench: Bench, execution_id: str, labware_id: str) -> str:
@@ -96,6 +107,19 @@ def _pad_holds(bench: Bench, position_id: str) -> LabwareInstance | None:
     return bench.runtime.system.system_map.get_location(position_id).labware
 
 
+async def _submit_both(bench: Bench) -> str:
+    """One LIVE run of both threads: ``journey`` waits at pad1, ``homeward`` comes home to it."""
+    submission = await bench.runtime.submit(
+        bench.workflow,
+        groups=[LabwareGroup(id="g1", members=(
+            LabwareGroupMember(thread_template_name=THREAD_NAME),
+            LabwareGroupMember(thread_template_name=HOMEWARD),
+        ))],
+        mode=WorkflowRunMode.LIVE,
+    )
+    return submission.execution_id
+
+
 class TestThePlateComingHomeWins:
 
     async def test_a_returning_plate_takes_the_pad_an_expectation_is_holding(
@@ -112,14 +136,14 @@ class TestThePlateComingHomeWins:
         for as long as the operator did nothing, and the operator had no reason
         to do anything.
         """
-        bench = await _build_bench(end_pad="pad1")
+        bench = await _build_bench(end_pad="pad2", homeward=True)
         await bench.runtime.start()
         try:
-            execution_id = await _submit(bench, groups=2)
+            execution_id = await _submit_both(bench)
             await _wait_for_a_parked_wait(bench, execution_id, count=2)
 
             placed = await bench.runtime.labware.register(
-                "plate_96", location="pad1", confirm=True,
+                "plate_b", location="pad3", confirm=True,
             )
             traveller = _thread_holding(bench, execution_id, placed.id)
 
@@ -147,6 +171,8 @@ class TestThePlateComingHomeWins:
         finally:
             await bench.runtime.shutdown()
 
+    @pytest.mark.slow
+    @pytest.mark.timeout(120)
     async def test_the_operator_can_finish_the_sequence_the_rule_starts(
         self,
     ) -> None:
@@ -157,13 +183,13 @@ class TestThePlateComingHomeWins:
         placement the operator was asked for goes through. Every step is
         something a person can do without being told anything new.
         """
-        bench = await _build_bench(end_pad="pad1")
+        bench = await _build_bench(end_pad="pad2", homeward=True)
         await bench.runtime.start()
         try:
-            execution_id = await _submit(bench, groups=2)
+            execution_id = await _submit_both(bench)
             await _wait_for_a_parked_wait(bench, execution_id, count=2)
             placed = await bench.runtime.labware.register(
-                "plate_96", location="pad1", confirm=True,
+                "plate_b", location="pad3", confirm=True,
             )
             traveller = _thread_holding(bench, execution_id, placed.id)
             await wait_until(
@@ -192,10 +218,9 @@ class TestThePlateComingHomeWins:
             )
             assert second.current_location == "pad1"
 
-            # And the whole shape runs to the end in sim: the second plate
-            # goes out to the shaker and comes back to the pad an operator
-            # cleared by hand, which is the arm's own world agreeing with the
-            # engine about a position neither of them emptied.
+            # The whole shape runs to the end: the arm picks the second plate
+            # from the pad an operator cleared by hand, so the arm's world
+            # agrees with the engine about a position neither of them emptied.
             statuses = await _collect_finished_plates(bench, execution_id)
             assert set(statuses.values()) == {"COMPLETED"}, statuses
         finally:

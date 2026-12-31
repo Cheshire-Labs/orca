@@ -27,7 +27,7 @@ Writing a plugin:
     # self.system is auto-injected when the plugin is registered
 """
 
-from orca.events.event_handlers import SystemBoundEventHandler
+from orca.system.bound_events import SystemBoundEventHandler
 from orca.events.runtime_event import RuntimeEvent
 
 

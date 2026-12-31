@@ -11,6 +11,7 @@ own run, which is what `submit` already documents for a JOIN_EXISTING with no
 live execution to join.
 """
 
+import pytest
 from orca.events.event_bus import EventBus
 import orca.orca as orca
 from cheshire_drivers import DeckLayoutConfig, DeckResourceConfig, Teachpoint
@@ -21,7 +22,7 @@ from orca.workflow_models.labware_group import LabwareGroup, LabwareGroupMember
 from orca.modes.run_modes import WorkflowRunMode
 from orca.runtime.sinks import CollectorSink
 from orca.workflow_models.submission import BatchMode
-from orca.sdk.build import Topology
+from orca.runtime.system_build import Topology
 from orca.sdk.labware import PlateTemplate
 from orca.spawn import DISPENSE
 from orca.workflow_models.action_context import ActionContext
@@ -37,6 +38,9 @@ _DECK_CONFIG = DeckLayoutConfig(
     deck_type="STARlet",
     resources=[DeckResourceConfig(name="carrier-7", catalog_ref="PLT_CAR_L5AC_A00", rail=7)],
 )
+
+
+pytestmark = [pytest.mark.slow, pytest.mark.timeout(120)]
 
 
 async def _build_one_plate_system():

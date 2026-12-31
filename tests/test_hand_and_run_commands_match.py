@@ -17,13 +17,15 @@ from enum import Enum
 from unittest.mock import AsyncMock, MagicMock, Mock, patch
 
 import pytest
+from cheshire_drivers.plate_side import PlateSide
 from cheshire_drivers.liquid_handler_models import GetDeckStateRequest
 from pydantic import JsonValue
 
 from orca.devices.devices import LiquidHandler
 from orca.gateway.device_gateway import DeviceGateway
 from orca.modes.device_modes import DeviceMode
-from orca.gateway.operator_commands import OperatorDeviceCommands
+from orca.runtime.operator.commands import OperatorDeviceCommands
+from orca.resource_models.arm_paths import ReachPath
 from orca.resource_models.command_effects import Sender, SystemCommandPipeline, reach_params
 from orca.resource_models.labware import LabwareInstance
 from orca.resource_models.location import Location
@@ -61,6 +63,8 @@ from tests.recording_handler import RecordingHandler
 from tests.device_modes import set_to
 from tests.gateway_parts import gateway_with
 from tests.real_device_path import real_device_path
+from orca.workflow_models.actions.move_action import ThreadMoveStatusPublisher
+from tests.test_helpers import thread_move_owner
 
 pytestmark = pytest.mark.asyncio
 
@@ -277,7 +281,7 @@ async def _commands_in_order(bench: _Bench) -> list[tuple[str, str]]:
 
 def _operator(side: _Side) -> OperatorDeviceCommands:
     """The operator surface a REST or MCP command enters, on this bench's own gateway and orca-client."""
-    return OperatorDeviceCommands(side.watched.gateway, lambda: side.bench.runtime)
+    return OperatorDeviceCommands(side.watched.gateway, lambda: side.bench.runtime, error_label)
 
 
 def _operator_on_a_stand_in_wire(side: _Side) -> OperatorDeviceCommands:
@@ -289,7 +293,7 @@ def _operator_on_a_stand_in_wire(side: _Side) -> OperatorDeviceCommands:
     controller = MagicMock()
     controller.execute_command = AsyncMock(side_effect=_wire_to(side.bench))
     controller.command_events = side.watched.events
-    return OperatorDeviceCommands(gateway_with(tracker=tracker, controller=controller), lambda: side.bench.runtime)
+    return OperatorDeviceCommands(gateway_with(tracker=tracker, controller=controller), lambda: side.bench.runtime, error_label)
 
 
 async def _by_hand(side: _Side, device_id: str, command: str, params: dict[str, JsonValue]) -> None:
@@ -328,14 +332,15 @@ async def _run_move(
 
     async def place_after_looking(
         pipeline: SystemCommandPipeline, mover: TransporterBase, site: Location, labware: LabwareInstance,
-        picked_from: Location | None, sender: Sender,
+        picked_from: Location | None, sender: Sender, path: ReachPath, through: PlateSide | None = None,
     ) -> None:
         await after_pick()
-        await real_place(pipeline, mover, site, labware, picked_from, sender)
+        await real_place(pipeline, mover, site, labware, picked_from, sender, path, through)
 
     with patch.object(move_action, "place_with_the_arm", place_after_looking):
         await move.executable(
-            _status_manager(), _thread_context(), system.labware_location_service,
+            ThreadMoveStatusPublisher(_status_manager(), _thread_context()), thread_move_owner(_thread_context()),
+            system.labware_location_service,
             system.command_pipeline, no_source_hold(),
         ).execute()
 

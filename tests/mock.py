@@ -11,7 +11,7 @@ from cheshire_drivers.protocol_runner_models import RunProtocolRequest
 from cheshire_drivers.reader_models import ReadRequest
 from cheshire_drivers.sealer_models import SealRequest
 from cheshire_drivers.shaker_models import ShakeRequest
-from orca.gateway.controller.command_pipeline import DeviceCommandPipeline
+from orca.device_commands.pipeline import DeviceCommandPipeline
 from orca.resource_models.devices import Device
 from orca.resource_models.resources import IModeAware
 from orca.resource_models.labware import LabwareInstance
@@ -120,8 +120,9 @@ class UniversalMockDevice(Device, IProtocolRunner, ISealer, IShaker, ICentrifuge
         name: str,
         site_names: list[str] | None = None,
         driver: UniversalSimDriver | None = None,
+        allows_turned: bool = False,
     ) -> None:
-        super().__init__(name, driver or UniversalSimDriver(name), site_names=site_names)
+        super().__init__(name, driver or UniversalSimDriver(name), site_names=site_names, allows_turned=allows_turned)
         # A System that takes this double wires its own save over this one.
         outside_any_system(self)
 

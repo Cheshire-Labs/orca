@@ -1,6 +1,9 @@
 """Tests for SystemTopologyRegistry: walks the System resource registry."""
 
 from orca.config import OrcaConfig
+from orca.workflow_models.action_context import ActionContext
+from orca.workflow_models.method_context import MethodContext
+from orca.workflow_models.method_template import ActionTemplate
 from collections.abc import AsyncGenerator
 
 import orca.orca as orca
@@ -25,7 +28,7 @@ from tests.memory_activity import memory_labware_service
 
 
 async def _build_topology_system() -> ISystem:
-    device = create_test_device("shaker1")
+    device = create_test_device("shaker1", allows_turned=True)
     transporter = create_test_transporter("robot1", ["shaker1", "pad1"])
     plate = create_test_plate_template("plate_96")
 
@@ -39,11 +42,11 @@ async def _build_topology_system() -> ISystem:
     await wire_system_map(system_map, devices={"shaker1": device}, pads=["pad1"])
 
     @orca.action(device=pool, inputs=[plate])
-    async def shake_action(ctx: object) -> None:
+    async def shake_action(ctx: ActionContext) -> None:
         await ctx.device().shake(duration=1, speed=500)
 
     @orca.method
-    async def shake_method(ctx: object) -> AsyncGenerator[object, None]:
+    async def shake_method(ctx: MethodContext) -> AsyncGenerator[ActionTemplate, None]:
         yield shake_action
 
     pad_loc = system_map.get_location("pad1")
@@ -112,3 +115,14 @@ async def test_topology_registry_transporter_has_no_position_ids() -> None:
     robot_entry = topology.get_device("robot1")
     assert robot_entry is not None
     assert robot_entry.position_ids == ()
+
+
+async def test_the_topology_says_whether_a_device_allows_turned_and_nothing_for_an_arm() -> None:
+    system = await _build_topology_system()
+    topology = SystemTopologyRegistry(system)
+
+    shaker = topology.get_device("shaker1")
+    robot = topology.get_device("robot1")
+
+    assert shaker is not None and shaker.allows_turned is True
+    assert robot is not None and robot.allows_turned is None

@@ -9,7 +9,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
-from orca.gateway.controller import DeviceOfflineError
+from orca.device_commands.exceptions import DeviceOfflineError
 from orca.gateway.controller.controller import _PendingCommand
 from orca.gateway.controller.disconnect_grace import DisconnectGrace
 from tests.gateway_parts import new_controller

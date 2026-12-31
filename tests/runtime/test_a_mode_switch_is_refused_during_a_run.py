@@ -4,7 +4,7 @@ import asyncio
 
 import pytest
 
-from orca.gateway.controller.exceptions import DeviceLockedError
+from orca.device_commands.exceptions import DeviceLockedError, DeviceUnknownError
 from orca.modes.device_modes import DeviceMode
 from orca.runtime.facades.device_modes import ModeSwitchDuringRunError
 from orca.modes.run_modes import WorkflowRunMode
@@ -65,7 +65,7 @@ async def test_during_a_run_the_same_mode_and_an_unknown_device_answer_their_own
         await _until(lambda: driver.shakes == 1)
 
         unchanged = await runtime.switch_device_mode("own_way_a", DeviceMode.LIVE, confirm=True)
-        with pytest.raises(KeyError):
+        with pytest.raises(DeviceUnknownError):
             await runtime.switch_device_mode("no_such_device", DeviceMode.SIM, confirm=True)
 
         assert (unchanged.switched, unchanged.warning) == (False, None)

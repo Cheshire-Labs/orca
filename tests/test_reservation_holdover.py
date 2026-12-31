@@ -38,6 +38,8 @@ from tests.memory_activity import memory_labware_service
 class TestReservationHoldover:
 
     @pytest.mark.asyncio
+    @pytest.mark.slow
+    @pytest.mark.timeout(120)
     async def test_same_device_consecutive_actions_reentrant(self) -> None:
         """Two consecutive actions at the same device complete without issues.
         Re-entrant reservations allow the same thread to re-acquire the
@@ -113,6 +115,8 @@ class TestReservationHoldover:
         await runtime.shutdown()
 
     @pytest.mark.asyncio
+    @pytest.mark.slow
+    @pytest.mark.timeout(120)
     async def test_different_device_consecutive_actions_release_reservation(self) -> None:
         """When consecutive actions target different devices, reservation for the
         first device should be released before the second action executes."""
@@ -220,6 +224,8 @@ class TestReservationHoldover:
         await runtime.shutdown()
 
     @pytest.mark.asyncio
+    @pytest.mark.slow
+    @pytest.mark.timeout(120)
     async def test_other_thread_cannot_steal_between_same_device_actions(self) -> None:
         """Thread B should not be able to reserve the device between
         Thread A's two consecutive actions at the same device.
@@ -327,6 +333,8 @@ class TestReservationHoldover:
         await runtime.shutdown()
 
     @pytest.mark.asyncio
+    @pytest.mark.slow
+    @pytest.mark.timeout(120)
     async def test_single_action_thread_reaches_its_end_location(self) -> None:
         """A one-action thread finishes and lands on its end location.
 

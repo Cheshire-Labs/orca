@@ -10,6 +10,7 @@ from orca.workflow_models.thread_context import ThreadContext
 
 from orca.resource_models.capacity import CapacityPolicy, OverflowAction
 from orca.resource_models.labware import LabwareInstance
+from orca.runtime.errors import EndSpotOccupiedError
 from orca.state.records import DeclaredTracking
 from orca.runtime.status_models import ThreadSnapshot
 from orca.workflow_models.group_aware_labware_registry import _decompose_slot_scope
@@ -23,6 +24,8 @@ from tests.partner_pairing_world import TERMINAL_STATUSES, PairingWorld, build_p
 from tests.test_helpers import wait_until
 
 
+@pytest.mark.slow
+@pytest.mark.timeout(120)
 async def test_two_sample_plates_are_each_tagged_with_the_index_plate_they_name() -> None:
     world = await build_pairing_world({"S-1": "IDX-1", "S-2": "IDX-2"})
     for barcode in ("S-1", "S-2"):
@@ -39,6 +42,8 @@ async def test_two_sample_plates_are_each_tagged_with_the_index_plate_they_name(
     assert all(status == "COMPLETED" for status in statuses.values()), statuses
 
 
+@pytest.mark.slow
+@pytest.mark.timeout(120)
 async def test_three_pairs_registered_in_reverse_order_are_each_tagged_with_their_own() -> None:
     world = await build_pairing_world({"S-1": "IDX-1", "S-2": "IDX-2", "S-3": "IDX-3"})
     for barcode in ("IDX-3", "IDX-2", "IDX-1"):
@@ -57,6 +62,8 @@ async def test_three_pairs_registered_in_reverse_order_are_each_tagged_with_thei
     assert all(status == "COMPLETED" for status in statuses.values()), statuses
 
 
+@pytest.mark.slow
+@pytest.mark.timeout(120)
 async def test_a_barcode_nobody_holds_pauses_the_sample_and_a_retry_after_registering_it_finishes() -> None:
     world = await build_pairing_world({"S-1": "IDX-1"})
     await world.register("sample", "S-1")
@@ -95,7 +102,7 @@ async def test_a_barcode_held_by_another_kind_of_labware_is_refused() -> None:
 
 
 async def test_a_second_group_naming_a_plate_in_use_waits_and_is_served_by_it_after_a_retry() -> None:
-    world = await build_pairing_world({"S-1": "IDX-1", "S-2": "IDX-1"}, index_stays_at_waste=True)
+    world = await build_pairing_world({"S-1": "IDX-1", "S-2": "IDX-1"}, index_stays_at="hotel")
     for barcode in ("S-1", "S-2"):
         await world.register("sample", barcode)
     await world.register("index", "IDX-1")
@@ -139,6 +146,8 @@ async def test_a_step_does_not_run_when_a_contributor_named_a_different_partner(
     assert world.pairings.seen == []
 
 
+@pytest.mark.slow
+@pytest.mark.timeout(120)
 async def test_a_thread_with_no_constraint_never_gets_a_plate_another_thread_named() -> None:
     world = await build_pairing_world({"S-1": "IDX-1"})
     for barcode in ("S-1", "S-2"):
@@ -154,6 +163,8 @@ async def test_a_thread_with_no_constraint_never_gets_a_plate_another_thread_nam
     assert all(status == "COMPLETED" for status in statuses.values()), statuses
 
 
+@pytest.mark.slow
+@pytest.mark.timeout(120)
 async def test_a_named_plate_whose_thread_ended_serves_the_next_step_on_a_new_thread() -> None:
     world = await build_pairing_world(
         {"S-1": "IDX-1"}, tags_per_sample=2, index_serves_one_tag_then_goes_home=True,
@@ -170,6 +181,8 @@ async def test_a_named_plate_whose_thread_ended_serves_the_next_step_on_a_new_th
     assert all(status == "COMPLETED" for status in statuses.values()), statuses
 
 
+@pytest.mark.slow
+@pytest.mark.timeout(120)
 async def test_a_named_plate_standing_in_a_hotel_is_taken_from_there() -> None:
     world = await build_pairing_world({"S-1": "IDX-1"})
     await world.register("sample", "S-1")
@@ -195,6 +208,8 @@ def _threads_named(world: PairingWorld, execution_id: str, prefix: str) -> list[
     return [name for name in world.threads(execution_id) if name.startswith(prefix)]
 
 
+@pytest.mark.slow
+@pytest.mark.timeout(120)
 async def test_a_resident_partner_with_the_named_barcode_serves() -> None:
     world = await build_pairing_world({"S-1": "IDX-1"}, index_is_a_resident=True)
     await world.register("sample", "S-1")
@@ -243,11 +258,13 @@ async def test_a_named_plate_that_is_used_up_is_refused_and_no_other_plate_is_ma
     assert world.pairings.seen == [] and index_threads == []
 
 
+@pytest.mark.slow
+@pytest.mark.timeout(120)
 async def test_a_named_plate_whose_thread_is_full_serves_the_next_step_after_a_retry() -> None:
     world = await build_pairing_world(
         {"S-1": "IDX-1"},
         tags_per_sample=2,
-        index_capacity=CapacityPolicy(max_contributions=1, overflow_action=OverflowAction.NEW), index_stays_at_waste=True)
+        index_capacity=CapacityPolicy(max_uses=1, overflow_action=OverflowAction.NEW), index_stays_at="hotel")
     await world.register("sample", "S-1")
     await world.register("index", "IDX-1")
     await world.runtime.start()
@@ -287,6 +304,8 @@ async def test_a_refused_named_plate_binds_no_other_input_and_an_abort_leaves_no
     assert [name for name in statuses if not name.startswith("sample")] == []
 
 
+@pytest.mark.slow
+@pytest.mark.timeout(120)
 async def test_a_thread_can_name_two_partners_of_different_kinds() -> None:
     world = await build_pairing_world({"S-1": "IDX-1"}, adapter_for_sample={"S-1": "AD-1"})
     await world.register("sample", "S-1")
@@ -320,15 +339,19 @@ async def test_a_plate_relabelled_after_it_was_bound_does_not_run_the_step() -> 
     assert world.pairings.seen == []
 
 
-async def test_a_later_run_is_served_by_the_plate_an_earlier_run_used() -> None:
-    world = await build_pairing_world({"S-1": "IDX-1", "S-2": "IDX-1"}, index_stays_at_waste=True)
+@pytest.mark.slow
+@pytest.mark.timeout(120)
+async def test_a_later_run_whose_workflow_code_names_the_used_plate_is_served_by_it_and_marks_it() -> None:
+    world = await build_pairing_world({"S-1": "IDX-1", "S-2": "IDX-1"}, index_stays_at="hotel")
     for barcode in ("S-1", "S-2"):
         await world.register("sample", barcode)
-    await world.register("index", "IDX-1")
+    index = await world.register("index", "IDX-1")
     await world.runtime.start()
     try:
         first = await world.run_to_the_end([sample_group("g1", "S-1")])
-        second = await world.run_to_the_end([sample_group("g2", "S-2")])
+        second_id = await world.submit([sample_group("g2", "S-2")])
+        second = await world.wait_for_the_end(second_id)
+        assert index.used_by_execution_id == second_id
     finally:
         await world.runtime.shutdown()
 
@@ -336,6 +359,66 @@ async def test_a_later_run_is_served_by_the_plate_an_earlier_run_used() -> None:
     assert all(status == "COMPLETED" for status in (first | second).values()), (first, second)
 
 
+@pytest.mark.slow
+@pytest.mark.timeout(120)
+async def test_a_later_run_that_names_the_used_plate_standing_on_its_samples_end_spot_is_served_by_it() -> None:
+    world = await build_pairing_world({}, index_stays_at="waste")
+    for barcode in ("S-1", "S-2"):
+        await world.register("sample", barcode)
+    index = await world.register("index", "IDX-1")
+    await world.runtime.start()
+    try:
+        first = await world.run_to_the_end([sample_group("g1", "S-1", "IDX-1")])
+        assert index.used_by_execution_id is not None
+        assert world.where(index)[-1] == "waste"
+        second_id = await world.submit([sample_group("g2", "S-2", "IDX-1")])
+        second = await world.wait_for_the_end(second_id)
+        assert index.used_by_execution_id == second_id
+    finally:
+        await world.runtime.shutdown()
+
+    assert world.pairings.seen == [("S-1", "IDX-1"), ("S-2", "IDX-1")]
+    assert all(status == "COMPLETED" for status in (first | second).values()), (first, second)
+
+
+async def test_a_used_plate_on_the_samples_end_spot_named_only_in_the_workflow_code_is_refused_at_submit() -> None:
+    world = await build_pairing_world({"S-1": "IDX-1"}, index_stays_at="waste")
+    await world.register("sample", "S-1")
+    index = await world.register("index", "IDX-1")
+    await world.runtime.start()
+    try:
+        await world.stand(index, "waste")
+        await world.runtime.system.labware_service.mark_used_by(index, "an-earlier-run")
+        with pytest.raises(EndSpotOccupiedError, match="ends on waste"):
+            await world.submit([sample_group("g1", "S-1")])
+    finally:
+        await world.runtime.shutdown()
+
+
+@pytest.mark.parametrize("shared_by", ["every group", "every submission"])
+async def test_a_used_partner_plate_every_group_or_submission_shares_on_the_samples_end_spot_can_only_be_removed(
+    shared_by: str,
+) -> None:
+    world = await build_pairing_world(
+        {}, index_is_shared_by_every_group=shared_by == "every group",
+        index_is_shared_by_every_submission=shared_by == "every submission", index_stays_at="waste",
+    )
+    await world.register("sample", "S-1")
+    index = await world.register("index", "IDX-1")
+    await world.runtime.start()
+    try:
+        await world.stand(index, "waste")
+        await world.runtime.system.labware_service.mark_used_by(index, "an-earlier-run")
+        with pytest.raises(EndSpotOccupiedError, match="cannot name a partner's labware that every group or submission shares"):
+            await world.submit([sample_group("g1", "S-1")])
+        with pytest.raises(AcquisitionValidationError, match="cannot choose its labware"):
+            await world.submit([sample_group("g1", "S-1", index_barcode="IDX-1")])
+    finally:
+        await world.runtime.shutdown()
+
+
+@pytest.mark.slow
+@pytest.mark.timeout(120)
 async def test_a_run_paused_and_resumed_still_pairs_each_sample_with_its_own() -> None:
     world = await build_pairing_world({"S-1": "IDX-1", "S-2": "IDX-2"})
     for barcode in ("S-1", "S-2"):
@@ -355,6 +438,8 @@ async def test_a_run_paused_and_resumed_still_pairs_each_sample_with_its_own() -
     assert all(status == "COMPLETED" for status in statuses.values()), statuses
 
 
+@pytest.mark.slow
+@pytest.mark.timeout(120)
 async def test_a_submission_that_joins_a_run_is_paired_with_the_plate_it_names() -> None:
     world = await build_pairing_world({"S-1": "IDX-1", "S-2": "IDX-2"})
     for barcode in ("S-1", "S-2"):
@@ -376,6 +461,8 @@ async def test_a_submission_that_joins_a_run_is_paired_with_the_plate_it_names()
     assert all(status == "COMPLETED" for status in statuses.values()), statuses
 
 
+@pytest.mark.slow
+@pytest.mark.timeout(120)
 async def test_a_group_that_names_its_partner_plate_in_the_submission_is_served_by_it() -> None:
     world = await build_pairing_world({})
     for barcode in ("S-1", "S-2"):
@@ -406,6 +493,8 @@ async def test_a_partner_every_group_shares_cannot_be_named_by_one_group() -> No
         await world.runtime.shutdown()
 
 
+@pytest.mark.slow
+@pytest.mark.timeout(120)
 async def test_a_refusal_while_handing_a_step_to_the_plates_next_thread_is_retried_on_resume() -> None:
     first_tag_done = asyncio.Event()
     used = {"up": False}
@@ -438,6 +527,8 @@ async def test_a_refusal_while_handing_a_step_to_the_plates_next_thread_is_retri
     assert all(status == "COMPLETED" for status in statuses.values()), statuses
 
 
+@pytest.mark.slow
+@pytest.mark.timeout(120)
 async def test_a_partner_named_in_the_submission_serves_a_step_owned_by_a_spawned_thread() -> None:
     world = await build_pairing_world({}, adapter_owns_the_index_step=True)
     await world.register("sample", "S-1")
@@ -490,8 +581,10 @@ async def test_a_retry_after_two_threads_named_different_partners_does_not_skip_
     assert world.pairings.seen == []
 
 
+@pytest.mark.slow
+@pytest.mark.timeout(120)
 async def test_a_thread_waiting_for_a_plate_in_use_at_a_station_with_no_spare_site_is_served_after_a_retry() -> None:
-    world = await build_pairing_world({"S-1": "IDX-1", "S-2": "IDX-1"}, station_sites=2, index_stays_at_waste=True)
+    world = await build_pairing_world({"S-1": "IDX-1", "S-2": "IDX-1"}, station_sites=2, index_stays_at="hotel")
     for barcode in ("S-1", "S-2"):
         await world.register("sample", barcode)
     await world.register("index", "IDX-1")
@@ -565,6 +658,8 @@ async def test_a_run_aborted_while_a_thread_is_paused_for_its_partner_ends_every
     assert ("S-1", "IDX-1") not in world.pairings.seen
 
 
+@pytest.mark.slow
+@pytest.mark.timeout(120)
 async def test_two_groups_naming_one_plate_that_every_group_shares_are_served_by_one_thread() -> None:
     world = await build_pairing_world({"S-1": "IDX-1", "S-2": "IDX-1"}, index_is_shared_by_every_group=True)
     for barcode in ("S-1", "S-2"):
@@ -582,6 +677,8 @@ async def test_two_groups_naming_one_plate_that_every_group_shares_are_served_by
     assert all(status == "COMPLETED" for status in statuses.values()), statuses
 
 
+@pytest.mark.slow
+@pytest.mark.timeout(120)
 async def test_labware_every_group_shares_serves_groups_that_named_different_partners() -> None:
     world = await build_pairing_world({}, adapter_for_sample={}, adapter_is_shared_by_every_group=True, station_sites=4)
     for barcode in ("S-1", "S-2"):
@@ -601,6 +698,8 @@ async def test_labware_every_group_shares_serves_groups_that_named_different_par
 
 
 @pytest.mark.parametrize("resume", ["one thread", "every thread"])
+@pytest.mark.slow
+@pytest.mark.timeout(120)
 async def test_a_refusal_during_a_handoff_is_retried_however_the_run_is_resumed(resume: str) -> None:
     first_tag_done = asyncio.Event()
     used = {"up": False}
@@ -688,6 +787,8 @@ def _group_naming_threads_by_function(group_id: str, sample_barcode: str, index_
     ))
 
 
+@pytest.mark.slow
+@pytest.mark.timeout(120)
 async def test_a_group_that_names_its_threads_by_function_name_is_served_by_the_plates_it_names() -> None:
     world = await build_pairing_world({})
     for barcode in ("S-1", "S-2"):

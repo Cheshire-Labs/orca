@@ -10,6 +10,7 @@ import pytest
 import orca.runtime.system_runtime as system_runtime_module
 
 import orca.orca as orca
+from orca.modes.sim_pacing import DefaultSimSpeedup
 from orca.config import OrcaConfig
 from orca.events.event_bus import EventBus
 from orca.events.runtime_event import RuntimeEvent
@@ -21,7 +22,9 @@ from orca.runtime.log_store_writer import EventWriter
 from orca.runtime.package_import import PackageLoadError
 from orca.runtime.runtime_holder import RuntimeHolder
 from orca.runtime.server_events import ServerEvents
-from orca.runtime.startup import ConfiguredPlugins, RuntimeSettings
+from orca.runtime.server_parts import ConfiguredPlugins, RuntimeBuilders, RuntimeSettings
+from orca.runtime.startup import build_check_run_devices, start_runtime
+from orca.sdk.package import build_system_from_package
 from orca.runtime.sinks import LogSink
 from orca.runtime.runtime_interface import ISystemRuntime
 from orca.runtime.system_runtime import ExecutionState
@@ -199,7 +202,12 @@ def _holding(runtime: ISystemRuntime, package_dir: Path) -> RuntimeHolder:
         labware_events=ServerEvents(), device_factory=the_real_device_path().device_factory,
         plugins=ConfiguredPlugins(),
         settings=RuntimeSettings(
-            default_sim_speedup=None, start_timeout=120.0, stall_check_interval=None, stall_required_stable_ticks=2,
+            default_sim_speedup=DefaultSimSpeedup(None), start_timeout=120.0, stall_check_interval=None, stall_required_stable_ticks=2,
+        ),
+        builders=RuntimeBuilders(
+            start_runtime=start_runtime,
+            build_package=build_system_from_package,
+            build_check_run_devices=build_check_run_devices,
         ),
         check_run_stores=Mock(), runtime=runtime,
     )

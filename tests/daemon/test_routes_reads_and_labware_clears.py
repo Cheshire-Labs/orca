@@ -64,8 +64,9 @@ async def test_a_topology_device_is_what_topology_py_declares(client: AsyncClien
     shaker = next(d for d in body["devices"] if d["name"] == "shaker1")
     assert set(shaker) == {
         "name", "declared_kind", "declared_interfaces", "mounting_locations",
-        "declared_interfaces_are_class_defaults",
+        "declared_interfaces_are_class_defaults", "allows_turned",
     }
+    assert shaker["allows_turned"] is False
     assert "robot1" not in {d["name"] for d in body["devices"]}
 
 

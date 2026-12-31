@@ -24,9 +24,10 @@ import pytest
 import orca.orca as orca
 from orca.config import CoordinationConfig, OrcaConfig
 from orca.events.event_bus import EventBus
+from orca.runtime.execution_phase import ExecutionPhase
 from orca.runtime.incident_store import IncidentCategory, SystemStallDetail
 from orca.modes.run_modes import WorkflowRunMode
-from orca.runtime.stall_detector import SystemStallError, ThreadStallSnapshot
+from orca.runtime.stall_detector import StallReport, SystemStallError, ThreadStallSnapshot
 from orca.runtime.startup import STALL_REQUIRED_STABLE_TICKS
 from orca.runtime.system_runtime import SystemRuntime
 from orca.resource_models.resource_pool import ResourcePool
@@ -60,6 +61,7 @@ from tests.memory_activity import memory_labware_service
 class _FakeLabware:
     def __init__(self, name: str) -> None:
         self.name = name
+        self.id = name
 
 
 async def _build_stuck_runtime(
@@ -207,7 +209,7 @@ async def test_wait_for_execution_raises_typed_stall_error() -> None:
 
 def _tick_until_a_stall_can_settle(runtime: SystemRuntime) -> None:
     for _ in range(STALL_REQUIRED_STABLE_TICKS):
-        runtime._check_for_stalls()
+        runtime._check_for_stalls(knot={})
 
 
 @pytest.mark.asyncio
@@ -222,9 +224,11 @@ async def test_stall_detection_is_per_execution(monkeypatch) -> None:
     runtime, _ = await _build_stuck_runtime(stall_check_interval=None)
     monkeypatch.setattr(runtime, "_executions", {
         "healthy": SimpleNamespace(
-            stall_event=asyncio.Event(), stall_report=None, paused_at=None),
+            executing_workflow=None, stall_event=asyncio.Event(), stall_report=None, paused_at=None,
+            phase=ExecutionPhase.ACCEPTING),
         "wedged": SimpleNamespace(
-            stall_event=asyncio.Event(), stall_report=None, paused_at=None),
+            executing_workflow=None, stall_event=asyncio.Event(), stall_report=None, paused_at=None,
+            phase=ExecutionPhase.ACCEPTING),
     })
     snapshots = {
         "healthy": [ThreadStallSnapshot("h1", LabwareThreadStatus.EXECUTING_ACTION, None)],
@@ -239,6 +243,37 @@ async def test_stall_detection_is_per_execution(monkeypatch) -> None:
         f"only the wedged execution should stall; the healthy one must not be "
         f"masked nor falsely flagged. handled={handled}"
     )
+
+
+@pytest.mark.asyncio
+async def test_a_stall_is_not_named_after_a_deadlock_in_another_execution(monkeypatch) -> None:
+    """The knot this tick belongs to another execution, so the stalled one is still reported as a stall."""
+    runtime, _ = await _build_stuck_runtime(stall_check_interval=None)
+
+    def execution(thread_id: str) -> SimpleNamespace:
+        return SimpleNamespace(
+            executing_workflow=SimpleNamespace(threads=[SimpleNamespace(id=thread_id)]),
+            stall_event=asyncio.Event(), stall_report=None, paused_at=None, phase=ExecutionPhase.ACCEPTING,
+        )
+
+    knotted, stalled = execution("k1"), execution("w1")
+    knotted.stall_event.set()
+    monkeypatch.setattr(runtime, "_executions", {"knotted": knotted, "stalled": stalled})
+    snapshots = {
+        "knotted": [ThreadStallSnapshot("k1", LabwareThreadStatus.AWAITING_ACTION_RESERVATION, "lh")],
+        "stalled": [ThreadStallSnapshot("w1", LabwareThreadStatus.AWAITING_CO_THREADS, "tips")],
+    }
+    monkeypatch.setattr(runtime, "_build_execution_snapshots", lambda eid: snapshots[eid])
+    handled: list[tuple[str, str | None]] = []
+
+    def record(eid: str, report: StallReport, message: str | None = None, *, fail_a_check_run: bool = False) -> None:
+        handled.append((eid, message))
+
+    monkeypatch.setattr(runtime, "_handle_stall", record)
+
+    for _ in range(STALL_REQUIRED_STABLE_TICKS):
+        runtime._check_for_stalls(knot={"k1": "plate_k1 [AWAITING_ACTION_RESERVATION] waits for plate_k2"})
+    assert handled == [("stalled", None)], handled
 
 
 @pytest.mark.asyncio
@@ -286,7 +321,7 @@ async def test_declared_deadlock_latches_the_submission_gate(monkeypatch) -> Non
 
     runtime, _ = await _build_stuck_runtime(stall_check_interval=None)
     execution = SimpleNamespace(
-        stall_event=asyncio.Event(), stall_report=None, paused_at=None)
+        executing_workflow=None, stall_event=asyncio.Event(), stall_report=None, paused_at=None)
     monkeypatch.setattr(runtime, "_executions", {"e1": execution})
     fanned: list[tuple[str, str, str | None]] = []
     monkeypatch.setattr(
@@ -363,8 +398,10 @@ async def test_reservation_wait_on_a_busy_sibling_execution_is_not_a_stall(monke
     co-labware stall stays per-execution (the anti-masking rule stands)."""
     runtime, _ = await _build_stuck_runtime(stall_check_interval=None)
     monkeypatch.setattr(runtime, "_executions", {
-        "busy": SimpleNamespace(stall_event=asyncio.Event(), stall_report=None),
-        "waiting": SimpleNamespace(stall_event=asyncio.Event(), stall_report=None),
+        "busy": SimpleNamespace(
+            executing_workflow=None, stall_event=asyncio.Event(), stall_report=None, phase=ExecutionPhase.ACCEPTING),
+        "waiting": SimpleNamespace(
+            executing_workflow=None, stall_event=asyncio.Event(), stall_report=None, phase=ExecutionPhase.ACCEPTING),
     })
     snapshots = {
         "busy": [ThreadStallSnapshot("b1", LabwareThreadStatus.EXECUTING_ACTION, None)],
@@ -405,7 +442,8 @@ async def test_mixed_stall_incident_message_covers_both_wait_kinds(monkeypatch) 
     # _handle_stall pauses the execution (reads paused_at) and sets
     # stall_report/stall_event on the execution entry.
     fake_execution = SimpleNamespace(
-        stall_event=asyncio.Event(), stall_report=None, paused_at=None)
+        executing_workflow=None, stall_event=asyncio.Event(), stall_report=None, paused_at=None,
+        phase=ExecutionPhase.ACCEPTING)
     monkeypatch.setattr(runtime, "_executions", {"mixed": fake_execution})
     snapshots = [
         ThreadStallSnapshot("owner", LabwareThreadStatus.AWAITING_CO_THREADS, "tips"),

@@ -8,6 +8,7 @@ from orca.workflow_models.method_template import IMethodTemplate
 from orca.modes.run_modes import OUT_OF_RUN_BASE
 from orca.devices.shaker import Shaker
 from orca.events.event_bus import EventBus
+from orca.modes.sim_pacing import DefaultSimSpeedup
 from orca.runtime.startup import build_device_gateway
 from orca.operations.catalog import _thread_to_dto
 from orca.runtime.facades.registry import RegistryFacade
@@ -71,7 +72,7 @@ async def test_the_entry_plate_and_the_reused_plate_are_put_down_before_the_run_
         list_reservations_fn=lambda eid: [],
         cancel_reservation_fn=lambda eid, rid: None,
         connections=NullDeviceConnectionSource(),
-        faults=build_device_gateway(ServerEvents(), None).controller,
+        faults=build_device_gateway(ServerEvents(), DefaultSimSpeedup(None)).controller,
         base_mode=lambda: OUT_OF_RUN_BASE,
     )
 
@@ -113,7 +114,7 @@ async def test_the_thread_list_carries_what_to_load_over_the_wire() -> None:
         list_reservations_fn=lambda eid: [],
         cancel_reservation_fn=lambda eid, rid: None,
         connections=NullDeviceConnectionSource(),
-        faults=build_device_gateway(ServerEvents(), None).controller,
+        faults=build_device_gateway(ServerEvents(), DefaultSimSpeedup(None)).controller,
         base_mode=lambda: OUT_OF_RUN_BASE,
     )
 
@@ -168,7 +169,7 @@ async def test_a_spawned_thread_placed_by_hand_at_a_start_of_its_own_is_put_down
         list_reservations_fn=lambda eid: [],
         cancel_reservation_fn=lambda eid, rid: None,
         connections=NullDeviceConnectionSource(),
-        faults=build_device_gateway(ServerEvents(), None).controller,
+        faults=build_device_gateway(ServerEvents(), DefaultSimSpeedup(None)).controller,
         base_mode=lambda: OUT_OF_RUN_BASE,
     )
 

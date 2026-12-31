@@ -2,6 +2,7 @@
 
 Expose the LabwareGroup/Submission API over the daemon:
     submit  : submit one or more groups against a workflow.
+    plan    : show where a submission's plates would start; starts nothing.
     list    : list known submissions (optionally per-execution).
     detail  : show one submission by id.
 
@@ -9,7 +10,7 @@ To close an execution so further JOIN_EXISTING submissions are rejected,
 use `orca execution close <execution_id>`. A submission is a unit of work
 inside an execution, not a closable container.
 
-Group JSON format (for `submit --groups-file` or `--groups-json`):
+Group JSON format (for `--groups-file` or `--groups-json`, on `submit` and `plan`):
 
     {
       "id": "batch-1",
@@ -38,12 +39,14 @@ from pathlib import Path
 
 import typer
 from pydantic import JsonValue
+from rich.markup import escape
 
 from orca.cli import output, resolve
-from orca.cli.app import STATE
+from orca.cli.shared import STATE
 from orca.cli.backend import get_client
+from orca.cli.state import settle_command
 from orca.operations.wire_models import (
-    LabwareGroupDTO, OptionValueJson,
+    LabwareGroupDTO, OptionValueJson, is_run_mode_str,
 )
 from orca.operations.submission_models import SubmitExecutionRequest
 
@@ -98,64 +101,61 @@ def _load_groups_spec(path: str | None, inline: str | None) -> list[dict[str, Js
     return parsed
 
 
-@app.command("submit")
-def submit(
-    workflow: str = typer.Argument(..., help="Workflow name."),
-    groups_file: str = typer.Option(
-        "", "--groups-file", help="Path to a JSON file with one group or a list of groups.",
-    ),
-    groups_json: str = typer.Option(
-        "", "--groups-json", help="Inline JSON string (object or list of objects).",
-    ),
-    batch_mode: str = typer.Option(
-        "STANDALONE", "--batch-mode",
-        help="STANDALONE | JOIN_EXISTING. JOIN_EXISTING merges into live batch receivers.",
-    ),
-    operator_id: str | None = typer.Option(None, "--operator-id"),
-    profile: str = typer.Option("", "--profile", help="Name of a saved deployment profile to load into the new execution."),
-    vars_: str = typer.Option("", "--vars", help="KEY=VAL,KEY2=VAL2 submission-scope overrides."),
-    run_mode: str = typer.Option(
-        "", "--run-mode",
-        help="CHECK_RUN | SIM | LIVE. REQUIRED per submission: there "
-             "is no deployment-level fallback.",
-    ),
-    speedup: float | None = typer.Option(
-        None, "--sim-speedup", min=SIM_SPEEDUP_RANGE[0], max=SIM_SPEEDUP_RANGE[1],
-        help="How many times faster than real time, 0.1 to 1000: 1 is real time. "
-             "Omit for the deployment default. Sim runs only.",
-    ),
-) -> None:
-    """Submit a workflow with zero or more labware groups.
+_WORKFLOW = typer.Argument(..., help="Workflow name.")
+_GROUPS_FILE = typer.Option(
+    "", "--groups-file", help="Path to a JSON file with one group or a list of groups.",
+)
+_GROUPS_JSON = typer.Option(
+    "", "--groups-json", help="Inline JSON string (object or list of objects).",
+)
+_BATCH_MODE = typer.Option(
+    "STANDALONE", "--batch-mode",
+    help="STANDALONE | JOIN_EXISTING. JOIN_EXISTING merges into live batch receivers.",
+)
+_PROFILE = typer.Option(
+    "", "--profile", help="Name of a saved deployment profile to load into the new execution.",
+)
+_VARS = typer.Option("", "--vars", help="KEY=VAL,KEY2=VAL2 submission-scope overrides.")
+_RUN_MODE = typer.Option(
+    "", "--run-mode",
+    help="CHECK_RUN | SIM | LIVE. REQUIRED per submission: there "
+         "is no deployment-level fallback.",
+)
+_SIM_SPEEDUP = typer.Option(
+    None, "--sim-speedup", min=SIM_SPEEDUP_RANGE[0], max=SIM_SPEEDUP_RANGE[1],
+    help="How many times faster than real time, 0.1 to 1000: 1 is real time. "
+         "Omit for the deployment default. Sim runs only.",
+)
 
-    Zero groups: one-shot submission (same as `orca run`).
-    One-plus groups: multi-group batch. JOIN_EXISTING may merge into a
-    live receiver when the workflow already has an active execution.
 
-    `--run-mode`: required CHECK_RUN / SIM / LIVE selector. Under LIVE each
-    device runs as its own sim or live setting (`orca device mode`).
-    """
+def _submission_request(
+    *,
+    workflow: str,
+    groups_file: str,
+    groups_json: str,
+    batch_mode: str,
+    operator_id: str | None,
+    profile: str,
+    vars_: str,
+    run_mode: str,
+    speedup: float | None,
+) -> SubmitExecutionRequest:
     if batch_mode not in ("STANDALONE", "JOIN_EXISTING"):
         output.fail(
             f"--batch-mode must be STANDALONE or JOIN_EXISTING, got {batch_mode!r}",
             code=output.EXIT_USAGE,
         )
-    from orca.operations.wire_models import RunModeStr, is_run_mode_str
-    run_mode_value: RunModeStr
     if not run_mode:
         output.fail(
             "--run-mode is required; pass one of "
             "CHECK_RUN, SIM, or LIVE.",
             code=output.EXIT_USAGE,
         )
-        return
-    if is_run_mode_str(run_mode):
-        run_mode_value = run_mode
-    else:
+    if not is_run_mode_str(run_mode):
         output.fail(
             f"--run-mode must be CHECK_RUN, SIM, or LIVE; got {run_mode!r}",
             code=output.EXIT_USAGE,
         )
-        return
     groups_spec = _load_groups_spec(groups_file or None, groups_json or None)
     variables: dict[str, OptionValueJson] | None = None
     if vars_.strip():
@@ -181,26 +181,52 @@ def submit(
                         variables[k] = float(v)
                     except ValueError:
                         variables[k] = v
-
-    if not STATE.force:
-        msg = (
-            f"Submit workflow '{workflow}' with {len(groups_spec)} group(s), "
-            f"batch_mode={batch_mode}?"
-        )
-        if not typer.confirm(msg, default=False):
-            output.confirmation_denied()
-
-    client = get_client()
-    request = SubmitExecutionRequest(
+    return SubmitExecutionRequest(
         workflow_name=workflow,
         groups=[LabwareGroupDTO.model_validate(g) for g in groups_spec],
         variables=variables or None,
         batch_mode=batch_mode,
         operator_id=operator_id,
         deployment_profile=profile or None,
-        run_mode=run_mode_value,
+        run_mode=run_mode,
         sim_speedup=speedup,
     )
+
+
+@app.command("submit")
+def submit(
+    workflow: str = _WORKFLOW,
+    groups_file: str = _GROUPS_FILE,
+    groups_json: str = _GROUPS_JSON,
+    batch_mode: str = _BATCH_MODE,
+    operator_id: str | None = typer.Option(None, "--operator-id"),
+    profile: str = _PROFILE,
+    vars_: str = _VARS,
+    run_mode: str = _RUN_MODE,
+    speedup: float | None = _SIM_SPEEDUP,
+) -> None:
+    """Submit a workflow with zero or more labware groups.
+
+    Zero groups: one-shot submission (same as `orca run`).
+    One-plus groups: multi-group batch. JOIN_EXISTING may merge into a
+    live receiver when the workflow already has an active execution.
+
+    `--run-mode`: required CHECK_RUN / SIM / LIVE selector. Under LIVE each
+    device runs as its own sim or live setting (`orca device mode`).
+    """
+    request = _submission_request(
+        workflow=workflow, groups_file=groups_file, groups_json=groups_json, batch_mode=batch_mode,
+        operator_id=operator_id, profile=profile, vars_=vars_, run_mode=run_mode, speedup=speedup,
+    )
+    if not STATE.force:
+        msg = (
+            f"Submit workflow '{workflow}' with {len(request.groups or [])} group(s), "
+            f"batch_mode={batch_mode}?"
+        )
+        if not typer.confirm(msg, default=False):
+            output.confirmation_denied()
+
+    client = get_client()
     snap = client.submission_submit(request)
     resolve.record_last_execution(snap.execution_id)
     if output.get_mode().value == "json":
@@ -219,7 +245,47 @@ def submit(
         )
         for subject in snap.unsettled:
             output.info(f"  {subject.subject}: {subject.detail}")
-            output.info(f"    settle with: {subject.settle_with}")
+            output.info(f"    settle with: {settle_command(subject)}")
+
+
+@app.command("plan")
+def plan(
+    workflow: str = _WORKFLOW,
+    groups_file: str = _GROUPS_FILE,
+    groups_json: str = _GROUPS_JSON,
+    batch_mode: str = _BATCH_MODE,
+    profile: str = _PROFILE,
+    vars_: str = _VARS,
+    run_mode: str = _RUN_MODE,
+    speedup: float | None = _SIM_SPEEDUP,
+) -> None:
+    """Show where a submission's plates would start, and whether they fit.
+
+    Takes the same options as `submit`, except `--operator-id`. Starts nothing.
+    """
+    request = _submission_request(
+        workflow=workflow, groups_file=groups_file, groups_json=groups_json, batch_mode=batch_mode,
+        operator_id=None, profile=profile, vars_=vars_, run_mode=run_mode, speedup=speedup,
+    )
+    answer = get_client().submission_plan(request)
+    if output.get_mode().value == "json":
+        output.emit_json(answer.model_dump(mode="json"))
+        return
+    output.emit_table(
+        "Start plan",
+        ["position", "thread", "verdict", "reason", "labware", "group"],
+        [
+            [
+                line.position_id, line.thread_template_name, line.verdict, line.reason,
+                line.labware.name if line.labware else None, line.group_id,
+            ]
+            for line in answer.lines
+        ],
+    )
+    if answer.refusal is not None:
+        output.info(f"submit would refuse: {escape(answer.refusal)}")
+        if answer.fits is not None:
+            output.info(f"plates that fit: {answer.fits}")
 
 
 @app.command("list")

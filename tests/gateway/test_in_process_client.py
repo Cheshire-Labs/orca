@@ -11,7 +11,7 @@ from cheshire_drivers.command_executor import DeviceRegistry
 from cheshire_drivers.shaker_models import ShakeRequest
 from cheshire_drivers.sims import SimShakerDriver
 
-from orca.gateway.controller.exceptions import CommandExecutionError, CommandTimeoutError, DeviceOfflineError
+from orca.device_commands.exceptions import CommandExecutionError, CommandTimeoutError, DeviceOfflineError
 from orca.gateway.in_process_client import InProcessClient
 from orca.modes.run_modes import WorkflowRunMode
 from orca.runtime.startup import CheckRunDevices, PackageSetupStoreFactory, build_check_run_devices

@@ -51,7 +51,7 @@ from orca.sdk.workflow import (
 
 PLATE_96 = "Cor_Falcon_96_wellplate_340ul_Fb_Black"
 TIPS_200 = "opentrons_96_filtertiprack_200ul"
-RESERVOIR = "hamilton_1_trough_200ml_Vb"
+RESERVOIR = "nest_1_reservoir_195ml"
 
 sample_plate = PlateTemplate("sample_plate", labware_type=PLATE_96)
 plate_1 = PlateTemplate("plate_1", labware_type=PLATE_96)
@@ -446,7 +446,7 @@ def build_workflow(topology: Topology) -> WorkflowTemplate:
     # A thread is the path of one piece of labware: its start, its methods in order, its end.
     # `orca.join` brings the labware to a method that another thread runs.
 
-    @orca.thread(labware=plate_1, start=("stacker_3", DISPENSE), end="waste_1", contributes_to=["neut_plate"])
+    @orca.thread(labware=plate_1, start=("stacker_3", DISPENSE), end="waste_1", uses=["neut_plate"])
     async def plate_1_journey(ctx: ThreadContext):
         yield target_capture
         yield incubate_2hrs
@@ -467,7 +467,7 @@ def build_workflow(topology: Topology) -> WorkflowTemplate:
         yield delid
         yield orca.join(allows=[target_capture])
 
-    @orca.thread(labware=neut_plate, start=("stacker_8", DISPENSE), end="waste_1", contributes_to=["final_plate"])
+    @orca.thread(labware=neut_plate, start=("stacker_8", DISPENSE), end="waste_1", uses=["final_plate"])
     async def neut_plate_journey(ctx: ThreadContext):
         yield orca.join(allows=[neutralize_and_transfer])
         yield neutralize_shake
@@ -569,7 +569,7 @@ def build_workflow(topology: Topology) -> WorkflowTemplate:
         # A fifth assay plate starts a new read plate.
         wf.thread(
             final_plate_journey,
-            capacity=CapacityPolicy(max_contributions=4, overflow_action=OverflowAction.NEW),
+            capacity=CapacityPolicy(max_uses=4, overflow_action=OverflowAction.NEW),
         )
         wf.thread(tips_sample_journey)
         wf.thread(tips_beads_journey)

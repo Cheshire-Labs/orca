@@ -4,7 +4,7 @@ A receiver served by a ``while ctx.has_more_work()`` loop terminates when its
 slot closes. A slot closes from one place, ``ExecutingWorkflow``'s slot-closure
 evaluation, in two ways:
 
-- a declared ``contributes_to=[<labware name>]`` feeder set goes fully terminal
+- a declared ``uses=[<labware name>]`` feeder set goes fully terminal
   (the feeder-driven close); or
 - the receiver has NO declared feeder and no in-scope worker thread remains live
   (the worker-quiescence guarantee).
@@ -71,9 +71,9 @@ async def _build_orphan_system(
     """A receiver with NO declared feeder: the orphan harness.
 
     Identical in shape to ``_build_multi_lineage_system`` except the sample
-    thread does NOT declare ``contributes_to=["reservoir"]``. The sample's mix
+    thread does NOT declare ``uses=["reservoir"]``. The sample's mix
     action still rendezvous with the reservoir's ``orca.join`` (co-labware is
-    driven by the action ``inputs``, not by ``contributes_to``), so the
+    driven by the action ``inputs``, not by ``uses``), so the
     reservoir gets one contribution and the sample completes. With no feeder,
     the reservoir's ``while ctx.has_more_work()`` loop relies on the
     worker-quiescence guarantee to terminate. ``batching`` sets the reservoir's
@@ -137,7 +137,7 @@ async def _build_orphan_system(
         start=start_pad,
         end=waste,
         func=_sample_thread,
-        # No contributes_to: this is the orphan. The reservoir slot has no
+        # Empty ``uses``: this is the orphan. The reservoir slot has no
         # feeder to close it; worker-quiescence must.
     )
 

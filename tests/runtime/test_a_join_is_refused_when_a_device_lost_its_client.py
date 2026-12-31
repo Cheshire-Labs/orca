@@ -12,7 +12,8 @@ from orca.workflow_models.labware_group import LabwareGroup, LabwareGroupMember
 from orca.modes.run_modes import WorkflowRunMode
 from orca.workflow_models.submission import BatchMode
 from orca.runtime.system_runtime import SystemRuntime
-from orca.sdk.build import Topology, compile_workflow_code
+from orca.sdk.build import compile_workflow_code
+from orca.runtime.system_build import Topology
 from orca.sdk.package import build_system
 from orca.system.errors import DevicesNotReadyError
 from tests.no_devices import NullGatewayRegistry
@@ -28,13 +29,13 @@ async def _runtime_with_a_running_sim_run(prefix: str) -> tuple[SystemRuntime, s
     shaker, driver = _device(f"{prefix}_a", powered=True, setting=DeviceMode.SIM)
     driver.hold = asyncio.Event()
     run_by_an_orca_client(shaker)
-    transporter = create_test_transporter("robot1", [shaker.name, "pad1"])
+    transporter = create_test_transporter("robot1", [shaker.name, "pad1", "pad_out"])
     topology = Topology(
-        locations={shaker.name: shaker, "pad1": PlatePad("pad1")},
+        locations={shaker.name: shaker, "pad1": PlatePad("pad1"), "pad_out": PlatePad("pad_out")},
         transporters=[transporter],
         pools=[ResourcePool("shakers", [shaker])],
     )
-    template = compile_workflow_code(_workflow_source(prefix, ["pad1"]), topology)
+    template = compile_workflow_code(_workflow_source(prefix, ["pad1"], end="pad_out"), topology)
     build = await build_system(
         prefix, topology, package_stores(), workflow=template, event_bus=EventBus(), ops_history_store=memory_ops_store(),
     )

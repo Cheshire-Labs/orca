@@ -13,6 +13,10 @@ happened outside orca (robot touchscreen, driver-internal recovery).
 import pytest
 
 from cheshire_drivers import RecordingLiquidHandlerDriver
+from tests.operation_answers import answered
+from orca.operations.device import GetMountedTipsOperation
+from orca.operations.device_models import GetMountedTipsRequest
+from orca.runtime.facades.devices import NotALiquidHandlerError
 from orca.resource_models.location import Location
 from tests.test_labware_state_reconciliation import RESERVOIR_SITE, _build
 from tests.memory_activity import memory_runtime
@@ -152,7 +156,7 @@ async def test_disconnect_invalidates_without_reconnecting(
         configures = _count(recorder, "configure_deck")
 
         lh_location = build.system.system_map.get_resource_location(lh.name)
-        await build.system.reconcile_lh_deck_occupancy(lh_location)
+        await build.system.deck_reconcile.reconcile_lh_deck_occupancy(lh_location)
 
         assert _count(recorder, "configure_deck") == configures + 1
     finally:
@@ -162,7 +166,18 @@ async def test_disconnect_invalidates_without_reconnecting(
 async def test_reconcile_deck_refuses_a_non_lh_device() -> None:
     build, lh, runtime, recorder = await _runtime_with_resident()
     try:
-        with pytest.raises(ValueError, match="liquid handler"):
+        with pytest.raises(NotALiquidHandlerError, match="liquid handler"):
             await runtime.devices.reconcile_deck("stacker", confirm=True)
+    finally:
+        await runtime.shutdown()
+
+
+async def test_reading_the_mounted_tips_of_a_transporter_is_a_validation_error() -> None:
+    build, lh, runtime, recorder = await _runtime_with_resident()
+    try:
+        with answered("arm") as refused:
+            await GetMountedTipsOperation(runtime).run(GetMountedTipsRequest(device_id="arm"))
+        assert (refused.value.http_status, refused.value.code) == (422, "validation_error")
+        assert refused.value.message == "'arm' is a transporter, and a transporter has no tip head"
     finally:
         await runtime.shutdown()

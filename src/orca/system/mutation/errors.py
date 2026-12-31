@@ -6,11 +6,25 @@ family with one `except` clause) and `ValueError` (so existing
 avoids brittle string-match-on-message in REST error envelopes.
 """
 
+from orca.operator_error import ErrorCode, InvalidRequestError
 from orca.workflow_models.status_enums import LabwareThreadStatus
 
 
-class MutationError(ValueError):
+class MutationError(InvalidRequestError, ValueError):
     """Base class for runtime mutation precondition failures."""
+
+    code = ErrorCode.VALIDATION_ERROR
+
+
+class MutationRefusedError(MutationError):
+    """A mutation the thread cannot take as asked: no such executing thread, no method to abort, no action named."""
+
+
+class MethodBodyRaisedError(MutationError):
+    """The method's own code raised while Orca read the actions it yields; its text is the workflow author's to fix."""
+
+    def __init__(self, method_name: str, error: Exception) -> None:
+        super().__init__(f"method '{method_name}' raised while its actions were read: {type(error).__name__}: {error}")
 
 
 class ThreadNotPausedError(MutationError):

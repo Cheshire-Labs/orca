@@ -9,7 +9,7 @@ from tests.sdk_features.device_world import shake_once
 from tests.sdk_features.kit import build_world, close_world, new_lab
 from tests.sdk_features.settings_world import at, handling, registries, run_once
 
-pytestmark = [pytest.mark.asyncio, pytest.mark.timeout(120)]
+pytestmark = [pytest.mark.asyncio, pytest.mark.timeout(120), pytest.mark.slow]
 
 SIDE = AccessConfig(name="side", access_type="horizontal", gripper_offset=12.0, vertical_clearance=15.0, horizontal_clearance=80.0)
 

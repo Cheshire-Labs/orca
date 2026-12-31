@@ -30,7 +30,7 @@ from orca.runtime.recoverable_timeout import RecoverableTimeoutCoordinator
 from orca.system.reservation_manager.errors import ActionContinuedContext, ActionFailedContext
 from orca.runtime.status_models import ThreadSnapshot
 from orca.runtime.system_runtime import SystemRuntime
-from orca.sdk.build import Topology
+from orca.runtime.system_build import Topology
 from orca.sdk.labware import PlateTemplate
 from orca.spawn import DISPENSE
 from orca.state.records import DeviceOperation, TrackingRecord
@@ -140,6 +140,8 @@ async def _bench(refusals: int = SAVE_TRIES) -> AsyncIterator[_Bench]:
         await runtime.shutdown()
 
 
+@pytest.mark.slow
+@pytest.mark.timeout(120)
 async def test_a_save_that_fails_twice_is_saved_on_its_third_try_and_the_run_never_pauses() -> None:
     async with _bench(refusals=2) as bench:
         execution_id = (await bench.runtime.submit_workflow(WORKFLOW, mode=WorkflowRunMode.CHECK_RUN)).id
@@ -173,6 +175,8 @@ async def test_a_command_whose_save_failed_pauses_at_its_save_and_offers_retry_n
         assert list(thread.honoured_decisions) == ["RETRY", "CONTINUE", "ABORT_ACTION", "ABORT_METHOD", "ABORT_THREAD"]
 
 
+@pytest.mark.slow
+@pytest.mark.timeout(120)
 async def test_retry_saves_the_answer_again_without_sending_the_command_and_the_run_completes() -> None:
     async with _bench() as bench:
         execution_id, thread = await bench.paused_at_the_save()
@@ -186,6 +190,8 @@ async def test_retry_saves_the_answer_again_without_sending_the_command_and_the_
         assert await bench.shakes_saved(execution_id) == 1
 
 
+@pytest.mark.slow
+@pytest.mark.timeout(120)
 async def test_continue_carries_on_with_the_result_unsaved_and_names_it_on_an_incident() -> None:
     async with _bench() as bench:
         execution_id, thread = await bench.paused_at_the_save()

@@ -9,7 +9,7 @@ import pytest
 
 import orca.workflow_models.spawn_actions as spawn_actions
 from orca.devices.device_interfaces import IPlateSource
-from orca.gateway.controller.exceptions import CommandExecutionError, CommandNotSavedError, CommandOutcomeUnknownError
+from orca.device_commands.exceptions import CommandExecutionError, CommandNotSavedError, CommandOutcomeUnknownError
 from orca.resource_models.device_error import CommandTimeoutAbortedError, PlateDispenseError
 from orca.resource_models.labware import LabwareInstance
 from orca.resource_models.location import Location

@@ -15,8 +15,8 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
-from orca.operations.protocol import OperationError
-from orca.operations.error_codes import ErrorCode
+from tests.operation_answers import answered
+from orca.operator_error import ErrorCode
 from orca.operations.labware import ReleaseMoverHoldOperation
 from orca.operations.labware_models import ReleaseMoverHoldRequest
 from orca.resource_models.device_error import SlotOccupiedError
@@ -220,7 +220,7 @@ class TestWhatTheOperatorReads:
             side_effect=MoverHoldsNothingError("pf400_1"))
         op = ReleaseMoverHoldOperation(runtime=runtime)
 
-        with pytest.raises(OperationError) as exc_info:
+        with answered("pf400_1") as exc_info:
             await op.run(ReleaseMoverHoldRequest(
                 device_id="pf400_1", reason="nothing to do",
             ))
@@ -253,7 +253,7 @@ class TestWhatTheOperatorReads:
         ))
         op = ReleaseMoverHoldOperation(runtime=runtime)
 
-        with pytest.raises(OperationError) as exc_info:
+        with answered("pf400_1") as exc_info:
             await op.run(ReleaseMoverHoldRequest(
                 device_id="pf400_1", to_location="pad1", reason="taken out by hand",
             ))

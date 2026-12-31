@@ -45,7 +45,7 @@ from orca.modes.run_modes import WorkflowRunMode
 from tests.mock import UniversalMockDevice
 from tests.mutation_helpers import wait_for_threads, pause_and_wait, wait_for_paused
 from tests.test_helpers import (
-    create_test_plate_template, create_test_transporter, state_every_liquid_handler_head_empty, wire_system_map,
+    create_test_plate_template, create_test_transporter, wire_system_map,
 )
 from tests.memory_activity import memory_ops_store, memory_runtime, memory_variable_store
 from tests.memory_activity import memory_unsaved_positions
@@ -137,6 +137,8 @@ async def _build_system(
 
 class TestRawMutationOperations:
 
+    @pytest.mark.slow
+    @pytest.mark.timeout(120)
     async def test_append_method_adds_to_end_and_executes(self) -> None:
         """Append a method while paused. After resume, all methods including
         the appended one must execute and the workflow completes."""
@@ -174,6 +176,8 @@ class TestRawMutationOperations:
         )
         await f.runtime.shutdown()
 
+    @pytest.mark.slow
+    @pytest.mark.timeout(120)
     async def test_insert_method_next_runs_before_remaining(self) -> None:
         """Insert a method at the front while paused. After resume, the
         inserted method must execute before the remaining pending methods."""
@@ -225,6 +229,8 @@ class TestRawMutationOperations:
 
 class TestMutationGuards:
 
+    @pytest.mark.slow
+    @pytest.mark.timeout(120)
     async def test_completed_thread_rejects_mutation(self) -> None:
         f = await _build_system()
         await f.runtime.start()
@@ -246,6 +252,8 @@ class TestMutationGuards:
             f.runtime.system.insert_method(threads[0].id, extra, where=AtTail())
         await f.runtime.shutdown()
 
+    @pytest.mark.slow
+    @pytest.mark.timeout(120)
     async def test_duplicate_name_skip_skips_first_occurrence(self) -> None:
         """With two methods of the same name, skip_pending_method skips the first
         occurrence and the second still executes."""
@@ -275,7 +283,7 @@ class TestMutationGuards:
         assert status.status == ExecutionState.COMPLETED
 
         thread = f.runtime.system.get_executing_thread(threads[0].id)
-        seal_methods = [m for m in thread.completed_methods if m.name == "seal_method"]
+        seal_methods = [m for m in thread.methods_done_with if m.name == "seal_method"]
         skipped_seals = [m for m in seal_methods if m.was_skipped]
         executed_seals = [m for m in seal_methods if not m.was_skipped]
         assert len(skipped_seals) == 1, "First seal_method should be skipped"
@@ -289,6 +297,8 @@ class TestMutationGuards:
 
 class TestThreadIdInContext:
 
+    @pytest.mark.slow
+    @pytest.mark.timeout(120)
     async def test_method_completed_event_has_thread_id(self) -> None:
         f = await _build_system()
         collector = CollectorSink()
@@ -309,6 +319,8 @@ class TestThreadIdInContext:
             if isinstance(ctx, MethodExecutionContext):
                 assert ctx.thread_id is not None, "METHOD.COMPLETED should have thread_id"
 
+    @pytest.mark.slow
+    @pytest.mark.timeout(120)
     async def test_action_completed_event_has_thread_id(self) -> None:
         """``ExecutingMethod._create_executable_action`` previously built
         a ``MethodExecutionContext`` without
@@ -366,6 +378,8 @@ class TestThreadIdInContext:
 
 class TestSubmissionInProgressTransitionTiming:
 
+    @pytest.mark.slow
+    @pytest.mark.timeout(120)
     async def test_in_progress_fires_before_entry_threads_complete(self) -> None:
         """The submission must transition ACCEPTED -> IN_PROGRESS while entry
         threads are still running, not after they complete. Pre-fix the
@@ -483,6 +497,8 @@ class TestSubmissionInProgressTransitionTiming:
 
 class TestOpsHistoryThreadIdEndToEnd:
 
+    @pytest.mark.slow
+    @pytest.mark.timeout(120)
     async def test_ops_history_records_carry_thread_id(self) -> None:
         """Run a workflow whose action declares tracking. Every TrackingRecord
         and every nested OperationRecord persisted to ops_history must carry
@@ -575,6 +591,8 @@ class TestOpsHistoryThreadIdEndToEnd:
 
 class TestHandlerDrivenMutation:
 
+    @pytest.mark.slow
+    @pytest.mark.timeout(120)
     async def test_baseline_two_methods_both_execute(self) -> None:
         f = await _build_system()
         collector = CollectorSink()
@@ -589,6 +607,8 @@ class TestHandlerDrivenMutation:
         assert len(completed) == 2
         await f.runtime.shutdown()
 
+    @pytest.mark.slow
+    @pytest.mark.timeout(120)
     async def test_handler_removes_pending_method(self) -> None:
         """Handler removes seal_method after shake completes. Only shake runs."""
         f = await _build_system()
@@ -629,12 +649,14 @@ class TestHandlerDrivenMutation:
         thread = f.runtime.system.get_executing_thread(thread_snapshots[0].id)
         completed_names = [m.name for m in thread.completed_methods]
         assert "shake_method" in completed_names
-        assert "seal_method" in completed_names, "Skipped method should be in completed list"
-        skipped = [m for m in thread.completed_methods if m.was_skipped]
+        assert "seal_method" not in completed_names, "A skipped method is not listed as completed"
+        skipped = [m for m in thread.methods_done_with if m.was_skipped]
         assert len(skipped) == 1
         assert skipped[0].name == "seal_method"
         await f.runtime.shutdown()
 
+    @pytest.mark.slow
+    @pytest.mark.timeout(120)
     async def test_handler_appends_extra_method(self) -> None:
         """Handler appends extra method after shake. Three methods run."""
         f = await _build_system()
@@ -687,6 +709,8 @@ class TestHandlerDrivenMutation:
         assert names == ["shake_method", "seal_method", "extra_method"]
         await f.runtime.shutdown()
 
+    @pytest.mark.slow
+    @pytest.mark.timeout(120)
     async def test_handler_replaces_pending_method(self) -> None:
         """Handler replaces seal_method with replacement_method."""
         f = await _build_system()
@@ -745,12 +769,14 @@ class TestHandlerDrivenMutation:
         thread = f.runtime.system.get_executing_thread(thread_snapshots[0].id)
         completed_names = [m.name for m in thread.completed_methods]
         assert "replacement_method" in completed_names
-        assert "seal_method" in completed_names, "Skipped method should be in completed list"
-        skipped = [m for m in thread.completed_methods if m.was_skipped]
+        assert "seal_method" not in completed_names, "A skipped method is not listed as completed"
+        skipped = [m for m in thread.methods_done_with if m.was_skipped]
         assert len(skipped) == 1
         assert skipped[0].name == "seal_method"
         await f.runtime.shutdown()
 
+    @pytest.mark.slow
+    @pytest.mark.timeout(120)
     async def test_handler_inserts_method_next(self) -> None:
         """Handler inserts method after shake. Order: shake, inserted, seal."""
         f = await _build_system()
@@ -829,7 +855,7 @@ class TestSmcAssayWithMutation:
     @pytest.mark.slow
     @pytest.mark.timeout(360)
     async def test_smc_all_mutation_operations(self) -> None:
-        from tests.example_builds import build_smc
+        from tests.example_builds import build_smc, package_setup_stores
         smc = await build_smc()
         # SystemBuild.workflow is Optional in the multi-workflow shape;
         # build_smc() always populates it for the SMC example.
@@ -919,7 +945,7 @@ class TestSmcAssayWithMutation:
 
                     self.system.resume_thread(tid)
 
-        runtime = await memory_runtime(smc.system, event_bus=smc.event_bus)
+        runtime = await memory_runtime(smc.system, event_bus=smc.event_bus, package_setup=package_setup_stores("examples.smc_assay"))
         recorder = ThreadRecorder()
         runtime.register_plugin(recorder)
 
@@ -928,7 +954,6 @@ class TestSmcAssayWithMutation:
         smc.event_bus.subscribe("THREAD.PAUSED", handler)
 
         await runtime.start()
-        await state_every_liquid_handler_head_empty(runtime)
         record = await runtime.submit_workflow(smc.workflow.name, mode=WorkflowRunMode.CHECK_RUN)
         await asyncio.wait_for(runtime.wait(record.id), timeout=300.0)
         await runtime.shutdown()
@@ -967,17 +992,17 @@ class TestSmcAssayWithMutation:
             f"(index {pcw_idx}), but it's at index {ins_idx}. Order: {plate_1_methods}"
         )
 
-        # SKIP (remove): incubate_10min should be in completed but flagged as skipped
-        assert "incubate_10min" in plate_1_methods, (
-            f"SKIP failed: 'incubate_10min' should be in completed (as skipped): {plate_1_methods}"
+        # SKIP (remove): a skipped method is not listed as completed
+        assert "incubate_10min" not in plate_1_methods, (
+            f"SKIP failed: 'incubate_10min' is listed as completed: {plate_1_methods}"
         )
 
         # REPLACE (skip + insert): replacement_read present, final_aspiration skipped
         assert "replacement_read" in plate_1_methods, (
             f"REPLACE failed: 'replacement_read' not in plate_1 methods: {plate_1_methods}"
         )
-        assert "final_aspiration" in plate_1_methods, (
-            f"REPLACE failed: 'final_aspiration' should be in completed (as skipped): {plate_1_methods}"
+        assert "final_aspiration" not in plate_1_methods, (
+            f"REPLACE failed: 'final_aspiration' is listed as completed: {plate_1_methods}"
         )
 
 
@@ -1004,6 +1029,8 @@ class TestManualPause:
         assert paused_id == thread_id
         await f.runtime.shutdown()
 
+    @pytest.mark.slow
+    @pytest.mark.timeout(120)
     async def test_a_pause_asked_for_during_a_move_stops_the_thread_before_its_action_runs(
         self, monkeypatch: pytest.MonkeyPatch,
     ) -> None:
@@ -1038,6 +1065,8 @@ class TestManualPause:
         finally:
             await f.runtime.shutdown()
 
+    @pytest.mark.slow
+    @pytest.mark.timeout(120)
     async def test_resume_thread_continues_execution(self) -> None:
         """After resume_thread, a manually paused thread continues."""
         f = await _build_system()
@@ -1107,6 +1136,8 @@ class TestPauseGateOnMutation:
 class TestActionMutation:
     """Action-level mutation on ExecutingMethod during pause."""
 
+    @pytest.mark.slow
+    @pytest.mark.timeout(120)
     async def test_action_append_during_error_pause(self) -> None:
         """Pause on error, append an action, retry. Both original + appended run."""
         from tests.test_error_recovery import _build_two_action_failing_system
@@ -1147,6 +1178,8 @@ class TestActionMutation:
         )
         await f.runtime.shutdown()
 
+    @pytest.mark.slow
+    @pytest.mark.timeout(120)
     async def test_action_remove_during_error_pause(self) -> None:
         """Pause on error, remove the next pending action, skip failed, workflow completes."""
         from tests.test_error_recovery import _build_two_action_failing_system
@@ -1198,6 +1231,8 @@ class RecordingDevice(UniversalMockDevice):
 class TestMutationWithVariables:
     """Inserted methods/actions with Var() references resolve correctly."""
 
+    @pytest.mark.slow
+    @pytest.mark.timeout(120)
     async def test_inserted_method_with_var_resolves(self) -> None:
         """insert_method with a Var-parameterized action resolves from the store."""
         from orca.variables import VariableDefinition

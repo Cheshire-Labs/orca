@@ -14,7 +14,7 @@ from tests.sdk_features.kit import (
 )
 from tests.sdk_features.variable_world import Reads, variable_workflow
 
-pytestmark = [pytest.mark.asyncio, pytest.mark.timeout(120)]
+pytestmark = [pytest.mark.asyncio, pytest.mark.timeout(120), pytest.mark.slow]
 
 
 async def test_the_next_action_reads_the_changed_global_value() -> None:

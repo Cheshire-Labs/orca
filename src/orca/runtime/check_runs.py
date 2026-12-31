@@ -14,7 +14,6 @@ from dataclasses import dataclass
 from typing import Protocol
 
 from orca.runtime.event_saves import EventSaves
-from orca.gateway.in_process_client import InProcessClient
 from orca.driver_management.device_factory_protocol import IDeviceDriverProvider
 from orca.modes.device_modes import IDeviceModes
 from orca.runtime.execution_record_service import IExecutionRecordService
@@ -25,17 +24,18 @@ from orca.events.runtime_event import RuntimeEvent
 from orca.resource_models.labware_service_interface import ILabwareService
 from orca.modes.run_modes import WorkflowRunMode
 from orca.runtime.runtime_interface import ISystemRuntime
-from orca.runtime.errors import OtherRunModeActiveError
-from orca.runtime.runtime_state import RuntimeState
+from orca.runtime.errors import ExecutionNotFoundError, OtherRunModeActiveError, SubmissionNotFoundError
+from orca.runtime.runtime_state import LastStop, RuntimeState
 from orca.runtime.server_events import ServerEvents
 from orca.runtime.status_models import SubmissionSnapshot
 from orca.runtime.stall_detector import SystemStallError
-from orca.runtime.startup import (
+from orca.runtime.server_parts import (
     BuildStep,
     IActivityServices,
+    IBuildCheckRunDevices,
+    ICheckRunClient,
+    IStartRuntime,
     RuntimeSettings,
-    build_check_run_devices,
-    start_runtime,
 )
 from orca.runtime.store_factory import IRuntimeStoreFactory
 from orca.runtime.unsaved_record import IUnsavedRecordReporter
@@ -115,7 +115,7 @@ class _Running:
     run_id: str
     runtime: ISystemRuntime
     store: ICheckRunStore
-    client: InProcessClient
+    client: ICheckRunClient
     execution_ids: list[str]
 
 
@@ -126,7 +126,9 @@ async def seed_check_run_store(real: IActivityServices, copy: ICheckRunStore) ->
         if instance is None:
             continue
         await copy.labware.register(instance)
-        await copy.labware.update_location(labware_id, position_id)
+        await copy.labware.update_location(
+            labware_id, position_id, await real.labware.get_orientation(labware_id),
+        )
     for execution_id, record in await real.ops_history.search(OpsHistorySearchQuery()):
         await copy.ops_history.append(execution_id, record)
 
@@ -156,14 +158,14 @@ class CheckRunSubmissions:
 
     def list_submissions(self, *, execution_id: str | None = None) -> list[SubmissionSnapshot]:
         if execution_id is not None and not self.holds_execution(execution_id):
-            raise KeyError(f"No check run execution with id '{execution_id}'")
+            raise ExecutionNotFoundError(execution_id)
         return [s for s in self._all() if execution_id is None or s.execution_id == execution_id]
 
     def get_submission(self, submission_id: str) -> SubmissionSnapshot:
         for submission in self._all():
             if submission.id == submission_id:
                 return submission
-        raise KeyError(f"No check run submission with id '{submission_id}'")
+        raise SubmissionNotFoundError(submission_id)
 
     def _all(self) -> list[SubmissionSnapshot]:
         running = self._running()
@@ -193,6 +195,8 @@ class CheckRuns:
         activity: IActivityServices,
         sinks: Sequence[IEventSink],
         settings: RuntimeSettings,
+        start_runtime: IStartRuntime,
+        build_check_run_devices: IBuildCheckRunDevices,
         kept: int = CHECK_RUNS_KEPT,
     ) -> None:
         self._system = system
@@ -202,6 +206,8 @@ class CheckRuns:
         self._activity = activity
         self._sinks = sinks
         self._settings = settings
+        self._start_runtime = start_runtime
+        self._build_check_run_devices = build_check_run_devices
         self._kept = kept
         self._running: _Running | None = None
         self._accepting: _Running | None = None
@@ -328,11 +334,11 @@ class CheckRuns:
         held: list[ISystemRuntime] = []
         # Its own, holding none of the server's sinks: a check run's commands and labware writes never reach them.
         own = ServerEvents()
-        devices = build_check_run_devices(self._setup, lambda: held[0] if held else None, own)
+        devices = self._build_check_run_devices(self._setup, lambda: held[0] if held else None, own)
         try:
             await seed_check_run_store(self._activity, store)
             store.incidents.report_unsaved_to(self._activity.unsaved_records)
-            started = await start_runtime(
+            started = await self._start_runtime(
                 self._build_steps(store.ops_history, devices.device_factory),
                 setup=self._setup,
                 activity=_CheckRunActivity(
@@ -350,7 +356,7 @@ class CheckRuns:
                 plugins=(),
                 settings=self._settings,
                 # The copy was made from the live record just now, so nothing went unwatched.
-                after_reload=True,
+                last_stop=LastStop.RELOAD,
             )
             held.append(started.runtime)
             await devices.client.run(started.build.device_assignment)

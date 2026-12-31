@@ -13,7 +13,7 @@ from cheshire_drivers.command_timings import CommandTiming
 from cheshire_drivers.driver_introspection import MethodInfo
 
 from orca.gateway.controller.command_clock import DeviceCommandClock
-from orca.gateway.registry.snapshot import DeviceSnapshot
+from orca.device_commands.snapshot import DeviceSnapshot
 
 
 def _snapshot(methods: dict[str, MethodInfo]) -> DeviceSnapshot:
