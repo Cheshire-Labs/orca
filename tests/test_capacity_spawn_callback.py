@@ -227,7 +227,7 @@ class TestSpawnCallbackOverflow:
         labware = _ControlledLabware("plate_recv")
         harness = _build_harness(
             receiver_labware=labware,
-            capacity=CapacityPolicy(max_contributions=2,
+            capacity=CapacityPolicy(max_uses=2,
                                     overflow_action=OverflowAction.NEW),
         )
         captured = _capture_events(harness.event_bus)
@@ -250,7 +250,7 @@ class TestSpawnCallbackOverflow:
         labware = _ControlledLabware("plate_recv")
         harness = _build_harness(
             receiver_labware=labware,
-            capacity=CapacityPolicy(max_contributions=2,
+            capacity=CapacityPolicy(max_uses=2,
                                     overflow_action=OverflowAction.REJECT),
         )
         captured = _capture_events(harness.event_bus)
@@ -309,7 +309,7 @@ class TestSpawnCallbackOverflow:
         harness = _build_harness(
             receiver_labware=labware,
             capacity=CapacityPolicy(
-                max_contributions=4,
+                max_uses=4,
                 overflow_action=OverflowAction.REJECT,
             ),
         )
@@ -359,7 +359,7 @@ class TestSpawnCallbackCustomStrategy:
         labware = _ControlledLabware("plate_recv")
         harness = _build_harness(
             receiver_labware=labware,
-            capacity=CapacityPolicy(max_contributions=1,
+            capacity=CapacityPolicy(max_uses=1,
                                     overflow_action=OverflowAction.NEW),
             overflow_strategy=custom,
         )
@@ -418,6 +418,8 @@ def _build_concurrent_create_harness() -> tuple[
     receiver_thread_template.name = "final_recv_thread"
     receiver_thread_template.labware_template = receiver_labware_template
     receiver_thread_template.start_reuse_existing = False
+    receiver_thread_template.start_locations = [MagicMock()]
+    receiver_thread_template.ends_back_to_start = False
 
     template = WorkflowTemplate(name="test_workflow")
     template.register_auto_spawn(

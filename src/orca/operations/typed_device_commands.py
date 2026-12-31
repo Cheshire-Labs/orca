@@ -10,7 +10,7 @@ from typing import ClassVar
 from cheshire_drivers.command_table import COMMANDS, DeviceCommand
 from pydantic import BaseModel, ConfigDict, Field
 
-from orca.gateway.device_command_runner import IDeviceCommandRunner
+from orca.runtime.operator.runner import IOperatorDeviceCommands
 from orca.operations.binding import HttpMethod, RestBinding
 from orca.operations.operator_device import TakesTheRunner, answering_for, check_labware_state, require_kind
 from orca.operations.operator_device_models import DeviceKind, envelope_of
@@ -68,7 +68,7 @@ def _operation(route: TypedRoute) -> type[TakesTheRunner]:
             method=_method_of(command), path=route.path, tag=kind.tag, drives_device=True,
         )
 
-        def __init__(self, *, devices: IDeviceCommandRunner) -> None:
+        def __init__(self, *, devices: IOperatorDeviceCommands) -> None:
             self._devices = devices
 
         async def run(self, req: BaseModel) -> BaseModel:

@@ -7,7 +7,7 @@ from cheshire_drivers.labware_interfaces import IContainer, ITrough
 
 import orca.resource_models.labware as labware_module
 import orca.workflow_models.overflow_strategy as overflow_strategy
-from orca.plugins.liquid_handler_interpreter import LiquidHandlerInterpreter
+from orca.devices.liquid_handler_interpreter import LiquidHandlerInterpreter
 from orca.resource_models.device_error import ReagentRanOutError
 from orca.resource_models.capacity import CapacityExceededError
 from orca.resource_models.labware import TipRackInstance, TroughInstance
@@ -17,7 +17,7 @@ from orca.modes.run_modes import WorkflowRunMode, current_run_mode
 from orca.workflow_models.actions.device_call_dispatcher import DeviceCallDispatcher
 from orca.workflow_models.labware_group import AcquisitionValidationError
 from orca.workflow_models.errors import SpawnIncompatibleError
-from orca.runtime.system_runtime import SystemRuntime
+from orca.runtime.admission import SubmissionAdmission
 from orca.state.records import DeviceOperation
 from cheshire_drivers.liquid_handler_models import TROUGH_WELL_ID
 from orca.workflow_models.acquisition import no_stated_tips
@@ -84,7 +84,7 @@ def _trough(
     physical.name = "reagent"
     physical.size_z = 10.0
     trough = TroughInstance(physical, template_name="reagent", labware_type="trough")
-    trough._template = MagicMock(declared_replenished=replenished, declares_starting_volume=declared)
+    trough._template = MagicMock(declared_replenished=replenished, serves_every_run=False, declares_starting_volume=declared)
     op = MagicMock(operation=DeviceOperation.SET_VOLUME, affected_labware=["reagent"])
     trough.ops = AsyncMock(return_value=[op] if set_by_operator else [])
     trough.went_unobserved = AsyncMock(return_value=unobserved)
@@ -190,11 +190,11 @@ async def test_the_wrong_labware_at_the_spot_pauses_and_says_what_to_put_there(
 async def test_a_resident_rack_with_no_stated_tips_is_refused_at_submit() -> None:
     rack = MagicMock(spec=TipRackInstance)
     rack.name = "rack_1"
-    runtime = SystemRuntime.__new__(SystemRuntime)
-    runtime._system = MagicMock()
-    runtime._system.labware_contents.of = AsyncMock(return_value=MagicMock(is_known=False))
-    template = MagicMock(start_reuse_existing=True, start_location=MagicMock(labware=rack))
+    admission = SubmissionAdmission.__new__(SubmissionAdmission)
+    admission._system = MagicMock()
+    admission._system.labware_contents.of = AsyncMock(return_value=MagicMock(is_known=False))
+    template = MagicMock(start_reuse_existing=True, start_locations=[MagicMock(labware=rack)])
     workflow = MagicMock(auto_spawn_registry={"rack": template})
 
     with pytest.raises(AcquisitionValidationError, match="rack_1"):
-        await runtime._refuse_resident_racks_with_no_stated_tips(workflow, None)
+        await admission.refuse_resident_racks_with_no_stated_tips(workflow, None)

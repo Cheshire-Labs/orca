@@ -151,11 +151,14 @@ def build_workflow(topology: Topology) -> WorkflowTemplate:
         assay = ctx.plate("plate_1")
         sample_tips = ctx.tip_rack("tips_sample")
 
+        # Serum is thicker than buffer, so it is moved slowly. A starting value: tune it on the instrument.
+        serum = PipettingProfile(name="serum", flow_rate=50.0)
+
         # New tips for every column.
         for column in COLUMNS:
             await lh.pick_up_tips(tips(sample_tips, column))
-            await lh.aspirate(wells(samples, column), [75.0] * 8, flow_rates=[100.0] * 8)
-            await lh.dispense(wells(assay, column), [75.0] * 8, flow_rates=[100.0] * 8)
+            await lh.aspirate(wells(samples, column), [75.0] * 8, liquid_class=serum)
+            await lh.dispense(wells(assay, column), [75.0] * 8, liquid_class=serum)
             await lh.discard_tips()
 
     @orca.action(
@@ -447,7 +450,7 @@ def build_workflow(topology: Topology) -> WorkflowTemplate:
     # A thread is the path of one piece of labware: its start, its methods in order, its end.
     # `orca.join` brings the labware to a method that another thread runs.
 
-    @orca.thread(labware=plate_1, start=("stacker_3", DISPENSE), end="waste_1", contributes_to=["neut_plate"])
+    @orca.thread(labware=plate_1, start=("stacker_3", DISPENSE), end="waste_1", uses=["neut_plate"])
     async def plate_1_journey(ctx: ThreadContext):
         yield target_capture
         yield incubate_2hrs
@@ -468,7 +471,7 @@ def build_workflow(topology: Topology) -> WorkflowTemplate:
         yield delid
         yield orca.join(allows=[target_capture])
 
-    @orca.thread(labware=neut_plate, start=("stacker_8", DISPENSE), end="waste_1", contributes_to=["final_plate"])
+    @orca.thread(labware=neut_plate, start=("stacker_8", DISPENSE), end="waste_1", uses=["final_plate"])
     async def neut_plate_journey(ctx: ThreadContext):
         yield orca.join(allows=[neutralize_and_transfer])
         yield neutralize_shake
@@ -570,7 +573,7 @@ def build_workflow(topology: Topology) -> WorkflowTemplate:
         # A fifth assay plate starts a new read plate.
         wf.thread(
             final_plate_journey,
-            capacity=CapacityPolicy(max_contributions=4, overflow_action=OverflowAction.NEW),
+            capacity=CapacityPolicy(max_uses=4, overflow_action=OverflowAction.NEW),
         )
         wf.thread(tips_sample_journey)
         wf.thread(tips_beads_journey)

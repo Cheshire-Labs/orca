@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from orca.daemon import app as daemon_app
+from orca.runtime import runtime_holder
 from orca.daemon.app import create_app
 from orca.daemon.app import ActivityDatabase
 from orca.runtime.activity_database import state_db_path
@@ -45,7 +45,7 @@ async def test_a_run_record_the_scan_cannot_read_is_logged_and_the_daemon_still_
     async def _unreadable(*_args, **_kwargs):
         raise ValueError("a run record that does not parse")
 
-    monkeypatch.setattr(daemon_app, "mark_interrupted_executions", _unreadable)
+    monkeypatch.setattr(runtime_holder, "mark_interrupted_executions", _unreadable)
     app = create_app(package_root=tmp_path)
 
     async with app.router.lifespan_context(app):

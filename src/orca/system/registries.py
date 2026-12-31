@@ -8,6 +8,7 @@ from orca.system.interfaces import IThreadTemplateRegistry
 from orca.workflow_models.method_template import MethodTemplate, MethodTemplateNameCollisionError
 from orca.workflow_models.thread_template import ThreadTemplate, ThreadTemplateNameCollisionError
 from orca.workflow_models.workflow_templates import WorkflowTemplate
+from orca.system.errors import WorkflowNotFoundError
 
 
 class LabwareRegistry(ILabwareRegistry, ILabwareTemplateRegistry):
@@ -74,7 +75,7 @@ class TemplateRegistry(IThreadTemplateRegistry, IWorkflowTemplateRegistry, IMeth
 
     def get_workflow_template(self, name: str) -> WorkflowTemplate:
         if name not in self._workflow_templates:
-            raise KeyError(f"workflow not found: {name!r}")
+            raise WorkflowNotFoundError(name)
         return self._workflow_templates[name]
     
     def get_method_templates(self) -> MappingProxyType[tuple[str, str], MethodTemplate]:

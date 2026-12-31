@@ -13,11 +13,11 @@ from orca.runtime.intervention import InterventionKind, classify_intervention
 from orca.events.runtime_event import RuntimeEvent
 from tests.gateway_parts import gateway_parts
 from orca.runtime.system_runtime import SystemRuntime
-from orca.gateway.device_fault import (
+from orca.device_commands.device_fault import (
     DeviceFault,
     DeviceFaultOutcome,
-    fault_from_error,
 )
+from orca.device_commands.exceptions import fault_from_error
 
 
 def a_fault(device_id: str = "pf400_1") -> DeviceFault:

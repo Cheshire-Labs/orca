@@ -39,6 +39,9 @@ from tests.test_helpers import create_test_device, create_test_transporter, wait
 _LABWARE_TYPE = "Cor_Falcon_96_wellplate_340ul_Fb_Black"
 
 
+pytestmark = [pytest.mark.slow, pytest.mark.timeout(120)]
+
+
 async def _runtime(
     transfers: list[str], released: asyncio.Event, overflow_strategy: IOverflowStrategy | None,
     used_up: bool = False, asked_after_the_shake: dict[str, bool] | None = None,
@@ -92,7 +95,7 @@ async def _runtime(
         yield transfer_method
     sample_thread = ThreadTemplate(
         labware_template=sample, start=system_map.get_location("sample_pad"),
-        end=system_map.get_location("waste"), func=_sample_thread, contributes_to=["final"],
+        end=system_map.get_location("waste"), func=_sample_thread, uses=["final"],
     )
 
     async def _final_thread(ctx: ThreadContext) -> AsyncGenerator[IMethodTemplate, None]:
@@ -110,7 +113,7 @@ async def _runtime(
     workflow.add_thread(sample_thread, is_start=True)
     workflow.add_thread(final_thread)
     workflow.register_auto_spawn(
-        final_thread, capacity=CapacityPolicy(max_contributions=5 if used_up else 1),
+        final_thread, capacity=CapacityPolicy(max_uses=5 if used_up else 1),
         overflow_strategy=overflow_strategy,
     )
     builder = SdkToSystemBuilder(

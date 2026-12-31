@@ -12,8 +12,10 @@ those surfaces until that work lands.
 """
 
 from typing import Awaitable, Callable, List
+from collections.abc import Sequence
 
-from orca.gateway.operator_commands import fault_summary
+from orca.runtime.errors import MethodNotFoundError
+from orca.runtime.operator.commands import fault_summary
 from orca.resource_models.devices import Device
 from orca.resource_models.transporter_base import TransporterBase
 from orca.runtime.danger import DangerLevel, dangerous
@@ -36,6 +38,8 @@ from orca.runtime.status_models import (
     WorkflowTemplateSnapshot,
 )
 from orca.system.system_interface import ISystem
+from orca.system.workflow_registration import add_workflow_template as add_workflow_template_to_system
+from orca.system.workflow_registration import refuse_a_labware_name_of_another_kind
 from orca.workflow_models.method_template import MethodTemplate
 from orca.workflow_models.thread_template import ThreadTemplate
 from orca.workflow_models.workflow_templates import WorkflowTemplate
@@ -89,7 +93,7 @@ class RegistryFacade(IRegistryFacade):
     # -- Resources -----------------------------------------------------------
 
     def list_transporters(self) -> List[TransporterSnapshot]:
-        return [self._transporter_snapshot(t) for t in self._system.transporters]
+        return [self._transporter_snapshot(t, self._served_by(t)) for t in self._system.transporters]
 
     async def engine_state(self, name: str) -> EngineDeviceState | None:
         for d in self._system.devices:
@@ -109,7 +113,7 @@ class RegistryFacade(IRegistryFacade):
                 )
         for t in self._system.transporters:
             if t.name == name:
-                arm = self._transporter_snapshot(t)
+                arm = self._transporter_snapshot(t, self._served_by(t))
                 return EngineDeviceState(
                     type_name=arm.type_name,
                     is_busy=arm.is_busy,
@@ -125,7 +129,10 @@ class RegistryFacade(IRegistryFacade):
         return None
 
     def list_movers(self) -> List[MoverSnapshot]:
-        return [self._mover_snapshot(m) for m in self._system.movers]
+        return [self._mover_snapshot(m, self._served_by(m)) for m in self._system.movers]
+
+    def _served_by(self, mover: TransporterBase) -> list[str]:
+        return self._system.system_map.positions_served_by(mover)
 
     def list_resource_pools(self) -> List[ResourcePoolSnapshot]:
         snapshots: List[ResourcePoolSnapshot] = []
@@ -200,7 +207,10 @@ class RegistryFacade(IRegistryFacade):
         ]
 
     def get_method_template(self, workflow_name: str, name: str) -> MethodTemplate:
-        return self._system.get_method_template(workflow_name, name)
+        try:
+            return self._system.get_method_template(workflow_name, name)
+        except KeyError as exc:
+            raise MethodNotFoundError(f"no method template named {name!r} in workflow {workflow_name!r}") from exc
 
     def list_workflow_templates(self) -> List[WorkflowTemplateSnapshot]:
         return [
@@ -236,13 +246,13 @@ class RegistryFacade(IRegistryFacade):
         # REPLACE semantics: if name exists, drop the old (cascade) and add
         # the new. Always-replace is the locked design rule (git is the
         # rollback path).
+        refuse_a_labware_name_of_another_kind(self._system, template)
         existing = self._system.get_workflow_templates().get(template.name)
         if existing is not None:
             self._cascade_remove(existing)
         # Use the standalone helper so location resolution + name-collision
         # checks for bundled methods/threads stay in one place.
-        from orca.sdk.build import add_workflow_template as _add_wf_to_system
-        await _add_wf_to_system(self._system, template)
+        await add_workflow_template_to_system(self._system, template)
         if self._on_workflow_added is not None:
             await self._on_workflow_added()
 
@@ -286,7 +296,9 @@ class RegistryFacade(IRegistryFacade):
                 name=t.name,
                 labware_template_name=t.labware_template.name,
                 start_position_id=t.start_position_id,
+                start_position_ids=tuple(t.start_position_ids),
                 end_position_ids=tuple(t.end_position_ids),
+                ends_back_to_start=t.ends_back_to_start,
                 labware_type=t.labware_template.labware_type,
                 placed_before_run=self._placed_before_run(workflow_name, t),
                 starts_reuse_existing=t.start_reuse_existing,
@@ -301,7 +313,7 @@ class RegistryFacade(IRegistryFacade):
         The run takes labware placed by hand ahead of it: an entry thread at submit, a spawned thread when it starts.
         A start two threads share holds one labware at a time, so a spawned thread there is placed when it asks.
         """
-        if thread.start_location.is_plate_source:
+        if any(spot.is_plate_source for spot in thread.start_locations):
             return False
         if thread.start_reuse_existing:
             return True
@@ -310,8 +322,9 @@ class RegistryFacade(IRegistryFacade):
         workflow = self._system.get_workflow_template(workflow_name)
         if any(e is thread for e in workflow.entry_thread_templates):
             return True
+        its_starts = {spot.position_id for spot in thread.start_locations}
         others = [t for t in workflow.thread_templates if t is not thread]
-        return all(t.start_location.position_id != thread.start_location.position_id for t in others)
+        return all(its_starts.isdisjoint(spot.position_id for spot in t.start_locations) for t in others)
 
     # -- Reservations --------------------------------------------------------
 
@@ -355,7 +368,7 @@ class RegistryFacade(IRegistryFacade):
         )
 
     @staticmethod
-    def _mover_snapshot(m: TransporterBase) -> MoverSnapshot:
+    def _mover_snapshot(m: TransporterBase, position_ids: Sequence[str]) -> MoverSnapshot:
         held = m.labware
         return MoverSnapshot(
             name=m.name,
@@ -363,12 +376,13 @@ class RegistryFacade(IRegistryFacade):
             is_busy=m.in_use,
             gripper_position_id=m.gripper_location.position_id,
             current_labware_id=held.id if held is not None else None,
+            position_ids=tuple(position_ids),
             under_external_control=m.under_external_control,
             external_control_hold=m.external_control_hold,
         )
 
     @staticmethod
-    def _transporter_snapshot(t: TransporterBase) -> TransporterSnapshot:
+    def _transporter_snapshot(t: TransporterBase, position_ids: Sequence[str]) -> TransporterSnapshot:
         # Read the attributes directly. These were getattr-with-a-default, which
         # turned a rename into a snapshot that answered "nothing in the jaws"
         # with a plate in them, for as long as nobody checked.
@@ -377,9 +391,7 @@ class RegistryFacade(IRegistryFacade):
             name=t.name,
             type_name=type(t).__name__,
             is_busy=t.in_use,
-            # Empty on purpose: a mover is not mounted at a location the way a
-            # device is. It reaches positions through its teachpoints.
-            position_ids=(),
+            position_ids=tuple(position_ids),
             current_labware_id=held.id if held is not None else None,
             under_external_control=t.under_external_control,
             external_control_hold=t.external_control_hold,

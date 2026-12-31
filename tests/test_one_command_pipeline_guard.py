@@ -78,13 +78,13 @@ class _Exempt:
 
 _WIRE_SENDERS = (
     # The pipeline's send stage, and the one send helper behind each remote driver's command methods.
-    _Exempt("gateway/controller/command_pipeline.py", "send_to_the_device"),
+    _Exempt("device_commands/pipeline.py", "send_to_the_device"),
     _Exempt("gateway/remote_drivers.py", "_RemoteDriverBase._send"),
     _Exempt("gateway/remote_transporter_driver.py", "RemoteTransporterDriver._send"),
 )
 
 # The send stage of a command named by an operator: only the operator runner hands it to the pipeline.
-_SENDS_BY_NAME_FROM = (_Exempt("gateway/operator_commands.py", "OperatorControl._dispatch"),)
+_SENDS_BY_NAME_FROM = (_Exempt("runtime/operator/commands.py", "OperatorControl._dispatch"),)
 
 _DRIVER_CALLERS = (
     # A pad's drop notice that the pipeline's deck-record effect reaches through `notify_picked`.
@@ -108,7 +108,7 @@ _POSITION_WRITERS = (
     _Exempt("devices/devices.py", "LiquidHandler._do_notify_placed"),
     # The system's deck projection, and the constructor that hands it to the placer.
     _Exempt("system/system.py", "System.__init__", r"\bLabwarePlacer\s*\("),
-    _Exempt("system/system.py", "System._agree_about_one_labware"),
+    _Exempt("system/deck_reconcile.py", "LiquidHandlerDeckReconcile._agree_about_one_labware"),
 )
 
 _POSITION_SAVERS = (
@@ -310,9 +310,9 @@ def test_the_guard_fires_on_a_private_driver_and_a_send_by_name_elsewhere() -> N
     assert len(_scan("runtime/facades/devices.py", _texts("await self._driver.home()\n"))) == 1
     assert len(_scan("runtime/facades/devices.py", _texts("await send_to_the_device(c, device_id='x')\n"))) == 1
     dispatch = "class OperatorControl:\n    async def _dispatch(self):\n        raw = await send_to_the_device(c)\n"
-    assert _scan("gateway/operator_commands.py", _texts(dispatch)) == []
+    assert _scan("runtime/operator/commands.py", _texts(dispatch)) == []
     elsewhere = "class OperatorControl:\n    async def run(self):\n        raw = await send_to_the_device(c)\n"
-    assert len(_scan("gateway/operator_commands.py", _texts(elsewhere))) == 1
+    assert len(_scan("runtime/operator/commands.py", _texts(elsewhere))) == 1
 
 
 def test_the_guard_passes_the_one_driver_method_that_sends_nothing() -> None:
@@ -335,7 +335,7 @@ def test_the_guard_passes_a_device_command_method_and_the_wire_leg() -> None:
     helper = "class _RemoteDriverBase:\n    async def _send(self):\n        return await self._c.execute_command(x)\n"
     assert _scan("gateway/remote_drivers.py", _texts(helper)) == []
     stage = "async def send_to_the_device(controller):\n    return await controller.execute_command(x)\n"
-    assert _scan("gateway/controller/command_pipeline.py", _texts(stage)) == []
+    assert _scan("device_commands/pipeline.py", _texts(stage)) == []
 
 
 def test_the_guard_fires_on_a_device_method_calling_another_driver_command() -> None:
@@ -379,7 +379,7 @@ def test_the_guard_passes_a_renamed_driver_inside_an_engine_command() -> None:
 def test_the_guard_fires_on_a_send_by_name_or_a_site_notice_handed_on() -> None:
     facade = "runtime/facades/devices.py"
     assert len(_scan(facade, _texts("await self._retry(send_to_the_device, c)\n"))) == 1
-    assert _scan(facade, _texts("from orca.gateway.controller.command_pipeline import send_to_the_device\n")) == []
+    assert _scan(facade, _texts("from orca.device_commands.pipeline import send_to_the_device\n")) == []
     assert len(_scan(facade, _texts("await self._retry(site.notify_placed, labware, mover)\n"))) == 1
 
 
@@ -415,8 +415,11 @@ def test_the_guard_fires_on_a_deck_retraction_called_or_handed_on() -> None:
 
 
 def test_the_guard_fires_on_a_deck_push_in_the_system_outside_its_deck_projection() -> None:
-    lines = _texts("class System:\n    async def run(self, device, labware):\n        await device.retract_deck_labware(labware)\n")
-    assert len(_scan("system/system.py", lines)) == 1
+    lines = _texts(
+        "class LiquidHandlerDeckReconcile:\n    async def run(self, device, labware):\n"
+        "        await device.retract_deck_labware(labware)\n"
+    )
+    assert len(_scan("system/deck_reconcile.py", lines)) == 1
 
 
 def test_the_guard_passes_a_clear_or_a_deck_push_through_the_placer() -> None:
@@ -428,11 +431,11 @@ def test_the_guard_passes_a_clear_or_a_deck_push_through_the_placer() -> None:
     system = "system/system.py"
     assert _scan(system, _texts("await self._labware_placer.deck_rebuilt(location)\n")) == []
     projection = (
-        "class System:\n"
+        "class LiquidHandlerDeckReconcile:\n"
         "    async def _agree_about_one_labware(self, device, labware):\n"
         "        await device.retract_deck_labware(labware)\n"
     )
-    assert _scan(system, _texts(projection)) == []
+    assert _scan("system/deck_reconcile.py", _texts(projection)) == []
     assert _scan("resource_models/transporter.py", _texts("await super().reset_labware_state()\n")) == []
 
 

@@ -80,7 +80,7 @@ class TestDrainAllQueueLeftovers:
         slot = LabwareSlot(
             slot_key="plate_y",
             labware_template_name="plate_y",
-            policy=CapacityPolicy(max_contributions=4,
+            policy=CapacityPolicy(max_uses=4,
                                   overflow_action=OverflowAction.NEW),
         )
         # Simulate 4 items having been enqueued via the spawn callback,
@@ -131,7 +131,7 @@ class TestDrainResetState:
         slot = LabwareSlot(
             slot_key="plate_x",
             labware_template_name="plate_x",
-            policy=CapacityPolicy(max_contributions=2),
+            policy=CapacityPolicy(max_uses=2),
         )
         slot.active_thread = MagicMock()
         slot.contributions_to_active = 2

@@ -7,8 +7,9 @@ from cheshire_drivers.command_table import COMMANDS
 from cheshire_drivers.command_responses import TemperatureResponse
 from pydantic import JsonValue
 
-from orca.gateway.controller.exceptions import ConfirmationRequiredError, DeviceOfflineError
-from orca.gateway.operator_commands import DriverAnswer, OperatorControl, OperatorDeviceCommands
+from orca.device_commands.exceptions import ConfirmationRequiredError, DeviceOfflineError
+from orca.runtime.operator.commands import DriverAnswer, OperatorControl, OperatorDeviceCommands
+from orca.operations.error_mapping import error_label
 from tests.gateway._control_scope import stub_control_scope
 from tests.gateway_parts import gateway_with
 
@@ -27,7 +28,7 @@ def answered(monkeypatch: pytest.MonkeyPatch) -> AsyncMock:
 
 
 def _runner() -> OperatorDeviceCommands:
-    return OperatorDeviceCommands(gateway_with(controller=MagicMock()), lambda: None)
+    return OperatorDeviceCommands(gateway_with(controller=MagicMock()), lambda: None, error_label)
 
 
 async def test_a_vendor_extras_answer_comes_back_whole(answered: AsyncMock) -> None:

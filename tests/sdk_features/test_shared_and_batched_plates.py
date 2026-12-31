@@ -27,9 +27,9 @@ from tests.sdk_features.kit import (
 from tests.test_helpers import wait_until
 
 # Above the sum of the waits one test makes in turn, so a slow wait fails with its own message.
-pytestmark = [pytest.mark.asyncio, pytest.mark.timeout(360)]
+pytestmark = [pytest.mark.asyncio, pytest.mark.timeout(360), pytest.mark.slow]
 
-ROOM = CapacityPolicy(max_contributions=8)
+ROOM = CapacityPolicy(max_uses=8)
 
 
 async def test_every_group_in_a_submission_feeds_one_receiver() -> None:

@@ -19,6 +19,11 @@ from orca.sdk.workflow import MethodTemplate, ThreadTemplate, WorkflowTemplate
 from orca.system.SdkToSystemBuilder import SdkToSystemBuilder
 from orca.system.system_interface import ISystem
 from orca.modes.run_modes import WorkflowRunMode
+from orca.spawn import BACK_TO_START
+from orca.workflow_models.action_context import ActionContext
+from orca.workflow_models.action_template import ActionTemplate
+from orca.workflow_models.method_context import MethodContext
+from orca.workflow_models.thread_context import ThreadContext
 from tests.test_helpers import (
     create_test_device,
     create_test_plate_template,
@@ -32,9 +37,12 @@ from tests.labware_catalog import bundled_labware_catalog
 from tests.memory_activity import memory_labware_service
 
 
+_PADS = ("pad1", "pad2", "pad3")
+
+
 async def _build_simple_system() -> tuple[ISystem, WorkflowTemplate]:
     device = create_test_device("shaker1")
-    transporter = create_test_transporter("robot1", ["shaker1", "pad1"])
+    transporter = create_test_transporter("robot1", ["shaker1", *_PADS])
     plate = create_test_plate_template("sample_journey")
 
     registry = ResourceRegistry()
@@ -45,23 +53,23 @@ async def _build_simple_system() -> tuple[ISystem, WorkflowTemplate]:
 
     system_map = SystemMap(registry)
     await wire_system_map(
-        system_map, devices={"shaker1": device}, pads=["pad1"],
+        system_map, devices={"shaker1": device}, pads=list(_PADS),
     )
 
     @orca.action(device=pool, inputs=[plate])
-    async def shake_action(ctx: object) -> None:
+    async def shake_action(ctx: ActionContext) -> None:
         await ctx.device().shake(duration=1, speed=500)
 
-    async def _method_gen(ctx: object) -> AsyncGenerator[object, None]:
+    async def _method_gen(ctx: MethodContext) -> AsyncGenerator[ActionTemplate, None]:
         yield shake_action
     method = MethodTemplate("shake", func=_method_gen)
 
-    pad = system_map.get_location("pad1")
+    pads = [system_map.get_location(name) for name in _PADS]
 
-    async def _thread_gen(ctx: object) -> AsyncGenerator[MethodTemplate, None]:
+    async def _thread_gen(ctx: ThreadContext) -> AsyncGenerator[MethodTemplate, None]:
         yield method
     thread = ThreadTemplate(
-        labware_template=plate, start=pad, end=pad, func=_thread_gen,
+        labware_template=plate, start=pads, end=BACK_TO_START, func=_thread_gen,
     )
 
     workflow = WorkflowTemplate("mg_workflow")
@@ -83,10 +91,6 @@ async def _build_simple_system() -> tuple[ISystem, WorkflowTemplate]:
 async def test_three_groups_spawn_three_entry_threads_with_distinct_ids() -> None:
     """Submitting 3 groups produces 3 entry-thread instances, each tagged
     with its group_id and the shared submission_id.
-
-    Focus: thread creation correctness at submit time. Execution is not
-    awaited because the single-pad fixture can't run 3 plates concurrently
-    (reservation conflict on pad1). A richer fixture lands in T6h.
     """
     system, workflow = await _build_simple_system()
     runtime = await memory_runtime(system)

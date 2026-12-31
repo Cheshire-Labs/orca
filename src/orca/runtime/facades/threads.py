@@ -16,6 +16,7 @@ from typing import Callable, List
 
 from orca.events.runtime_event import RuntimeEvent
 from orca.runtime.danger import DangerLevel, dangerous
+from orca.runtime.errors import ThreadNotFoundError
 from orca.runtime.facade_interfaces import (
     IThreadFacade,
     IThreadMutationContext,
@@ -447,16 +448,7 @@ class ThreadFacade(IThreadFacade):
     # -- Helpers -------------------------------------------------------------
 
     def _validate_thread_in_execution(self, execution_id: str, thread_id: str) -> None:
-        """Raise KeyError if `thread_id` is not in `execution_id`'s threads.
-
-        Prevents cross-execution mutation accidents. Daemon routes map
-        KeyError to 404 so the CLI shows a clean "thread not found"
-        instead of conflating it with a 400 precondition violation.
-        Cheap because we already call this on every mutation and the
-        executions dict is in-memory.
-        """
+        """Raise ThreadNotFoundError if `thread_id` is not in `execution_id`'s threads."""
         threads = self._runtime.list_threads(execution_id)
         if not any(t.id == thread_id for t in threads):
-            raise KeyError(
-                f"Thread '{thread_id}' is not part of execution '{execution_id}'"
-            )
+            raise ThreadNotFoundError(execution_id, thread_id)

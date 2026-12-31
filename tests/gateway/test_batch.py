@@ -12,19 +12,26 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 from pydantic import JsonValue
 
-from orca.gateway.controller.exceptions import (
+from cheshire_drivers.driver_errors import InstrumentOutcome
+
+from orca.device_commands.exceptions import (
     CommandExecutionError,
     CommandTimeoutError,
     DeviceLockedError,
     DeviceOfflineError,
+    DeviceUnknownError,
+    InvalidCommandError,
+    MoveNotSavedError,
 )
+from orca.resource_models.device_error import HeadNotReadyError
 from orca.events.execution_context import DeviceCommandContext
-from orca.gateway.controller.command_events import current_command
-from orca.gateway.operator_commands import OperatorDeviceCommands
-from orca.gateway.registry.snapshot import DeviceSnapshot
+from orca.device_commands.events import current_command
+from orca.runtime.operator.commands import OperatorDeviceCommands
+from orca.operations.error_mapping import error_label
+from orca.device_commands.snapshot import DeviceSnapshot
 from orca.runtime.server_events import ServerEvents
 from orca.events.runtime_event import RuntimeEvent
-from orca.operations.operator_device import BatchCommand, run_batch
+from orca.operations.operator_device import BatchCommand, NamedCommands, run_batch
 from orca.operations.operator_device_models import BatchCommandResultDTO
 from orca.modes.run_modes import WorkflowRunMode
 from tests.gateway._control_scope import stub_control_scope
@@ -49,6 +56,7 @@ class _Batch:
     results: list[BatchCommandResultDTO]
     failed_at_index: int | None
     total_duration_ms: float
+    stopped_before_end: bool
 
     @property
     def success(self) -> bool:
@@ -57,13 +65,13 @@ class _Batch:
 
 class _Executor:
     def __init__(self, controller: MagicMock) -> None:
-        self._runner = OperatorDeviceCommands(gateway_with(tracker=_knows_the_shaker(), controller=controller), lambda: None)
+        self.runner = OperatorDeviceCommands(gateway_with(tracker=_knows_the_shaker(), controller=controller), lambda: None, error_label)
 
     async def execute_batch(self, commands: list[BatchCommand], stop_on_error: bool = True) -> _Batch:
-        results, failed_at, total_ms = await run_batch(
-            named_commands(self._runner, DEVICE), commands, stop_on_error=stop_on_error, reason=None,
+        ran = await run_batch(
+            named_commands(self.runner, DEVICE), commands, stop_on_error=stop_on_error, reason=None,
         )
-        return _Batch(results, failed_at, total_ms)
+        return _Batch(ran.results, ran.failed_at_index, ran.total_duration_ms, ran.stopped_before_end)
 
 
 @pytest.fixture
@@ -142,8 +150,9 @@ class TestBatchErrors:
 
         assert result.success is False
         assert [r.success for r in result.results] == [True, False]
-        assert result.results[1].error_type == "DeviceOfflineError"
+        assert result.results[1].error is not None and result.results[1].error.code == "device_offline"
         assert result.failed_at_index == 1
+        assert result.stopped_before_end is True
         assert mock_controller.execute_command.call_count == 2
 
     @pytest.mark.asyncio
@@ -165,8 +174,9 @@ class TestBatchErrors:
 
         result = await executor.execute_batch([BatchCommand(command="shake")])
 
-        assert result.results[0].error_type == "DeviceOfflineError"
-        assert "not connected" in (result.results[0].error or "")
+        error = result.results[0].error
+        assert error is not None and error.code == "device_offline"
+        assert "not connected" in error.message
 
     @pytest.mark.asyncio
     async def test_command_timeout_error(self, executor: _Executor, mock_controller: MagicMock) -> None:
@@ -174,7 +184,8 @@ class TestBatchErrors:
 
         result = await executor.execute_batch([BatchCommand(command="centrifuge")])
 
-        assert result.results[0].error_type == "CommandTimeoutError"
+        error = result.results[0].error
+        assert error is not None and error.code == "timeout"
 
     @pytest.mark.asyncio
     async def test_command_execution_error(self, executor: _Executor, mock_controller: MagicMock) -> None:
@@ -182,8 +193,9 @@ class TestBatchErrors:
 
         result = await executor.execute_batch([BatchCommand(command="shake")])
 
-        assert result.results[0].error_type == "MotorError"
-        assert result.results[0].error == "Motor stalled"
+        error = result.results[0].error
+        assert error is not None
+        assert (error.code, error.message, error.extras) == ("command_error", "Motor stalled", {"device_id": "shaker-1", "driver_error_type": "MotorError"})
         assert result.results[0].result is None
 
 
@@ -195,7 +207,8 @@ class TestALockedDevice:
 
         result = await executor.execute_batch([BatchCommand(command="shake")])
 
-        assert result.results[0].error_type == "DeviceLockedError"
+        error = result.results[0].error
+        assert error is not None and error.code == "device_locked"
         assert mock_controller.execute_command.call_count == 1
 
     @pytest.mark.asyncio
@@ -273,3 +286,126 @@ class TestBatchEvents:
         )
 
         assert told == [("STARTED", "shake"), ("FAILED", "shake"), ("STARTED", "close"), ("COMPLETED", "close")]
+
+
+class TestABatchKeepsWhatRan:
+    """Earlier commands may have moved hardware, so a failure, a refusal or a bug in Orca still reports every result so far."""
+
+    @pytest.mark.asyncio
+    async def test_a_refusal_keeps_what_ran_and_is_reported_as_that_command_failing(
+        self, executor: _Executor, mock_controller: MagicMock,
+    ) -> None:
+        refusal = HeadNotReadyError(DEVICE, "nothing says what the head holds")
+        mock_controller.execute_command.side_effect = [{"status": "ok"}, refusal, {"status": "ok"}]
+        commands = [BatchCommand(command="open"), BatchCommand(command="run_protocol"), BatchCommand(command="close")]
+
+        result = await executor.execute_batch(commands)
+
+        assert [r.success for r in result.results] == [True, False]
+        assert result.results[0].result == {"status": "ok"}
+        failed = result.results[1]
+        assert failed.error is not None
+        assert (failed.error.code, failed.error.message) == ("head_not_ready", str(refusal))
+        assert failed.error.extras is not None and failed.error.extras["device_id"] == DEVICE
+        assert failed.error.extras["send_with"] == refusal.extras()["send_with"]
+        assert failed.outcome is InstrumentOutcome.REFUSED
+        assert result.failed_at_index == 1
+        assert result.stopped_before_end is True
+
+    @pytest.mark.asyncio
+    async def test_a_batch_told_to_keep_going_runs_the_commands_after_a_refusal(
+        self, executor: _Executor, mock_controller: MagicMock,
+    ) -> None:
+        refusal = HeadNotReadyError(DEVICE, "nothing says what the head holds")
+        mock_controller.execute_command.side_effect = [refusal, {"status": "ok"}]
+
+        result = await executor.execute_batch(
+            [BatchCommand(command="run_protocol"), BatchCommand(command="close")], stop_on_error=False,
+        )
+
+        assert [r.success for r in result.results] == [False, True]
+        assert result.stopped_before_end is False
+        assert mock_controller.execute_command.call_count == 2
+
+    @pytest.mark.asyncio
+    async def test_a_request_that_does_not_fit_the_setup_is_reported_as_rejected_even_on_the_first_command(
+        self, executor: _Executor, mock_controller: MagicMock,
+    ) -> None:
+        mock_controller.execute_command.side_effect = [InvalidCommandError("'shake': the params do not fit its request")]
+
+        result = await executor.execute_batch([BatchCommand(command="shake", params={"speed": "fast"})])
+
+        [failed] = result.results
+        assert failed.error is not None and failed.error.code == "validation_error"
+        assert failed.outcome is InstrumentOutcome.REJECTED
+        assert result.failed_at_index == 0
+
+    @pytest.mark.asyncio
+    async def test_a_device_the_system_lost_during_the_batch_is_reported_as_rejected(
+        self, executor: _Executor, mock_controller: MagicMock,
+    ) -> None:
+        named_runtime = MagicMock()
+        named_runtime.devices.command_name = MagicMock(side_effect=DeviceUnknownError(f"Device {DEVICE!r} is not declared"))
+
+        ran = await run_batch(
+            NamedCommands(named_runtime, executor.runner, DEVICE), [BatchCommand(command="shake")],
+            stop_on_error=True, reason=None,
+        )
+
+        [failed] = ran.results
+        assert failed.error is not None
+        assert (failed.error.code, failed.error.message) == ("device_not_found", f"Device {DEVICE!r} not found")
+        assert failed.outcome is InstrumentOutcome.REJECTED
+        mock_controller.execute_command.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_our_own_bug_stops_the_batch_and_hides_its_text(
+        self, executor: _Executor, mock_controller: MagicMock,
+    ) -> None:
+        mock_controller.execute_command.side_effect = [{"status": "ok"}, KeyError("internal detail"), {"status": "ok"}]
+        commands = [BatchCommand(command="open"), BatchCommand(command="shake"), BatchCommand(command="close")]
+
+        result = await executor.execute_batch(commands, stop_on_error=False)
+
+        assert [r.success for r in result.results] == [True, False]
+        assert result.stopped_before_end is True
+        assert mock_controller.execute_command.call_count == 2
+        failed = result.results[1]
+        assert failed.error is not None
+        assert (failed.error.code, failed.error.message) == ("internal_error", "internal server error")
+        assert failed.outcome is InstrumentOutcome.UNKNOWN
+
+    @pytest.mark.asyncio
+    async def test_a_move_whose_save_failed_stops_the_batch_even_when_told_to_go_on(
+        self, executor: _Executor, mock_controller: MagicMock,
+    ) -> None:
+        mock_controller.execute_command.side_effect = [MoveNotSavedError("'pick' ran, save failed"), {"status": "ok"}]
+
+        result = await executor.execute_batch([BatchCommand(command="pick"), BatchCommand(command="place")], stop_on_error=False)
+
+        assert [r.success for r in result.results] == [False]
+        assert result.stopped_before_end is True
+        assert mock_controller.execute_command.call_count == 1
+
+    @pytest.mark.asyncio
+    async def test_failed_at_index_names_the_first_failure(
+        self, executor: _Executor, mock_controller: MagicMock,
+    ) -> None:
+        mock_controller.execute_command.side_effect = [DeviceOfflineError("gone"), DeviceOfflineError("still gone")]
+
+        result = await executor.execute_batch([BatchCommand(command="open"), BatchCommand(command="close")], stop_on_error=False)
+
+        assert result.failed_at_index == 0
+        assert result.stopped_before_end is False
+
+    @pytest.mark.asyncio
+    async def test_a_driver_failure_says_what_it_left_the_instrument_in(
+        self, executor: _Executor, mock_controller: MagicMock,
+    ) -> None:
+        mock_controller.execute_command.side_effect = CommandExecutionError(
+            "Motor stalled", error_type="MotorError", instrument_outcome=InstrumentOutcome.REFUSED,
+        )
+
+        result = await executor.execute_batch([BatchCommand(command="shake")])
+
+        assert result.results[0].outcome is InstrumentOutcome.REFUSED

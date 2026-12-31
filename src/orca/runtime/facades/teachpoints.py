@@ -8,12 +8,10 @@ up the transporter on the System graph and delegates to its bound
 dispatch time. There is exactly one teachpoint registry per
 (device, deployment) at any moment.
 
-Reads pass through. Writes inherit whatever safety contract the
-underlying store implements: the source-available InMemory store is permissive
-(deletes succeed when the name exists); a hosted deployment's DB-backed store enforces
-uniqueness via `(device_id, name)` and may raise additional errors at
-safety boundaries the facade does not know about. The facade does not
-add a second layer of validation; the store is the source of truth.
+Reads pass through. A write asks the system map whether the teachpoint
+reaches a site: a waypoint is saved with no `gripper_at`, and an add or
+update that would give one mover a second teachpoint with the same
+`gripper_at` and elbow side at one site is refused.
 
 `KeyError` from `get_transporter` (unknown device_id) propagates so
 REST can translate to 404.
@@ -29,9 +27,42 @@ from cheshire_drivers.teachpoints import Teachpoint
 from orca.resource_models.transporter import Transporter
 from orca.system.system_map import SystemMap
 from orca.runtime.danger import ActionDescriptor, DangerLevel, action_descriptor, dangerous
-from orca.runtime.errors import NotATransporterError
+from orca.device_commands.exceptions import DeviceUnknownError
+from orca.operator_error import ErrorCode, InvalidRequestError, OperatorError
+from orca.runtime.errors import NotATransporterError, TeachpointNotFoundError
 from orca.resource_models.store_interfaces import ITeachpointStore
 from orca.runtime.facade_interfaces import ITeachpointFacade
+
+
+class TeachpointGripTakenError(InvalidRequestError, ValueError):
+    """A write would give a mover a second teachpoint with the same gripper_at and elbow side at one site."""
+
+    code = ErrorCode.VALIDATION_ERROR
+
+    def __init__(self, device_id: str, teachpoint: Teachpoint, already: Teachpoint) -> None:
+        elbow = teachpoint.orientation or "no elbow side stated"
+        super().__init__(
+            f"{device_id} already has teachpoint {already.position_id!r} at {already.reaches} with gripper_at "
+            f"{teachpoint.gripper_at.value} and {elbow}, so {teachpoint.position_id!r} cannot be saved there too. "
+            f"One mover has at most one teachpoint per gripper_at per elbow side at a site: change this one's "
+            f"gripper_at or elbow side, or update {already.position_id!r} instead."
+        )
+        self.already = already.position_id
+
+
+async def _updated(store: ITeachpointStore, device_id: str, teachpoint: Teachpoint, waypoint: bool) -> None:
+    # Every teachpoint store raises KeyError for a name it does not have; some cannot import Orca's errors.
+    try:
+        await store.update(teachpoint, waypoint=waypoint)
+    except OperatorError:
+        raise
+    except KeyError as exc:
+        raise TeachpointNotFoundError(device_id, teachpoint.position_id) from exc
+
+
+def _with(taught: Sequence[Teachpoint], written: Sequence[Teachpoint]) -> List[Teachpoint]:
+    names = {tp.position_id for tp in written}
+    return [*(tp for tp in taught if tp.position_id not in names), *written]
 
 
 @runtime_checkable
@@ -92,7 +123,7 @@ class TeachpointFacade(ITeachpointFacade):
     ) -> None:
         del reason  # consumed by @dangerous audit
         transporter = self._get_transporter(device_id)
-        await transporter.teachpoint_store.add(teachpoint)
+        await transporter.teachpoint_store.add(teachpoint, waypoint=await self._refuse_a_taken_grip(device_id, teachpoint))
         # The route graph is built from the teachpoints that existed at
         # startup. Wire the new one in now, or the arm that was just taught
         # this position cannot plan a move to it.
@@ -114,7 +145,8 @@ class TeachpointFacade(ITeachpointFacade):
     ) -> None:
         del reason  # consumed by @dangerous audit
         transporter = self._get_transporter(device_id)
-        await transporter.teachpoint_store.update(teachpoint)
+        waypoint = await self._refuse_a_taken_grip(device_id, teachpoint)
+        await _updated(transporter.teachpoint_store, device_id, teachpoint, waypoint)
         # Coordinates live in the store, not in the edges, so a re-teach leaves
         # the graph alone. This covers an update that names a position the
         # graph never had.
@@ -131,27 +163,9 @@ class TeachpointFacade(ITeachpointFacade):
     )
     async def delete(self, device_id: str, position_id: str, *, reason: str | None = None) -> bool:
         del reason  # consumed by @dangerous audit
-        return await self._store_for(device_id).delete(position_id)
-
-    @dangerous(
-        name="teachpoints.set_taught_with",
-        level=DangerLevel.PHYSICAL,
-        message="Record that '{position_id}' on device '{device_id}' was taught "
-                "with labware '{labware_type}'. Grip heights stated relative to "
-                "what a position was taught with are read against this, so "
-                "naming the wrong labware moves every grip at this position.",
-    )
-    async def set_taught_with(
-        self, device_id: str, position_id: str, labware_type: str | None,
-        *, reason: str | None = None,
-    ) -> Teachpoint:
-        """Name the labware this position was jogged to, or `None` to unsay it."""
-        del reason  # consumed by @dangerous audit
-        store = self._store_for(device_id)
-        existing = await self._require(store, device_id, position_id)
-        existing.taught_with = labware_type
-        await store.update(existing)
-        return existing
+        deleted = await self._store_for(device_id).delete(position_id)
+        await self._system.system_map.refresh_gripper_sides(self._get_transporter(device_id))
+        return deleted
 
     @dangerous(
         name="teachpoints.apply_labware_override",
@@ -185,7 +199,7 @@ class TeachpointFacade(ITeachpointFacade):
             existing.by_labware[labware_type] = merged
         else:
             existing.by_labware.pop(labware_type, None)
-        await store.update(existing)
+        await self._save(device_id, existing)
         return existing
 
     @dangerous(
@@ -206,8 +220,35 @@ class TeachpointFacade(ITeachpointFacade):
         if labware_type not in existing.by_labware:
             return False
         del existing.by_labware[labware_type]
-        await store.update(existing)
+        await self._save(device_id, existing)
         return True
+
+    async def waypoints(self, device_id: str, adding: Sequence[Teachpoint] = ()) -> frozenset[str]:
+        taught = _with(await self._store_for(device_id).list(), adding)
+        system_map = self._system.system_map
+        return frozenset(tp.position_id for tp in taught if not system_map.reaches_a_site(taught, tp))
+
+    async def _refuse_a_taken_grip(self, device_id: str, teachpoint: Teachpoint) -> bool:
+        """Raises TeachpointGripTakenError for a write that adds a second teachpoint for one grip at a site, and
+        answers whether ``teachpoint`` is a waypoint. A conflict the file already held is not this write's."""
+        store = self._store_for(device_id)
+        before = await store.list()
+        after = _with(before, [teachpoint])
+        system_map = self._system.system_map
+        taken = system_map.teachpoint_with_the_same_grip(device_id, after, teachpoint)
+        previous = next((tp for tp in before if tp.position_id == teachpoint.position_id), None)
+        held_already = previous is not None and system_map.teachpoint_with_the_same_grip(
+            device_id, before, previous,
+        ) is not None
+        if taken is not None and not held_already:
+            raise TeachpointGripTakenError(device_id, teachpoint, taken)
+        return not system_map.reaches_a_site(after, teachpoint)
+
+    async def _save(self, device_id: str, teachpoint: Teachpoint) -> None:
+        """Write back a teachpoint whose grip did not change."""
+        store = self._store_for(device_id)
+        taught = _with(await store.list(), [teachpoint])
+        await _updated(store, device_id, teachpoint, not self._system.system_map.reaches_a_site(taught, teachpoint))
 
     @staticmethod
     async def _require(
@@ -215,9 +256,7 @@ class TeachpointFacade(ITeachpointFacade):
     ) -> Teachpoint:
         teachpoint = await store.get(position_id)
         if teachpoint is None:
-            raise KeyError(
-                f"teachpoint {position_id!r} not found for device {device_id!r}",
-            )
+            raise TeachpointNotFoundError(device_id, position_id)
         return teachpoint
 
     def _store_for(self, device_id: str) -> ITeachpointStore:
@@ -228,9 +267,7 @@ class TeachpointFacade(ITeachpointFacade):
         try:
             return self._system.get_transporter(device_id)
         except KeyError as exc:
-            raise KeyError(
-                f"transporter {device_id!r} not found",
-            ) from exc
+            raise DeviceUnknownError(f"Device {device_id!r} not found") from exc
         except ValueError as exc:
             raise NotATransporterError(device_id) from exc
 

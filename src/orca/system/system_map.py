@@ -1,8 +1,10 @@
 from abc import ABC, abstractmethod
 import itertools
 import logging
-from typing import AbstractSet, Dict, List, Mapping, Optional, Set, Tuple, TypedDict
+from typing import AbstractSet, Dict, Iterable, List, Mapping, Optional, Sequence, Set, Tuple, TypedDict
 
+from cheshire_drivers.plate_side import PlateSide
+from cheshire_drivers.teachpoints import Teachpoint
 from typing_extensions import Self
 from orca.resource_models.labware_placeable_interface import ILabwarePlaceable
 from orca.resource_models.resources import IResource
@@ -16,7 +18,7 @@ from orca.resource_models.plate_pad import PlatePad
 
 orca_logger = logging.getLogger("orca")
 from orca.resource_models.transporter import Transporter
-from orca.resource_models.transporter_base import TransporterBase
+from orca.resource_models.transporter_base import NO_TEACHPOINT_GRIPPER_SIDES, TransporterBase
 from orca.resource_models.resource_registry import IResourceRegistry
 from orca.resource_models.resource_registry import IResourceRegistryObserver
 
@@ -46,6 +48,9 @@ class _NetworkXHandler:
 
     def has_path(self, source: str, target: str) -> bool:
         return nx.has_path(self._graph, source, target)
+
+    def successors(self, name: str) -> List[str]:
+        return list(self._graph.successors(name))
 
     def get_nodes(self) -> Dict[str, NodeData]:
         return {name: NodeData(location=data["location"]) for name, data in self._graph.nodes.items()}
@@ -152,6 +157,7 @@ class SystemMap(ILocationRegistry, IResourceLocator, IResourceLocationObserver, 
         self._transporter_positions: Dict[str, List[str]] = {}
         self._exclusion_groups: Dict[str, frozenset[str]] = {}
         self._exclusion_owner: Dict[str, str] = {}
+        self._gripper_sides: Dict[Tuple[str, str], Tuple[PlateSide, ...]] = {}
         self._resource_registry = resource_registry
         self._resource_registry.add_observer(self)
 
@@ -167,22 +173,14 @@ class SystemMap(ILocationRegistry, IResourceLocator, IResourceLocationObserver, 
         mutex = self._mutex_locations.get(name)
         if mutex is not None:
             return mutex
-        # A DeckResourceConfig.name or PlateTemplate.name mistaken for a site
-        # lands here; flat deck sites ARE graph nodes, so they list below.
         configured = sorted(
             nd["location"].position_id
             for _, nd in self._graph.get_nodes().items()
         )
+        sites = f"Sites: {', '.join(configured)}." if configured else "The topology has no sites."
         raise KeyError(
-            f"Topology site {name!r} not found in system map. "
-            f"Configured sites: {configured!r}. "
-            f"(A site is a Topology.locations key or a flat deck-site node -- the "
-            f"thing `@orca.thread(start=..., end=...)` consumes. A specific deck "
-            f"site is addressable as '<device>/<carrier>-<site_index>' "
-            f"(e.g. 'lh/carrier-25-0'). DeckResourceConfig.name values "
-            f"(deck slots), PlateTemplate.name values (template labels), and "
-            f"labware instance names ('<template>-<id>', the driver deck key) "
-            f"are DIFFERENT NAMESPACES and cannot be used here.)"
+            f"No site named {name!r} in the topology. A site is a Topology.locations key or a deck site "
+            f"such as 'flex_1/C4-slot'; deck slot names and labware template names are not sites. {sites}"
         )
 
     async def add_location(self, location: Location) -> None:
@@ -324,6 +322,15 @@ class SystemMap(ILocationRegistry, IResourceLocator, IResourceLocationObserver, 
     def get_transporter_between(self, source: str, target: str) -> TransporterBase:
         return self._graph.get_edge_data(source, target)["transporter"]
 
+    def positions_served_by(self, mover: TransporterBase) -> List[str]:
+        """Every position the route graph has ``mover`` carrying to or from, read off its edges."""
+        return sorted({
+            end
+            for source, target, data in self._graph.get_all_edges()
+            if data["transporter"] is mover
+            for end in (source, target)
+        })
+
     async def add_edge(
         self, start: str, end: str, transporter: TransporterBase, weight: float = _EDGE_WEIGHT,
     ) -> None:
@@ -372,7 +379,7 @@ class SystemMap(ILocationRegistry, IResourceLocator, IResourceLocationObserver, 
     async def _taught_position_ids(transporter: TransporterBase) -> AbstractSet[str]:
         if not isinstance(transporter, Transporter):
             return frozenset()
-        return {t.position_id for t in await transporter.get_teachpoints()}
+        return {t.reaches for t in await transporter.get_teachpoints()}
 
     @staticmethod
     def _observe_if_reached(
@@ -392,9 +399,6 @@ class SystemMap(ILocationRegistry, IResourceLocator, IResourceLocationObserver, 
         available_graph = self._get_available_graph([source])
         return available_graph.has_path(source, target)
     
-    def has_node(self, position_id: str) -> bool:
-        return self._graph.has_node(position_id)
-
     def has_any_route(self, source: str, target: str) -> bool:
         return self._graph.has_path(source, target)
         
@@ -447,6 +451,14 @@ class SystemMap(ILocationRegistry, IResourceLocator, IResourceLocationObserver, 
                 return False
         return True
 
+    def shortest_admissible_paths(self, source: str, target: str) -> List[List[str]]:
+        """The shortest mover paths that pass the deck transit ban. Empty when none joins the two."""
+        try:
+            shortest = self.get_all_shortest_any_paths(source, target)
+        except nx.NetworkXNoPath:
+            return []
+        return [path for path in shortest if self.is_path_admissible(path)]
+
     def is_deadlock_resolution_location(self, position_id: str) -> bool:
         """Park targets: explicit PlatePads only, and never a device-owned
         site even if one was constructed with a PlatePad resource."""
@@ -464,11 +476,7 @@ class SystemMap(ILocationRegistry, IResourceLocator, IResourceLocationObserver, 
         for name in self._graph.get_nodes().keys():
             if name == source or not self.is_deadlock_resolution_location(name):
                 continue
-            try:
-                candidates = self.get_all_shortest_any_paths(source, name)
-            except nx.NetworkXNoPath:
-                continue
-            paths.extend(path for path in candidates if self.is_path_admissible(path))
+            paths.extend(self.shortest_admissible_paths(source, name))
 
         return paths
     
@@ -516,30 +524,22 @@ class SystemMap(ILocationRegistry, IResourceLocator, IResourceLocationObserver, 
         if self._resource_registry is not None and not self._resource_registry.has_resource(transporter.name):
             self._resource_registry.add_resource(transporter)
         taught_teachpoints = await transporter.get_teachpoints()
-        taught_ids = {tp.position_id for tp in taught_teachpoints}
+        taught_ids = {tp.reaches for tp in taught_teachpoints}
         for location in self.locations:
             self._observe_if_reached(transporter, location, taught_ids)
-        # A name another teachpoint routes THROUGH is a transit pose, not a
-        # destination: the arm passes it on the way somewhere and never leaves
-        # labware there. It gets no routing node, and it is not required to
-        # name a registered location.
-        transit_only = {
-            tp.gateway for tp in taught_teachpoints if tp.gateway is not None
-        } - {
-            tp.position_id for tp in taught_teachpoints if self.location_exists(tp.position_id)
-        }
+        destinations = self._destinations(taught_teachpoints)
         position_ids: List[str] = []
-        for teachpoint in taught_teachpoints:
-            if teachpoint.position_id in transit_only:
-                continue
-            expanded = self._expand_teachpoint(transporter.name, teachpoint.position_id)
-            for node_id in expanded:
-                if node_id != teachpoint.position_id:
-                    transporter.register_position_alias(node_id, teachpoint.position_id)
-            position_ids.extend(expanded)
+        for teachpoint in destinations:
+            # Several teachpoints can reach one position; it is one routing node.
+            for node_id in self._nodes_reached(transporter, teachpoint):
+                if node_id not in position_ids:
+                    position_ids.append(node_id)
+        self._record_gripper_sides(transporter, destinations)
+        self._warn_of_more_than_one_teachpoint_per_grip(transporter.name, destinations)
         self._transporter_positions[transporter.name] = position_ids
         if transporter.single_carriage:
             self._register_exclusion_group(transporter.name, position_ids)
+            self._make_stations(transporter, position_ids)
         for a, b in itertools.combinations(position_ids, 2):
             self._add_edges_both_ways(a, b, transporter, taught_ids)
 
@@ -557,34 +557,21 @@ class SystemMap(ILocationRegistry, IResourceLocator, IResourceLocationObserver, 
         if transporter.name not in self._added_transporters:
             return
         taught = await transporter.get_teachpoints()
-        taught_ids = {tp.position_id for tp in taught}
-        transit_only = {
-            tp.gateway for tp in taught if tp.gateway is not None
-        } - {
-            tp.position_id for tp in taught if self.location_exists(tp.position_id)
-        }
-        if position_id in transit_only:
-            return
-        if not (
-            self.location_exists(position_id)
-            or position_id in self._teachpoint_aliases
-        ):
-            # Not a routing destination the map knows. Startup refuses this
-            # loudly when it wires the whole transporter; refusing an operator's
-            # teach the same way would stop them teaching a point before its
-            # location is declared, which is a legitimate order to work in.
-            return
+        taught_ids = {tp.reaches for tp in taught}
+        # A teach naming a whole multi-site device is skipped here, not refused as at startup: refusing a teach would
+        # stop an operator teaching a point before its location is declared, which is a legitimate order to work in.
+        destinations = self._known_destinations(taught)
+        self._record_gripper_sides(transporter, destinations)
+        named = [tp for tp in destinations if tp.position_id == position_id]
         covered = self._transporter_positions.setdefault(transporter.name, [])
         fresh = [
             node_id
-            for node_id in self._expand_teachpoint(transporter.name, position_id)
+            for teachpoint in named
+            for node_id in self._nodes_reached(transporter, teachpoint)
             if node_id not in covered
         ]
         if not fresh:
             return
-        for node_id in fresh:
-            if node_id != position_id:
-                transporter.register_position_alias(node_id, position_id)
         for node_id in fresh:
             for other in covered:
                 self._add_edges_both_ways(node_id, other, transporter, taught_ids)
@@ -593,6 +580,134 @@ class SystemMap(ILocationRegistry, IResourceLocator, IResourceLocationObserver, 
         covered.extend(fresh)
         if transporter.single_carriage:
             self._register_exclusion_group(transporter.name, covered)
+            self._make_stations(transporter, fresh)
+
+    async def refresh_gripper_sides(self, transporter: Transporter) -> None:
+        """Read again which grips a transporter's teachpoints have, after one was changed or removed."""
+        if transporter.name in self._added_transporters:
+            self._record_gripper_sides(
+                transporter, self._known_destinations(await transporter.get_teachpoints()),
+            )
+
+    def reaches_a_site(self, taught: List[Teachpoint], teachpoint: Teachpoint) -> bool:
+        """Whether ``teachpoint``, one of a transporter's ``taught``, reaches a site. One that does not is a waypoint."""
+        return any(tp.position_id == teachpoint.position_id for tp in self._destinations(taught))
+
+    def teachpoint_with_the_same_grip(
+        self, transporter_name: str, taught: List[Teachpoint], teachpoint: Teachpoint,
+    ) -> Teachpoint | None:
+        """Another of ``taught`` at a site ``teachpoint`` reaches, with the same ``gripper_at`` and elbow side.
+
+        The elbow side is a teachpoint's ``orientation``; teachpoints that state none share one elbow side.
+        """
+        known = self._known_destinations(taught)
+        if not any(tp.position_id == teachpoint.position_id for tp in known):
+            return None
+        sites = set(self._expand_teachpoint(transporter_name, teachpoint.reaches))
+        return next((
+            other for other in known
+            if other.position_id != teachpoint.position_id
+            and (other.gripper_at, other.orientation) == (teachpoint.gripper_at, teachpoint.orientation)
+            and sites.intersection(self._expand_teachpoint(transporter_name, other.reaches))
+        ), None)
+
+    def _warn_of_more_than_one_teachpoint_per_grip(self, transporter_name: str, destinations: List[Teachpoint]) -> None:
+        """A file edited by hand can hold more than one teachpoint per gripper_at per elbow side at a site. It loads."""
+        by_site: dict[str, dict[tuple[PlateSide, str | None], list[str]]] = {}
+        for teachpoint in destinations:
+            for node_id in self._expand_teachpoint(transporter_name, teachpoint.reaches):
+                grip = (teachpoint.gripper_at, teachpoint.orientation)
+                by_site.setdefault(node_id, {}).setdefault(grip, []).append(teachpoint.position_id)
+        for site, grips in sorted(by_site.items()):
+            extra = [sorted(names) for names in grips.values() if len(names) > 1]
+            if extra:
+                orca_logger.warning(
+                    "Teachpoints: %s has more than one teachpoint with the same gripper_at and elbow side at %s: %s. "
+                    "Orca uses the first of each by name; give the others another gripper_at or elbow side, or "
+                    "delete them.",
+                    transporter_name, site, "; ".join(", ".join(names) for names in extra),
+                )
+
+    def _reaches_known_site(self, name: str) -> bool:
+        """A name the map turns into routing nodes: a registered location, or a device whose sites are aliased."""
+        return self.location_exists(name) or name in self._teachpoint_aliases
+
+    def _known_destinations(self, taught: List[Teachpoint]) -> List[Teachpoint]:
+        return [tp for tp in self._destinations(taught) if self._reaches_known_site(tp.reaches)]
+
+    def _destinations(self, taught: List[Teachpoint]) -> List[Teachpoint]:
+        """The teachpoints an arm leaves labware at.
+
+        A teachpoint whose name is neither a registered location nor a device is a waypoint: a pose the arm passes
+        on the way somewhere, whether or not a site uses it yet. It gets no routing node. A name that reaches a
+        single-site device still routes to that site. A name another teachpoint routes THROUGH is a waypoint unless
+        it is a location. A whole multi-site device stays, so wiring refuses it by name.
+        """
+        transit_only = {
+            tp.gateway for tp in taught if tp.gateway is not None
+        } - {
+            tp.position_id for tp in taught if self.location_exists(tp.reaches)
+        }
+        return [
+            tp for tp in taught
+            if tp.position_id not in transit_only
+            and (self._reaches_known_site(tp.reaches) or tp.reaches in self._mutex_locations)
+        ]
+
+    def _nodes_reached(self, transporter: Transporter, teachpoint: Teachpoint) -> List[str]:
+        """The routing nodes a teachpoint reaches, with the transporter told which taught name covers each."""
+        nodes = self._expand_teachpoint(transporter.name, teachpoint.reaches)
+        for node_id in nodes:
+            if node_id != teachpoint.reaches:
+                transporter.register_position_alias(node_id, teachpoint.reaches)
+        return nodes
+
+    def _record_gripper_sides(self, transporter: Transporter, destinations: List[Teachpoint]) -> None:
+        """Keep each gripper side the transporter's teachpoints have at each node, first by name first."""
+        for key in [key for key in self._gripper_sides if key[0] == transporter.name]:
+            del self._gripper_sides[key]
+        for teachpoint in destinations:
+            for node_id in self._expand_teachpoint(transporter.name, teachpoint.reaches):
+                known = self._gripper_sides.get((transporter.name, node_id), ())
+                if teachpoint.gripper_at not in known:
+                    self._gripper_sides[(transporter.name, node_id)] = (*known, teachpoint.gripper_at)
+
+    # -- What the orientation route search asks (`IRouteMap`) ----------------
+
+    def positions(self) -> Iterable[str]:
+        return list(self._graph.get_nodes())
+
+    def moves_from(self, position_id: str) -> Iterable[Tuple[str, str]]:
+        return [
+            (onward, self._graph.get_edge_data(position_id, onward)["transporter"].name)
+            for onward in self._graph.successors(position_id)
+        ]
+
+    def gripper_sides(self, mover_name: str, position_id: str) -> Sequence[PlateSide]:
+        return self._gripper_sides.get((mover_name, position_id), NO_TEACHPOINT_GRIPPER_SIDES)
+
+    def allows_turned(self, position_id: str) -> bool:
+        return self.get_location(position_id).allows_turned
+
+    def may_regrip_at(self, position_id: str) -> bool:
+        location = self.get_location(position_id)
+        return isinstance(location.resource, PlatePad) and location.owner_mutex_id is None
+
+    def regrip_pads(self) -> List[str]:
+        """Each plate pad one mover reaches through two or more gripper sides."""
+        return sorted({
+            position_id
+            for (_mover, position_id), grips in self._gripper_sides.items()
+            if len(grips) > 1 and self.may_regrip_at(position_id)
+        })
+
+    def device_of(self, position_id: str) -> str | None:
+        return self.get_location(position_id).owner_mutex_id
+
+    def _make_stations(self, carriage: Transporter, position_ids: List[str]) -> None:
+        """Each position of a single-carriage transporter is a station of its one pad."""
+        for position_id in position_ids:
+            self.get_location(position_id).is_a_station_of(carriage)
 
     def _register_exclusion_group(
         self, transporter_name: str, position_ids: List[str]
@@ -644,27 +759,19 @@ class SystemMap(ILocationRegistry, IResourceLocator, IResourceLocationObserver, 
         return onward
 
     def _expand_teachpoint(self, transporter_name: str, position_id: str) -> List[str]:
-        """Translate a taught name to routing nodes: an existing node stands
-        for itself; a device name stands for its arm-reachable sites.
-        Unknown names fail LOUD - never an auto-created node."""
+        """Translate a destination's name to routing nodes: an existing node stands
+        for itself; a device name stands for its arm-reachable sites. A whole
+        multi-site device fails LOUD, naming the sites to teach instead."""
         if self.location_exists(position_id):
             return [position_id]
         aliased = self._teachpoint_aliases.get(position_id)
         if aliased is not None:
             return list(aliased)
-        if position_id in self._mutex_locations:
-            sites = sorted(l.position_id for l in self.sites_of(position_id))
-            raise ValueError(
-                f"Transporter {transporter_name!r} teachpoint {position_id!r} names a "
-                f"multi-site device; teach the SITE-QUALIFIED point the arm actually "
-                f"reaches (one per physical coordinate). Sites: {sites!r}."
-            )
+        sites = sorted(l.position_id for l in self.sites_of(position_id))
         raise ValueError(
-            f"Transporter {transporter_name!r} teachpoint {position_id!r} names "
-            f"neither a registered location nor a device. Registered locations: "
-            f"{sorted(loc.position_id for loc in self.locations)!r}; devices with "
-            f"arm-reachable sites: {sorted(self._teachpoint_aliases)!r}. Register "
-            f"the location (or fix the teachpoint name) before wiring edges."
+            f"Transporter {transporter_name!r} teachpoint {position_id!r} names a "
+            f"multi-site device; teach the SITE-QUALIFIED point the arm actually "
+            f"reaches (one per physical coordinate). Sites: {sites!r}."
         )
 
     def register_device_location(self, device_name: str, location: Location) -> None:

@@ -44,7 +44,7 @@ from orca.daemon.operation_catalog import DaemonOperationCatalog
 from orca.gateway.auth import NullConnectionAuthenticator
 from orca.gateway.device_gateway import ServerDeviceGateway
 from orca.gateway.websocket.router import create_gateway_router
-from orca.operations.error_codes import ErrorCode
+from orca.operator_error import ErrorCode
 from orca.operations.protocol import OperationError
 from orca.operations.system_loading_models import SHUTDOWN_ROUTE
 from orca.operations.wire_models import ShutdownResponse
@@ -52,23 +52,25 @@ from orca.operations.audit import StoredAuditLog
 from orca.operations.events import StoredEventLog
 from orca.daemon.activity_database import ActivityDatabase
 from orca.runtime.activity_database import IActivityStores, state_db_path
-from orca.runtime.interrupted_runs import mark_interrupted_executions
 from orca.runtime.runtime_holder import RuntimeHolder
 from orca.runtime.runtime_interface import ISystemRuntime
 from orca.runtime.sinks import LogSink
-from orca.modes.sim_pacing import FRAMEWORK_SIM_SPEEDUP, parse_default_sim_speedup
+from orca.modes.sim_pacing import FRAMEWORK_SIM_SPEEDUP, DefaultSimSpeedup, parse_default_sim_speedup
 from orca.plugins.config import PluginConfig
+from orca.runtime.server_parts import ConfiguredPlugins, RuntimeBuilders
 from orca.runtime.startup import (
-    ConfiguredPlugins,
     PackageSetupStoreFactory,
+    build_check_run_devices,
     build_device_gateway,
     build_server_parts,
     load_plugins,
     operator_device_commands,
     runtime_settings,
     start_log_store_writers,
+    start_runtime,
 )
 from orca.runtime.store_factory import IRuntimeStoreFactory, default_package_root
+from orca.sdk.package import build_system_from_package
 
 
 _logger = logging.getLogger(__name__)
@@ -115,7 +117,7 @@ def plugins_from_env() -> ConfiguredPlugins:
 async def _mark_interrupted_runs(daemon: DaemonState) -> None:
     # A bad run record must not stop the daemon; it is logged and startup continues.
     try:
-        await mark_interrupted_executions(daemon.activity.execution_records, [daemon.events])
+        await daemon.holder.mark_interrupted_runs()
     except Exception:
         _logger.exception("could not mark the runs the last daemon left running")
 
@@ -173,7 +175,8 @@ def _daemon_state(
     events.add_sink(LogSink())
     events.add_sink(event_sink)
     # Every runtime this daemon mounts reads connections from the tracker that /ws/devices writes.
-    gateway = injected.gateway if injected is not None else build_device_gateway(events, default_sim_speedup_from_env())
+    default_sim_speedup = DefaultSimSpeedup(default_sim_speedup_from_env())
+    gateway = injected.gateway if injected is not None else build_device_gateway(events, default_sim_speedup)
 
     def _mounted() -> ISystemRuntime | None:
         return daemon.holder.built_runtime
@@ -201,7 +204,12 @@ def _daemon_state(
         labware_events=events,
         device_factory=parts.device_factory,
         plugins=plugins,
-        settings=runtime_settings(default_sim_speedup_from_env()),
+        settings=runtime_settings(default_sim_speedup),
+        builders=RuntimeBuilders(
+            start_runtime=start_runtime,
+            build_package=build_system_from_package,
+            build_check_run_devices=build_check_run_devices,
+        ),
         check_run_stores=SqliteCheckRunStores(check_runs_folder(package_root)),
         runtime=injected.runtime if injected is not None else None,
     )
@@ -220,6 +228,7 @@ def _daemon_state(
         plugins=plugins,
         on_exit=on_exit,
         holder=holder,
+        default_sim_speedup=default_sim_speedup,
     )
     return daemon
 

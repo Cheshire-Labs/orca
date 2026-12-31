@@ -40,7 +40,7 @@ from tests.memory_activity import memory_labware_service
 
 
 # The system build must reach every position these runs touch.
-pytestmark = pytest.mark.positions_bound_by_the_build
+pytestmark = [pytest.mark.positions_bound_by_the_build, pytest.mark.slow, pytest.mark.timeout(120)]
 
 async def _system_with_a_resident_and_a_visitor() -> Tuple[
     ISystem, WorkflowTemplate, WorkflowTemplate

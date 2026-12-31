@@ -23,7 +23,7 @@ import pytest
 
 from cheshire_source_text import code_lines_of
 
-from orca.gateway.controller.command_kind import CommandKind
+from orca.device_commands.command_kind import CommandKind
 
 CONTROLLER = (
     Path(__file__).resolve().parents[1]

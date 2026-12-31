@@ -27,6 +27,9 @@ from tests.test_multi_lineage_demo import _build_multi_lineage_system
 from tests.memory_activity import memory_runtime
 
 
+pytestmark = [pytest.mark.slow, pytest.mark.timeout(120)]
+
+
 def _group() -> LabwareGroup:
     return LabwareGroup(
         id=str(uuid4()),

@@ -350,6 +350,21 @@ def test_submission_submit_json_output(loaded_daemon) -> None:
     assert "execution_id" in body
 
 
+def test_submission_plan_shows_the_start_spots_and_starts_nothing(loaded_daemon) -> None:
+    before = runner.invoke(app, ["--json", "submission", "list"])
+
+    result = runner.invoke(
+        app, ["--json", "submission", "plan", "simple_workflow", "--run-mode", "CHECK_RUN"],
+    )
+    assert result.exit_code == 0, result.stdout
+    body = json.loads(result.stdout)
+    assert [line["verdict"] for line in body["lines"]] == ["EMPTY"]
+    assert body["refusal"] is None
+
+    after = runner.invoke(app, ["--json", "submission", "list"])
+    assert json.loads(after.stdout) == json.loads(before.stdout)
+
+
 def test_submission_list_after_submit(loaded_daemon) -> None:
     submit = runner.invoke(
         app, [

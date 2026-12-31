@@ -2,10 +2,12 @@
 
 from dataclasses import dataclass
 
-from orca.gateway.controller.controller import IDeviceController
-from orca.gateway.registry.connection_tracker import IDeviceConnectionTracker
-from orca.gateway.websocket.assignments import IDeviceAssignments
-from orca.gateway.websocket.connection_events import IConnectionEvents
+from orca.device_commands.gateway_interfaces import (
+    IConnectionEvents,
+    IDeviceAssignments,
+    IDeviceConnectionTracker,
+    IDeviceController,
+)
 from orca.gateway.websocket.manager import IClientChannel, IConnectionManager
 
 

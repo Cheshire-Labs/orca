@@ -10,8 +10,8 @@ import pytest_asyncio
 from httpx import ASGITransport, AsyncClient
 from pydantic import BaseModel
 
+from tests.operation_answers import answered
 from orca.daemon.app import InjectedSystem, create_app
-from orca.operations.protocol import OperationError
 from orca.operations.thread import (
     InsertActionOperation,
     RecoverThreadOperation,
@@ -31,6 +31,8 @@ from orca.operations.thread_models import (
     SkipMethodRequest,
 )
 from orca.resource_models.resource_pool import ResourcePool
+from orca.system.mutation.errors import MutationRefusedError
+from orca.runtime.errors import ThreadNotFoundError, ThreadRequestRefusedError
 from orca.runtime.facade_interfaces import IThreadFacade
 from orca.runtime.runtime_interface import ISystemRuntime
 from orca.workflow_models.action_template import ActionTemplate
@@ -153,20 +155,20 @@ async def test_a_call_the_runtime_accepts_reaches_the_thread_facade_once(case: C
 
 @pytest.mark.parametrize("case", CASE_PARAMS)
 async def test_a_missing_target_is_not_found_with_its_ids(case: Case) -> None:
-    raised = KeyError("no thread 'thread-1' in execution 'exec-1'")
-    with pytest.raises(OperationError) as caught:
+    raised = ThreadNotFoundError(EXECUTION_ID, THREAD_ID)
+    with answered() as caught:
         await _run(case, raised)
     error = caught.value
     assert error.http_status == 404
-    assert error.message == "no thread 'thread-1' in execution 'exec-1'"
+    assert error.message == "Thread 'thread-1' not found in execution 'exec-1'"
     assert error.extras == {"execution_id": EXECUTION_ID, "thread_id": THREAD_ID}
     assert error.__cause__ is raised
 
 
 @pytest.mark.parametrize("case", CASE_PARAMS)
 async def test_a_bad_request_is_invalid_input_with_the_runtime_text(case: Case) -> None:
-    raised = ValueError("method 'm' is not pending")
-    with pytest.raises(OperationError) as caught:
+    raised = MutationRefusedError("method 'm' is not pending")
+    with answered() as caught:
         await _run(case, raised)
     error = caught.value
     assert error.http_status == 422
@@ -177,8 +179,8 @@ async def test_a_bad_request_is_invalid_input_with_the_runtime_text(case: Case) 
 
 @pytest.mark.parametrize("case", CASE_PARAMS)
 async def test_a_thread_in_the_wrong_state_is_a_conflict_with_the_runtime_text(case: Case) -> None:
-    raised = RuntimeError("thread is not paused")
-    with pytest.raises(OperationError) as caught:
+    raised = ThreadRequestRefusedError("thread is not paused")
+    with answered() as caught:
         await _run(case, raised)
     error = caught.value
     assert error.http_status == 409
@@ -191,7 +193,7 @@ async def test_aborting_the_method_of_a_paused_thread_with_none_in_progress_is_a
     runtime = _runtime_whose("abort_method", None)
     runtime.threads.get.return_value.current_method = None
 
-    with pytest.raises(OperationError) as caught:
+    with answered() as caught:
         await RecoverThreadOperation(runtime).run(RecoverThreadRequest(
             execution_id=EXECUTION_ID, thread_id=THREAD_ID, decision="ABORT_METHOD", reason=REASON,
         ))
@@ -216,9 +218,9 @@ _SKIP_METHOD_BODY = {"method_name": "m", "reason": REASON}
 @pytest.mark.parametrize(
     ("raised", "http_status", "code"),
     [
-        pytest.param(KeyError("no such thread"), 404, "thread_not_found", id="key_error"),
-        pytest.param(ValueError("bad"), 422, "validation_error", id="value_error"),
-        pytest.param(RuntimeError("wrong state"), 409, "conflict", id="runtime_error"),
+        pytest.param(ThreadNotFoundError(EXECUTION_ID, THREAD_ID), 404, "thread_not_found", id="thread_not_found"),
+        pytest.param(MutationRefusedError("bad"), 422, "validation_error", id="mutation_refused"),
+        pytest.param(ThreadRequestRefusedError("wrong state"), 409, "conflict", id="wrong_state"),
     ],
 )
 async def test_the_skip_method_route_sends_the_status_for_each_refusal(

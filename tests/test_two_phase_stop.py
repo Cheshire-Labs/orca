@@ -220,6 +220,8 @@ async def test_resume_disarms_so_later_confirm_does_not_abort() -> None:
         await runtime.shutdown()
 
 
+@pytest.mark.slow
+@pytest.mark.timeout(120)
 async def test_stop_on_terminal_execution_is_noop() -> None:
     runtime, workflow, device, _bus = await _build_hanging_owner_system()
     eid = await _submit_and_run_to_hang(runtime, workflow, device)

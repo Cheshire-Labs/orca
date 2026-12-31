@@ -4,7 +4,7 @@ Without it, a two-hour heat that takes two hours and a few seconds would time ou
 """
 
 from orca.gateway.controller.command_clock import DeviceCommandClock
-from orca.runtime.recoverable_timeout import DEFAULT_COMMAND_TIMEOUT_SECONDS, time_limit
+from orca.device_commands.time_limit import DEFAULT_COMMAND_TIMEOUT_SECONDS, time_limit
 from tests.gateway.test_command_clock import _snapshot
 
 TWO_HOURS = 7200.0

@@ -15,8 +15,8 @@ from pydantic import BaseModel, JsonValue
 from orca.daemon.app import create_app
 from orca.daemon.daemon_state import DaemonState
 from orca.daemon.operation_catalog import DaemonOperationCatalog
-from orca.gateway.device_command_runner import NamedCommandResult
-from orca.gateway.registry import DeviceSnapshot
+from orca.runtime.operator.runner import NamedCommandResult
+from orca.device_commands.snapshot import DeviceSnapshot
 from orca.operations.typed_device_commands import TYPED_COMMAND_OPERATIONS, TYPED_ROUTES, TypedRoute, _operation
 
 _LABWARE_COMMANDS = {"drop_tips", "drop_tips96", "aspirate96", "dispense96"}

@@ -43,7 +43,7 @@ import pytest
 
 from tests.real_device_path import on_its_own_device_path
 
-from tests.example_builds import OPENTRONS_FLEX_SMC_WORKFLOW as WORKFLOW_NAME, build_opentrons_flex_smc
+from tests.example_builds import package_setup_stores, OPENTRONS_FLEX_SMC_WORKFLOW as WORKFLOW_NAME, build_opentrons_flex_smc
 
 from tests.thread_recorder import ThreadRecorder
 from orca.state.records import (
@@ -108,7 +108,7 @@ class FlexRun:
 
 async def _run_flex() -> FlexRun:
     build = await build_opentrons_flex_smc()
-    runtime = await memory_runtime(build.system, event_bus=build.event_bus)
+    runtime = await memory_runtime(build.system, event_bus=build.event_bus, package_setup=package_setup_stores("examples.opentrons_flex_smc"))
     recorder = ThreadRecorder()
     runtime.register_plugin(recorder)
 

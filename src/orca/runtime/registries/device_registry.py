@@ -31,6 +31,7 @@ from orca.runtime.registry_protocols import (
 from orca.runtime.errors import (
     TopologyCollisionError,
 )
+from orca.system.errors import NOT_CONNECTED
 from orca.runtime.status_models import (
     ConnectionCard,
     DeviceRegistryEntry,
@@ -38,7 +39,6 @@ from orca.runtime.status_models import (
     TopologyDeviceEntry,
 )
 
-NOT_CONNECTED = "its orca-client is not connected"
 
 
 class DeviceRegistryImpl(IDeviceRegistry):
@@ -194,4 +194,5 @@ def declared_card(entry: TopologyDeviceEntry) -> TopologyCard:
         declared_interfaces=frozenset(entry.interfaces),
         mounting_locations=entry.position_ids,
         declared_interfaces_are_class_defaults=entry.interfaces_are_class_defaults,
+        allows_turned=entry.allows_turned,
     )

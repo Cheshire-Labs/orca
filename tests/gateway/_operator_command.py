@@ -3,7 +3,7 @@
 from pydantic import JsonValue
 
 from orca.gateway.device_gateway import DeviceGateway
-from orca.gateway.operator_commands import DriverAnswer, operator_control
+from orca.runtime.operator.commands import DriverAnswer, operator_control
 from orca.runtime.runtime_interface import ISystemRuntime
 
 

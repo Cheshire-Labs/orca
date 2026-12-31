@@ -37,6 +37,9 @@ from tests.mock import UniversalMockDevice
 from tests.test_helpers import create_test_plate_template, create_test_transporter, wire_system_map
 
 
+pytestmark = [pytest.mark.slow, pytest.mark.timeout(120)]
+
+
 class _GatedStore(IEventStore):
     """Saves an event only once the gate is open."""
 

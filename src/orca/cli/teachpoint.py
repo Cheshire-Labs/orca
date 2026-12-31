@@ -16,6 +16,7 @@ from cheshire_drivers.move_parameters import MoveParameterPatch
 from pydantic import JsonValue, TypeAdapter, ValidationError
 
 from orca.cli import output
+from orca.cli.plate_side import plate_side_option
 from orca.cli.backend import get_client
 from orca.cli.device_operator import register_teachpoint_verbs
 from orca.operations.wire_models import GripProfilePatchRequest, TeachpointDTO
@@ -132,7 +133,8 @@ def show_teachpoint(
         ("access_config", tp.access_config_name or ""),
         ("orientation", tp.orientation or ""),
         ("gateway", tp.gateway or ""),
-        ("taught_with", tp.taught_with or ""),
+        ("gripper_at", "none: a waypoint" if tp.gripper_at is None else tp.gripper_at.value),
+        ("site", tp.site or tp.position_id),
     ]
     for labware_type, patch in tp.by_labware.items():
         named = patch.model_dump(exclude_none=True)
@@ -167,9 +169,14 @@ def create_teachpoint(
     orientation: str | None = typer.Option(
         None, "--orientation", help="left or right (required for cartesian).",
     ),
-    taught_with: str | None = typer.Option(
-        None, "--taught-with",
-        help="Labware type this position was jogged to; grip heights read against it.",
+    gripper_at: str | None = typer.Option(
+        None, "--gripper-at",
+        help="The plate side the gripper is on at this teachpoint when a plate sits the site's reference way: "
+             "ROW_A, ROW_LAST, COLUMN_1 or COLUMN_LAST. COLUMN_1 when left out.",
+    ),
+    site: str | None = typer.Option(
+        None, "--site",
+        help="The position this teachpoint reaches, when that is not its own name.",
     ),
     reason: str | None = typer.Option(
         None, "--reason", help="Why, for the audit trail.",
@@ -180,7 +187,7 @@ def create_teachpoint(
     row: dict[str, JsonValue] = {
         "position_id": position_id, "coord_type": coord_type, "coords": dict(_load_coords(coords, coords_file)),
         "access_config_name": access_config, "gateway": gateway, "orientation": orientation,
-        "taught_with": taught_with,
+        "gripper_at": None if gripper_at is None else plate_side_option(gripper_at).value, "site": site,
     }
     result = get_client().teachpoints_create(
         device_id, [{k: v for k, v in row.items() if v is not None}], reason=reason,
@@ -211,16 +218,21 @@ def update_teachpoint(
     orientation: str | None = typer.Option(
         None, "--orientation", help="New orientation (only changed when passed).",
     ),
-    taught_with: str | None = typer.Option(
-        None, "--taught-with",
-        help="Labware type this position was jogged to (only changed when passed).",
+    gripper_at: str | None = typer.Option(
+        None, "--gripper-at",
+        help="The plate side the gripper is on at this teachpoint when a plate sits the site's reference way: "
+             "ROW_A, ROW_LAST, COLUMN_1 or COLUMN_LAST (only changed when passed).",
+    ),
+    site: str | None = typer.Option(
+        None, "--site",
+        help="The position this teachpoint reaches, when that is not its own name (only changed when passed).",
     ),
     reason: str | None = typer.Option(
         None, "--reason", help="Why, for the audit trail.",
     ),
 ) -> None:
-    """Update a teachpoint's coordinates. Access config, gateway, orientation
-    and taught-with change only when their option is passed. Per-labware
+    """Update a teachpoint's coordinates. Access config, gateway, orientation, gripper side
+    and site change only when their option is passed. Per-labware
     overrides are left alone; edit them with `teachpoint labware`. coord_type is
     preserved. 404 if the teachpoint or device is unknown."""
     coord_data = _load_coords(coords, coords_file)
@@ -229,7 +241,7 @@ def update_teachpoint(
         device_id, position_id, coord_data,
         access_config, gateway, orientation,
         access_config is not None, gateway is not None, orientation is not None,
-        taught_with, taught_with is not None, reason=reason,
+        gripper_at=None if gripper_at is None else plate_side_option(gripper_at), site=site, reason=reason,
     )
     if output.get_mode().value == "json":
         output.emit_json(updated.model_dump(mode="json"))
@@ -336,11 +348,12 @@ def set_labware_override(
     z_above: float | None = typer.Option(None, "--z-above"),
     grasp_offset: float | None = typer.Option(None, "--grasp-offset"),
     resource_width: float | None = typer.Option(None, "--resource-width"),
+    resource_length: float | None = typer.Option(None, "--resource-length"),
     resource_height: float | None = typer.Option(None, "--resource-height"),
     travel_margin: float | None = typer.Option(None, "--travel-margin"),
     jaw_opening: float | None = typer.Option(None, "--jaw-opening"),
     z_offset: float | None = typer.Option(
-        None, "--z-offset", help="Grip height relative to what this position was taught with.",
+        None, "--z-offset", help="Grip height relative to the teaching plate's, for this labware at this position.",
     ),
     speed: float | None = typer.Option(None, "--speed", help="Percent of full speed."),
     clear: list[str] = typer.Option(
@@ -358,6 +371,7 @@ def set_labware_override(
             "z_above": z_above,
             "grasp_offset": grasp_offset,
             "resource_width": resource_width,
+            "resource_length": resource_length,
             "resource_height": resource_height,
             "travel_margin": travel_margin,
             "jaw_opening": jaw_opening,

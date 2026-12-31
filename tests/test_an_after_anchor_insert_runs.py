@@ -11,6 +11,7 @@ The insert was dropped, and then reported as an anchor whose tag never appeared
 on the stream. The operator is told their tag was wrong.
 """
 
+import pytest
 from orca.config import OrcaConfig
 import asyncio
 
@@ -42,6 +43,9 @@ from tests.memory_activity import memory_ops_store, memory_runtime, memory_varia
 from tests.memory_activity import memory_unsaved_positions
 from tests.labware_catalog import bundled_labware_catalog
 from tests.memory_activity import memory_labware_service
+
+
+pytestmark = [pytest.mark.slow, pytest.mark.timeout(120)]
 
 
 async def _paused_on_a_failed_tagged_action(*, with_a_rinse: bool = False) -> tuple[

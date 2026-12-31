@@ -36,7 +36,7 @@ from orca.runtime.labware_service import LabwareService
 from orca.runtime.labware_store import InMemoryLabwareStore
 from orca.resource_models.store_interfaces import ILabwareStore
 from orca.modes.run_modes import WorkflowRunMode
-from orca.sdk.build import Topology
+from orca.runtime.system_build import Topology
 from orca.sdk.labware import PlateTemplate
 from orca.workflow_models.action_context import ActionContext
 from orca.workflow_models.method_context import MethodContext
@@ -396,7 +396,7 @@ async def test_two_same_template_residents_both_place() -> None:
     build.system.add_labware(second)
 
     lh_location = build.system.system_map.get_location("lh")
-    await build.system.reconcile_lh_deck_occupancy(lh_location)
+    await build.system.deck_reconcile.reconcile_lh_deck_occupancy(lh_location)
 
     deck = await lh.driver.get_deck_state(GetDeckStateRequest())
     reservoirs = [
@@ -428,7 +428,7 @@ async def test_one_name_at_two_sites_raises_ledger_corruption() -> None:
 
     lh_location = build.system.system_map.get_location("lh")
     with pytest.raises(DeckLabwareIdentityError):
-        await build.system.reconcile_lh_deck_occupancy(lh_location)
+        await build.system.deck_reconcile.reconcile_lh_deck_occupancy(lh_location)
 
 
 @pytest.mark.asyncio

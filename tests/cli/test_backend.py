@@ -10,7 +10,7 @@ import pytest
 import typer
 
 import orca.cli.backend as backend_mod
-from orca.cli.app import STATE
+from orca.cli.shared import STATE
 from orca.cli.backend import (
     _CLOUD_REDIRECT,
     _LOCAL_REDIRECT,

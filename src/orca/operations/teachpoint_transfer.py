@@ -3,6 +3,7 @@
 from collections.abc import Mapping, Sequence
 from typing import ClassVar, Literal
 
+from cheshire_drivers.plate_side import PlateSide
 from cheshire_drivers.move_parameters import MoveParameterPatch
 from cheshire_drivers.teachpoints import Teachpoint
 from pydantic import (
@@ -17,18 +18,23 @@ from pydantic import (
 from typing_extensions import Self
 
 from orca.operations.binding import RestBinding
-from orca.operations.error_codes import ErrorCode
-from orca.operations.protocol import OperationError, message_of
+from orca.operator_error import ErrorCode, OperatorError
+from orca.operations.protocol import OperationError
+from orca.operator_error import message_of
 from orca.operations.teachpoint_transfer_models import (
     CreateTeachpointsRequest,
     CreateTeachpointsResponse,
 )
-from orca.operations.teachpoints import build_from_wire, no_such_transporter, validation_error
+from orca.operations.teachpoints import (
+    build_from_wire, refuse_a_gripper_at_on_a_waypoint, validation_error,
+)
 from orca.runtime.deployment_registries import IDeploymentRegistries
 from orca.runtime.facade_interfaces import IAccessConfigFacade, ITeachpointFacade
 from orca.runtime.runtime_interface import ISystemRuntime
 from orca.runtime.setup_files import SetupEntryExistsError
-from orca.runtime.teachpoint_wire import validate_coords
+from orca.runtime.teachpoint_wire import (
+    GRIPPER_AT_DESCRIPTION, SITE_DESCRIPTION, InvalidTeachpointCoordsError, validate_coords,
+)
 from orca.operations.teachpoint_transfer_models import CREATE_TEACHPOINTS_ROUTE
 
 
@@ -48,8 +54,9 @@ class TeachpointInput(BaseModel):
     access_config_name: str | None = Field(default=None)
     gateway: str | None = Field(default=None)
     orientation: Literal["left", "right"] | None = Field(default=None)
-    taught_with: str | None = Field(default=None)
     by_labware: dict[str, MoveParameterPatch] | None = Field(default=None)
+    gripper_at: PlateSide | None = Field(default=None, description=GRIPPER_AT_DESCRIPTION)
+    site: str | None = Field(default=None, description=SITE_DESCRIPTION)
 
     @model_validator(mode="after")
     def _orientation_matches_coord_type(self) -> Self:
@@ -88,7 +95,7 @@ def validate_row(index: int, raw: Mapping[str, JsonValue]) -> TeachpointInput:
         raise RowRefused(f"{label}: {_format_errors(exc)}") from exc
     try:
         validate_coords(row.coord_type, row.coords)
-    except ValueError as exc:
+    except InvalidTeachpointCoordsError as exc:
         raise RowRefused(f"{label}: {exc}") from exc
     return row
 
@@ -105,10 +112,11 @@ async def _build(
             access_config_name=row.access_config_name,
             gateway=row.gateway,
             orientation=row.orientation,
-            taught_with=row.taught_with,
             by_labware=row.by_labware,
+            gripper_at=row.gripper_at,
+            site=row.site,
         )
-    except (KeyError, ValueError) as exc:
+    except OperatorError as exc:
         raise RowRefused(f"{label}: {message_of(exc)}") from exc
 
 
@@ -153,12 +161,13 @@ async def create_teachpoints(
     *,
     reason: str | None = None,
 ) -> CreateTeachpointsResponse:
-    """Save every row or none. Raises KeyError for an unknown device or one that is not a transporter."""
+    """Save every row or none. Raises DeviceUnknownError or NotATransporterError for a device without teachpoints."""
     before = {tp.position_id: tp for tp in await teachpoints.list(device_id)}
     existing = set(before)
     built: list[Teachpoint] = []
     errors: list[str] = []
     seen: set[str] = set()
+    stated: list[str] = []
     for index, raw in enumerate(rows):
         label = _row_label(index, raw)
         try:
@@ -172,11 +181,14 @@ async def create_teachpoints(
             continue
         seen.add(teachpoint.position_id)
         built.append(teachpoint)
+        if row.gripper_at is not None:
+            stated.append(teachpoint.position_id)
     if errors:
         raise RowsRefused(errors, len(rows))
     taken = [tp.position_id for tp in built if tp.position_id in existing]
     if taken and not overwrite:
         raise NamesTaken(taken)
+    await refuse_a_gripper_at_on_a_waypoint(teachpoints, device_id, built, stated)
     saved: list[Teachpoint] = []
     try:
         for teachpoint in built:
@@ -185,7 +197,7 @@ async def create_teachpoints(
             else:
                 await teachpoints.add(device_id, teachpoint, reason=reason, confirm=True)
             saved.append(teachpoint)
-    except (KeyError, ValueError, SetupEntryExistsError):
+    except Exception:
         await _undo(teachpoints, device_id, saved, before)
         raise
     updated = len(taken)
@@ -221,8 +233,6 @@ class CreateTeachpointsOperation:
                 req.overwrite,
                 reason=req.reason,
             )
-        except KeyError as exc:
-            raise no_such_transporter(exc, req.device_id) from exc
         except RowsRefused as exc:
             raise validation_error(str(exc), req.device_id, errors=list(exc.errors)) from exc
         except NamesTaken as exc:
@@ -231,5 +241,3 @@ class CreateTeachpointsOperation:
             ) from exc
         except SetupEntryExistsError as exc:
             raise OperationError.of(ErrorCode.CONFLICT, message_of(exc), device_id=req.device_id) from exc
-        except ValueError as exc:
-            raise validation_error(message_of(exc), req.device_id) from exc

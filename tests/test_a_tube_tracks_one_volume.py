@@ -46,7 +46,7 @@ async def _tube_in_the_record(labware_type: str, initial_state: LabwareInitialSt
 
 
 async def _volumes_read(tube: TubeInstance) -> dict[str, float] | None:
-    state = await tube.driver_well_state()
+    state = await tube.driver_well_state(WorkflowRunMode.SIM)
     return None if state is None else state.volumes
 
 
@@ -113,6 +113,7 @@ async def test_a_well_the_tube_does_not_have_is_refused() -> None:
 
 
 @pytest.mark.timeout(120)
+@pytest.mark.slow
 async def test_an_action_declaring_a_200_ul_transfer_between_two_tubes_moves_it_in_the_record() -> None:
     source = TubeTemplate(
         "source", labware_type=FALCON_15ML, initial_state=LabwareInitialState(uniform_volume=1500.0),
@@ -142,7 +143,7 @@ async def test_an_action_declaring_a_200_ul_transfer_between_two_tubes_moves_it_
 
     @orca.thread(
         labware=source, start=system_map.get_location("source_pad"), end=system_map.get_location("source_pad"),
-        contributes_to=["target"],
+        uses=["target"],
     )
     async def source_journey(ctx: ThreadContext):
         yield transfer_method

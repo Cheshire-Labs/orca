@@ -20,7 +20,7 @@ import pytest
 from cheshire_drivers.driver_introspection import MethodInfo
 
 from tests.gateway_parts import gateway_with
-from orca.gateway.registry.snapshot import DeviceSnapshot
+from orca.device_commands.snapshot import DeviceSnapshot
 from orca.runtime.facades.devices import DeviceFacade
 from tests.runtime.operator_calls import recording_runner, send
 

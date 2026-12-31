@@ -144,7 +144,7 @@ async def test_two_runs_submitted_together_still_start_on_the_ledgers_deck() -> 
         await _leave_a_stale_rack(runtime, driver)
         both_registered = asyncio.Event()
         arrived = 0
-        bring_up = runtime.system.ensure_runtime_initialized
+        bring_up = runtime.system.device_bring_up.ensure_runtime_initialized
 
         async def hold_until_both_are_registered() -> None:
             nonlocal arrived
@@ -154,7 +154,7 @@ async def test_two_runs_submitted_together_still_start_on_the_ledgers_deck() -> 
                 both_registered.set()
             await both_registered.wait()
 
-        setattr(runtime.system, "ensure_runtime_initialized", hold_until_both_are_registered)
+        setattr(runtime.system.device_bring_up, "ensure_runtime_initialized", hold_until_both_are_registered)
         first = await runtime.submit_workflow(WORKFLOW, mode=WorkflowRunMode.SIM)
         second = await runtime.submit_workflow(WORKFLOW, mode=WorkflowRunMode.SIM)
         await run_to_quiescence(runtime, first.id)

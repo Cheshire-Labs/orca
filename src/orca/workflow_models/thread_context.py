@@ -69,13 +69,13 @@ class ThreadContext:
         patterns. Four gates, in order: queued items -> True (even if closed);
         else closed -> False; else spent receiver -> False, because waiting for
         work this labware cannot serve strands whatever overflowed past it;
-        else ``slot.has_room()`` -- so an OPEN slot at max_contributions returns
+        else ``slot.has_room()`` -- so an OPEN slot at max_uses returns
         False, finalizing a full receiver rather than looping for a
         contribution the policy would overflow to a fresh one.
 
-        The slot closes when its contribution window is over: either no thread
-        that transitively feeds this receiver up the ``contributes_to`` chain is
-        still live (not just its direct feeders), or, for a receiver with no
+        The slot closes when its contribution window is over: either no live
+        thread lists this receiver in ``uses``, directly or through a chain
+        (A lists B, B lists C: a live A keeps C open), or, for a receiver with no
         declared feeder, no in-scope worker thread remains live
         (ExecutingWorkflow._evaluate_slot_closures). A thread waiting for an
         operator to collect its labware counts as finished for both: its work

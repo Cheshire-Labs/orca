@@ -12,6 +12,7 @@ from typer.testing import CliRunner
 
 from orca.cli.app import app
 from orca.operations.device_models import GetMountedTipsResponse, MountedTipDTO, MountedTipReadDTO
+from orca.state.records import Head
 
 
 runner = CliRunner()
@@ -79,8 +80,8 @@ def test_a_tip_on_the_96_head_says_which_head(fake_client) -> None:
     fake_client.response = GetMountedTipsResponse(
         device_name="mlstar_1", provenance="known",
         mounted=[
-            MountedTipReadDTO(channel=0, tip_rack="tips_8", position="A1", head="channels", channel_is_inferred=False),
-            MountedTipReadDTO(channel=0, tip_rack="tips_96", position="A1", head="head96", channel_is_inferred=False),
+            MountedTipReadDTO(channel=0, tip_rack="tips_8", position="A1", head=Head.CHANNELS, channel_is_inferred=False),
+            MountedTipReadDTO(channel=0, tip_rack="tips_96", position="A1", head=Head.HEAD96, channel_is_inferred=False),
         ],
     )
 
@@ -108,8 +109,8 @@ def test_set_mounted_tips_can_state_both_heads(monkeypatch: pytest.MonkeyPatch) 
     )
 
     assert result.exit_code == 0, result.output
-    on_channels = [tip for tip in stub.stated if tip.head == "channels"]
-    on_head96 = [tip for tip in stub.stated if tip.head == "head96"]
+    on_channels = [tip for tip in stub.stated if tip.head is Head.CHANNELS]
+    on_head96 = [tip for tip in stub.stated if tip.head is Head.HEAD96]
     assert [(tip.channel, tip.tip_rack, tip.position) for tip in on_channels] == [(3, "tips_8", "A1")]
     assert len(on_head96) == 96
     assert (on_head96[0].channel, on_head96[0].position) == (0, "A1")

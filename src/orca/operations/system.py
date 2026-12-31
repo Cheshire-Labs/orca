@@ -5,7 +5,7 @@ from typing import ClassVar, Protocol, runtime_checkable
 
 from pydantic import BaseModel
 
-from orca.operations.error_codes import ErrorCode
+from orca.operator_error import ErrorCode
 from orca.operations.protocol import OperationError
 from orca.runtime.facades.registry import IRegistryFacade
 from orca.operations.system_models import (

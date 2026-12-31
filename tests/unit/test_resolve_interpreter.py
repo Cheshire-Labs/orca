@@ -18,7 +18,7 @@ from cheshire_drivers.liquid_handler_models import (
 from cheshire_drivers.pipetting import MixParams, PipettingProfile
 
 from orca.devices.device_interfaces import ILiquidHandler, ITrackedDevice
-from orca.plugins.liquid_handler_interpreter import LiquidHandlerInterpreter
+from orca.devices.liquid_handler_interpreter import LiquidHandlerInterpreter
 from orca.resource_models.tracking_interpreter import (
     DefaultInterpreter,
     IOperationInterpreter,

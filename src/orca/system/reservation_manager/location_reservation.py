@@ -5,7 +5,7 @@ from orca.resource_models.location import Location
 import asyncio
 import enum
 import uuid
-from typing import Callable, Optional
+from typing import Callable, List, Optional
 
 
 class ReservationPriority(enum.Enum):
@@ -73,7 +73,8 @@ class LocationReservation:
         self._released: bool = False
         self._thread_id: str | None = None
         self._membership: Optional[Callable[[str], bool]] = None
-        self._pending_drain_check: Optional[Callable[[Optional[str]], bool]] = None
+        self._entry_check: Optional[Callable[[Location], List[LabwareInstance]]] = None
+        self._plates_leaving: Optional[Callable[[], List[LabwareInstance]]] = None
         self.processed: asyncio.Event = asyncio.Event()
         self.granted: asyncio.Event  = asyncio.Event()
         self.deadlocked: asyncio.Event = asyncio.Event()
@@ -114,6 +115,18 @@ class LocationReservation:
     def set_membership(self, membership: Callable[[str], bool]) -> None:
         self._membership = membership
 
+    def set_entry_check(self, entry_check: Callable[[Location], List[LabwareInstance]]) -> None:
+        self._entry_check = entry_check
+
+    def plates_in_the_way(self) -> List[LabwareInstance]:
+        """The plates that keep this request's action from starting at the requested device.
+
+        A plate standing where one of the action's other plates must go, or a partner plate
+        busy somewhere else. The request is refused while there is one, so the action's first
+        plate does not hold the device waiting for a partner that cannot come.
+        """
+        return self._entry_check(self._requested_location) if self._entry_check is not None else []
+
     @property
     def pending_drain_check(self) -> Optional[Callable[[Optional[str]], bool]]:
         """Non-None once the owning action departed with occupants still on
@@ -122,10 +135,17 @@ class LocationReservation:
         blocks its own takeover) and takes the hold over when it passes --
         pull, not push, so a stale observer can never fire and a
         status-dependent predicate re-heals on the successor's poll."""
-        return self._pending_drain_check
+        plates_leaving = self._plates_leaving
+        if plates_leaving is None:
+            return None
+        return lambda requester_id: all(plate.id == requester_id for plate in plates_leaving())
 
-    def mark_pending_drain(self, check: Callable[[Optional[str]], bool]) -> None:
-        self._pending_drain_check = check
+    def mark_pending_drain(self, plates_leaving: Callable[[], List[LabwareInstance]]) -> None:
+        self._plates_leaving = plates_leaving
+
+    def plates_it_drains(self) -> List[LabwareInstance]:
+        """The plates that must still leave the device before this departed hold ends."""
+        return self._plates_leaving() if self._plates_leaving is not None else []
 
     def set_location(self, location: Location) -> None:
         if self.rejected.is_set():

@@ -9,6 +9,7 @@ through to the workflow default. A run branching on `ctx.param` silently takes t
 default branch.
 """
 
+import pytest
 from orca.config import OrcaConfig
 from typing import AsyncGenerator, Dict, List, Tuple
 
@@ -43,6 +44,9 @@ _DEFAULT_SHAKE_SECONDS = 60
 _SUBMITTED_SHAKE_SECONDS = 120
 
 ReadLog = Dict[str, List[OptionValue]]
+
+
+pytestmark = [pytest.mark.slow, pytest.mark.timeout(120)]
 
 
 async def _system_reading_shake_time(seen: ReadLog) -> Tuple[ISystem, WorkflowTemplate]:

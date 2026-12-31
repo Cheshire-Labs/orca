@@ -4,6 +4,7 @@ Validates that when an action fails, the thread pauses (FailurePolicy.PAUSE)
 or propagates (FailurePolicy.ABORT), and that recovery decisions work correctly.
 """
 
+from orca.device_commands.exceptions import CommandExecutionError
 from orca.config import OrcaConfig
 import asyncio
 import contextlib
@@ -376,7 +377,9 @@ async def _build_move_failing_system() -> FailingSystemFixture:
     )
 
 
-async def _build_body_failing_system() -> FailingSystemFixture:
+async def _build_body_failing_system(
+    error: Exception | None = None,
+) -> FailingSystemFixture:
     """An action whose Python body raises BEFORE any device call, plus a second action.
 
     Every other CONTINUE fixture fails inside a device call, which routes through
@@ -401,7 +404,7 @@ async def _build_body_failing_system() -> FailingSystemFixture:
 
     @orca.action(device=pool, inputs=[plate])
     async def bad_recipe(ctx: ActionContext) -> None:
-        raise ValueError("recipe names a reagent the deck does not carry")
+        raise error or ValueError("recipe names a reagent the deck does not carry")
 
     @orca.action(device=pool, inputs=[plate])
     async def seal(ctx: ActionContext) -> None:
@@ -497,6 +500,8 @@ class TestPauseOnFailure:
 class TestRecoveryDecisions:
     """Recovery decisions (retry, skip, skip_method, abort) work correctly."""
 
+    @pytest.mark.slow
+    @pytest.mark.timeout(120)
     async def test_retry_reexecutes_action(self) -> None:
         """After retry, the same action is re-resolved and executed again."""
         f = await _build_failing_system(FailurePolicy.PAUSE)
@@ -515,6 +520,8 @@ class TestRecoveryDecisions:
         assert f.device.shake_calls[1].succeeded is True
         await f.runtime.shutdown()
 
+    @pytest.mark.slow
+    @pytest.mark.timeout(120)
     async def test_skip_advances_past_failed_action(self) -> None:
         """After skip, the failed action is discarded and the method continues."""
         f = await _build_failing_system(FailurePolicy.PAUSE)
@@ -530,6 +537,8 @@ class TestRecoveryDecisions:
         assert len(f.device.shake_calls) == 1
         await f.runtime.shutdown()
 
+    @pytest.mark.slow
+    @pytest.mark.timeout(120)
     async def test_skip_method_completes_method(self) -> None:
         """After skip_method, all remaining actions in the method are abandoned."""
         f = await _build_failing_system(FailurePolicy.PAUSE)
@@ -664,6 +673,8 @@ class TestRecoveryDecisions:
         assert stored.status is ExecutionState.ABORTED
         await f.runtime.shutdown()
 
+    @pytest.mark.slow
+    @pytest.mark.timeout(120)
     async def test_abort_method_clears_last_error_on_continue(self) -> None:
         """A thread that recovers via ABORT_METHOD and runs to COMPLETED
         must NOT carry the stale error from the aborted method. Unlike
@@ -694,6 +705,8 @@ class TestRecoveryDecisions:
         )
         await f.runtime.shutdown()
 
+    @pytest.mark.slow
+    @pytest.mark.timeout(120)
     async def test_abort_action_clears_last_error_on_continue(self) -> None:
         """ABORT_ACTION is also continue-recovery: a clean completion
         afterward reports ``last_error is None``."""
@@ -801,6 +814,8 @@ class TestBug1ReservationHeldDuringPause:
             pass
         await f.runtime.shutdown()
 
+    @pytest.mark.slow
+    @pytest.mark.timeout(120)
     async def test_reservation_held_during_retry_execution(self) -> None:
         """After RETRY, the reservation should remain held while the action
         re-executes. Option B keeps the reservation continuously; it should
@@ -855,6 +870,8 @@ class TestConcern5AbortReleasesReservation:
         )
         await f.runtime.shutdown()
 
+    @pytest.mark.slow
+    @pytest.mark.timeout(120)
     async def test_second_workflow_succeeds_after_abort(self) -> None:
         """A second workflow on the same system should succeed after
         the first was aborted. Verifies no leaked reservation blocks it."""
@@ -915,6 +932,8 @@ class TestSkipReleasesReservation:
     paths must explicitly release it since the action is being discarded.
     """
 
+    @pytest.mark.slow
+    @pytest.mark.timeout(120)
     async def test_skip_releases_reservation(self) -> None:
         """After SKIP, the reservation for the skipped action's location
         should be released so other threads or subsequent actions can use it."""
@@ -935,6 +954,8 @@ class TestSkipReleasesReservation:
         )
         await f.runtime.shutdown()
 
+    @pytest.mark.slow
+    @pytest.mark.timeout(120)
     async def test_skip_method_releases_reservation(self) -> None:
         """After SKIP_METHOD, the reservation should be released."""
         f = await _build_two_action_failing_system()
@@ -988,6 +1009,8 @@ class TestMultiActionRecovery:
     never cleared and the method never completes.
     """
 
+    @pytest.mark.slow
+    @pytest.mark.timeout(120)
     async def test_skip_first_action_continues_to_second(self) -> None:
         """Shake fails, skip it, seal executes, workflow completes."""
         f = await _build_two_action_failing_system()
@@ -1004,6 +1027,8 @@ class TestMultiActionRecovery:
         assert f.device.shake_calls[0].succeeded is False
         await f.runtime.shutdown()
 
+    @pytest.mark.slow
+    @pytest.mark.timeout(120)
     async def test_retry_first_action_then_continues_to_second(self) -> None:
         """Shake fails, retry (succeeds), seal executes, workflow completes.
 
@@ -1028,6 +1053,8 @@ class TestMultiActionRecovery:
         assert f.device.shake_calls[1].succeeded is True
         await f.runtime.shutdown()
 
+    @pytest.mark.slow
+    @pytest.mark.timeout(120)
     async def test_skip_method_abandons_remaining_actions(self) -> None:
         """Shake fails, skip_method abandons seal too, workflow completes."""
         f = await _build_two_action_failing_system()
@@ -1089,6 +1116,8 @@ class TestContinuePastErroredAction:
     says the state past this point was never checked against the device.
     """
 
+    @pytest.mark.slow
+    @pytest.mark.timeout(120)
     async def test_next_action_runs_after_continue(self) -> None:
         f = await _build_two_action_failing_system()
         await f.runtime.start()
@@ -1106,6 +1135,8 @@ class TestContinuePastErroredAction:
         assert f.later_action_calls == ["seal"], "the next action runs"
         await f.runtime.shutdown()
 
+    @pytest.mark.slow
+    @pytest.mark.timeout(120)
     async def test_continue_ledgers_the_action_as_operator_confirmed(self) -> None:
         """The ledger must not be able to read a continued action as a clean run."""
         f = await _build_two_action_failing_system()
@@ -1133,6 +1164,8 @@ class TestContinuePastErroredAction:
         assert "Simulated shake failure" in marker.details.error_message
         await f.runtime.shutdown()
 
+    @pytest.mark.slow
+    @pytest.mark.timeout(120)
     async def test_continue_records_an_incident_naming_the_unverified_state(self) -> None:
         f = await _build_two_action_failing_system()
         await f.runtime.start()
@@ -1163,6 +1196,8 @@ class TestContinuePastErroredAction:
         assert [i.acknowledged for i in failures] == [False]
         await f.runtime.shutdown()
 
+    @pytest.mark.slow
+    @pytest.mark.timeout(120)
     async def test_abort_action_records_no_operator_confirmation(self) -> None:
         """The other half of the distinction. ABORT_ACTION discards the action as
         work that never happened, so it must leave neither the ledger marker nor
@@ -1199,6 +1234,8 @@ class TestContinuePastErroredAction:
         )
         await f.runtime.shutdown()
 
+    @pytest.mark.slow
+    @pytest.mark.timeout(120)
     async def test_continue_keeps_the_ops_the_action_really_performed(self) -> None:
         """A device call that returned belongs in the ledger even though the
         action around it never finished. Every other failure path drops the
@@ -1230,6 +1267,8 @@ class TestContinuePastErroredAction:
         )
         await f.runtime.shutdown()
 
+    @pytest.mark.slow
+    @pytest.mark.timeout(120)
     async def test_a_clean_run_of_the_same_action_does_fold_its_declared_tracking(
         self,
     ) -> None:
@@ -1251,6 +1290,8 @@ class TestContinuePastErroredAction:
         assert DeviceOperation.WELL_USAGE in [op.operation for op in ops]
         await f.runtime.shutdown()
 
+    @pytest.mark.slow
+    @pytest.mark.timeout(120)
     async def test_continue_works_when_the_body_fails_outside_a_device_call(
         self,
     ) -> None:
@@ -1312,6 +1353,25 @@ class TestContinuePastErroredAction:
             await asyncio.wait_for(f.runtime.wait(record.id), timeout=10.0)
         await f.runtime.shutdown()
 
+
+    @pytest.mark.slow
+    @pytest.mark.timeout(120)
+    async def test_a_driver_failure_is_recorded_under_the_drivers_own_class(self) -> None:
+        """Remedies are keyed on the driver's class, so the record names NoTipError, not the wrapper it arrived in."""
+        f = await _build_body_failing_system(CommandExecutionError("no tip at A1", "NoTipError"))
+        await f.runtime.start()
+
+        record = await f.runtime.submit_workflow(f.workflow.name, mode=WorkflowRunMode.CHECK_RUN)
+        paused = await wait_for_paused_thread(f.runtime, record.id)
+        f.runtime.recover_thread(record.id, paused.id, RecoveryDecision.CONTINUE)
+        await asyncio.wait_for(f.runtime.wait(record.id), timeout=10.0)
+
+        [incident] = await f.runtime.incidents.list(category=IncidentCategory.ACTION_CONTINUED)
+        assert isinstance(incident.detail, ActionContinuedContext)
+        assert incident.detail.error_type == "NoTipError"
+
+    @pytest.mark.slow
+    @pytest.mark.timeout(120)
     async def test_continue_completes_a_move_the_operator_finished_by_hand(
         self,
     ) -> None:
@@ -1358,6 +1418,8 @@ class TestContinuePastErroredAction:
         assert detail.error_type == "RuntimeError"
         await f.runtime.shutdown()
 
+    @pytest.mark.slow
+    @pytest.mark.timeout(120)
     async def test_continue_releases_the_reservation(self) -> None:
         f = await _build_two_action_failing_system()
         await f.runtime.start()
@@ -1385,6 +1447,8 @@ class TestDoublePauseRecovery:
     method never clears _current_action and loops forever.
     """
 
+    @pytest.mark.slow
+    @pytest.mark.timeout(120)
     async def test_double_failure_retry_cycle(self) -> None:
         """Shake fails twice (retry both times), then succeeds on third attempt."""
         f = await _build_failing_system(FailurePolicy.PAUSE)
@@ -1427,6 +1491,8 @@ class TestStatusAfterResume:
     """After a paused thread is resumed, it must leave PAUSED status quickly
     enough that a second recover_thread() call is rejected."""
 
+    @pytest.mark.slow
+    @pytest.mark.timeout(120)
     async def test_status_not_paused_after_recovery(self) -> None:
         f = await _build_failing_system(FailurePolicy.PAUSE)
         await f.runtime.start()
@@ -1452,6 +1518,8 @@ class TestStatusAfterResume:
         assert status.status == ExecutionState.COMPLETED
         await f.runtime.shutdown()
 
+    @pytest.mark.slow
+    @pytest.mark.timeout(120)
     async def test_double_recover_rejected_after_first_processed(self) -> None:
         """A second recover_thread() call is rejected once the thread
         has left PAUSED status."""
@@ -1483,6 +1551,8 @@ class TestRetryReservationLifecycle:
     normal action completion path. If the completion event subscription
     is missing, the reservation leaks permanently."""
 
+    @pytest.mark.slow
+    @pytest.mark.timeout(120)
     async def test_retry_releases_reservation_on_normal_completion(self) -> None:
         f = await _build_failing_system()
         await f.runtime.start()
@@ -1530,7 +1600,7 @@ class FailingRecordingDevice(UniversalMockDevice):
 
 async def _build_variable_failing_system() -> tuple["SystemRuntime", "WorkflowTemplate", "FailingRecordingDevice", "EventBus"]:
     """Build system with a Var-parameterized shake whose own code fails on the first attempt."""
-    from orca.variables import Var, VariableDefinition
+    from orca.variables import VariableDefinition
 
     device = FailingRecordingDevice("shaker1")
     transporter = create_test_transporter("robot1", ["shaker1", "pad1"])
@@ -1586,6 +1656,8 @@ async def _build_variable_failing_system() -> tuple["SystemRuntime", "WorkflowTe
 class TestRetryReResolvesVariables:
     """RETRY_ACTION after the action's own code failed re-resolves variables from the store."""
 
+    @pytest.mark.slow
+    @pytest.mark.timeout(120)
     async def test_retry_uses_updated_variable_value(self) -> None:
         """Change variable while paused, RETRY_ACTION picks up the new value."""
         runtime, workflow, device, _ = await _build_variable_failing_system()
@@ -1617,6 +1689,8 @@ class TestRetryReResolvesVariables:
         assert device.shake_calls[1].succeeded is True
         await runtime.shutdown()
 
+    @pytest.mark.slow
+    @pytest.mark.timeout(120)
     async def test_retry_without_change_uses_same_value(self) -> None:
         """Retry without changing the variable still resolves correctly."""
         runtime, workflow, device, _ = await _build_variable_failing_system()

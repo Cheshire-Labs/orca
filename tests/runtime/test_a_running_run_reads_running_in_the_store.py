@@ -9,7 +9,7 @@ from orca.modes.run_modes import WorkflowRunMode
 from tests.memory_activity import memory_runtime
 from tests.test_system_runtime import _build_simple_system
 
-pytestmark = pytest.mark.asyncio
+pytestmark = [pytest.mark.asyncio, pytest.mark.slow, pytest.mark.timeout(120)]
 
 
 async def test_a_run_reads_running_in_the_store_while_it_runs() -> None:

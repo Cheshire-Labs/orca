@@ -1,5 +1,6 @@
 """A sim run, on connected simulators, carries one tube from its start pad to a device and on to its end pad."""
 
+import pytest
 import asyncio
 import time
 from collections.abc import AsyncGenerator, AsyncIterator
@@ -31,6 +32,9 @@ from tests.test_helpers import create_test_device, create_test_transporter, wire
 _TUBE_TYPE = "Cor_Falcon_tube_15mL_Vb"
 _TERMINAL = frozenset({"completed", "partial_completed", "failed", "aborted"})
 _TUBE_HOLDS: list[float] = []
+
+
+pytestmark = [pytest.mark.slow, pytest.mark.timeout(120)]
 
 
 async def _system_with_a_tube_workflow() -> ISystem:

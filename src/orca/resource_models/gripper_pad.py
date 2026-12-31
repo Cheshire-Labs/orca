@@ -37,6 +37,10 @@ class GripperPad(ILabwarePlaceable):
     def supports_deadlock_resolution(self) -> bool:
         return False
 
+    @property
+    def is_a_gripper(self) -> bool:
+        return True
+
     def initialize_labware(self, labware: LabwareInstance) -> None:
         # Closing jaws that already hold something is a collision, so the
         # ledger's refusal is the right answer here rather than an overwrite.

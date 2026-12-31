@@ -6,10 +6,10 @@ from unittest.mock import AsyncMock, MagicMock, Mock
 import pytest
 
 from cheshire_drivers.gateway_protocol import CommandMessage, MessageEnvelope
-from orca.gateway.operator_commands import OperatorControl
+from orca.runtime.operator.commands import OperatorControl
 from tests.gateway._control_scope import KeptCommands, empty_runtime
 from tests.gateway_parts import new_controller
-from orca.gateway.registry.snapshot import DeviceSnapshot
+from orca.device_commands.snapshot import DeviceSnapshot
 from orca.modes.run_modes import WorkflowRunMode
 from orca.modes.sim_pacing import SimPacer, current_sim_pacer
 

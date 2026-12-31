@@ -97,7 +97,7 @@ class TestBringUpCoversEveryTransporter:
         try:
             await runtime.start()
             with seeded(WorkflowRunMode.LIVE):
-                await runtime.system.ensure_runtime_initialized()
+                await runtime.system.device_bring_up.ensure_runtime_initialized()
             assert shaker_driver.init_calls == 1
             assert arm_spy.initialize_calls == 1, (
                 "every transporter comes up at a run's start; "
@@ -116,8 +116,8 @@ class TestBringUpCoversEveryTransporter:
         try:
             await runtime.start()
             with seeded(WorkflowRunMode.LIVE):
-                await runtime.system.ensure_runtime_initialized()
-                await runtime.system.ensure_runtime_initialized()
+                await runtime.system.device_bring_up.ensure_runtime_initialized()
+                await runtime.system.device_bring_up.ensure_runtime_initialized()
             assert (shaker_driver.init_calls, arm_spy.initialize_calls) == (1, 1)
         finally:
             await runtime.shutdown()

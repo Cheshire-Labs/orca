@@ -22,6 +22,9 @@ crosses, so a transporter driver never needs a labware catalog to work out how
 to hold something, and a second driver adapts the same resolved numbers to its
 own vocabulary instead of re-deriving them.
 
+A move carrying labware then gets the `z_offset` worked out from the teaching
+plate, unless the last two layers state one.
+
 `sources` says which layer won each field. Without it a plate that moved oddly
 leaves nobody able to say which layer decided that, which is the failure mode a
 layered model invites.
@@ -35,6 +38,11 @@ from cheshire_drivers.move_parameters import (
     SEED_MOVE_PARAMETERS,
 )
 from cheshire_drivers.teachpoints import Teachpoint
+from pydantic import JsonValue
+
+from orca.operator_error import ErrorCode, InvalidRequestError
+from orca.resource_models import grip_height
+from orca.resource_models.grip_height import JawHeight, z_offset_from_the_teaching_plate
 from orca.resource_models.resources import IResource
 from collections.abc import Sequence
 from dataclasses import dataclass
@@ -57,6 +65,8 @@ The narrowest layer, and the only one about one physical object rather than a
 type, a place, or an arm. It exists for what the others cannot say: this plate
 came out of the sealer with a lid on it, carry it higher until the lid is off.
 """
+TEACHING_PLATE = "teaching_plate"
+"""`z_offset` worked out from the carried labware and the plate the teachpoints were taught on (`grip_height`)."""
 
 LABWARE_OWNED_FIELDS: frozenset[str] = frozenset({"grip_distance_from_top"})
 """How far below its top a labware is gripped, which belongs to the labware.
@@ -87,17 +97,17 @@ class ResolvedMoveParameters:
     sources: dict[str, str]
 
 
-class MoveParameterEditRefused(ValueError):
-    """An edit no layer can store, carrying the fields that make it so.
+class MoveParameterEditRefused(InvalidRequestError, ValueError):
+    """An edit no layer can store, carrying the fields that make it so."""
 
-    Still a ValueError, so callers that already catch one keep working. The
-    field list is what stops each surface re-running the rule to work out what
-    to tell the caller, which is how the two answers drift apart.
-    """
+    code = ErrorCode.VALIDATION_ERROR
 
     def __init__(self, message: str, fields: Sequence[str]) -> None:
         super().__init__(message)
         self.fields: list[str] = list(fields)
+
+    def extras(self) -> dict[str, JsonValue]:
+        return {"fields": list(self.fields)}
 
 
 def contested_fields(
@@ -173,6 +183,17 @@ def reject_labware_owned(
         )
 
 
+def reject_a_labware_z_offset(patch: MoveParameterPatch) -> None:
+    """Refuse a `z_offset` on a grip profile: a labware's grip height comes from its height and grip depth."""
+    if patch.z_offset is not None:
+        raise MoveParameterEditRefused(
+            "z_offset on a labware type is worked out from its resource_height and grip_distance_from_top against "
+            "the teaching plate's. Set grip_distance_from_top instead. A z_offset for one labware at one position "
+            "goes in that teachpoint's per-labware override.",
+            ["z_offset"],
+        )
+
+
 def site_patch(teachpoint: Teachpoint) -> MoveParameterPatch:
     """How this position is entered and left, as a patch over the defaults.
 
@@ -195,7 +216,7 @@ def site_patch(teachpoint: Teachpoint) -> MoveParameterPatch:
             grasp_offset=teachpoint.gripper_offset,
         )
     if approach == "horizontal":
-        # Backing out of a slot is the horizontal part; the lift after it is the vertical.
+        # A shelf is left by lifting z_above inside it, then backing out `clearance` level.
         return MoveParameterPatch(
             access_type="horizontal",
             clearance=teachpoint.horizontal_clearance,
@@ -235,39 +256,132 @@ def resolve_move_defaults(defaults: MoveParameterPatch) -> ResolvedMoveParameter
     return _resolve(((DEFAULTS, defaults),))
 
 
+def resolve_handling_from(
+    defaults: MoveParameterPatch,
+    teachpoint: Teachpoint,
+    grip_profile: MoveParameterPatch | None,
+    *,
+    labware_type: str | None,
+    carry_override: MoveParameterPatch | None,
+    labware_height: float | None,
+    labware_width: float | None,
+    labware_length: float | None,
+    has_sides: bool,
+    grips_at_its_taught_height: bool = True,
+) -> ResolvedMoveParameters:
+    """How an arm holds and moves labware at a teachpoint, from its move defaults and the labware's grip profile.
+
+    `Transporter.resolve_handling` is this with the arm's own stores. Public for a caller that has the arm's
+    defaults and profile but no `Transporter`.
+    """
+    resolved = resolve_move_parameters(
+        defaults, teachpoint, _labware_layer(labware_height, labware_width, labware_length, grip_profile), labware_type,
+        carry_override, grips_at_its_taught_height=grips_at_its_taught_height,
+    )
+    return resolved if has_sides else _one_width_from_every_side(resolved)
+
+
+def resolve_handling_off_site(
+    defaults: MoveParameterPatch,
+    grip_profile: MoveParameterPatch | None,
+    *,
+    labware_type: str | None,
+    labware_height: float | None,
+    labware_width: float | None,
+    labware_length: float | None,
+    has_sides: bool,
+) -> ResolvedMoveParameters:
+    """How an arm holds labware when no teachpoint narrows it: its move defaults, then the labware layer."""
+    labware = _over_the_teaching_plate(labware_type, _labware_layer(labware_height, labware_width, labware_length, grip_profile))
+    resolved = _resolve(((DEFAULTS, defaults), (LABWARE, labware or MoveParameterPatch())))
+    return resolved if has_sides else _one_width_from_every_side(resolved)
+
+
+def _labware_layer(
+    height: float | None, width: float | None, length: float | None, profile: MoveParameterPatch | None,
+) -> MoveParameterPatch | None:
+    """What the labware contributes: its height and grip widths, then anything measured for it."""
+    from_its_shape = {
+        name: value
+        for name, value in (("resource_height", height), ("resource_width", width), ("resource_length", length))
+        if value is not None
+    }
+    if not from_its_shape:
+        return profile
+    measured = {} if profile is None else profile.model_dump(exclude_none=True)
+    return MoveParameterPatch.model_validate({**from_its_shape, **measured})
+
+
+def _one_width_from_every_side(resolved: ResolvedMoveParameters) -> ResolvedMoveParameters:
+    width = resolved.parameters.resource_width
+    return ResolvedMoveParameters(
+        parameters=resolved.parameters.model_copy(update={"resource_length": width}),
+        sources={**resolved.sources, "resource_length": resolved.sources["resource_width"]},
+    )
+
+
 def resolve_move_parameters(
     defaults: MoveParameterPatch,
     teachpoint: Teachpoint,
     labware_patch: MoveParameterPatch | None = None,
     labware_type: str | None = None,
     carry_patch: MoveParameterPatch | None = None,
+    *,
+    grips_at_its_taught_height: bool = True,
 ) -> ResolvedMoveParameters:
     """The scalars for one move, and the layer each of them came from.
 
     ``labware_patch`` is what the labware being carried says about how it is
-    held. None means this move carries nothing, or the type has no profile;
-    either way the layer contributes nothing and the answer is unchanged.
+    held. None means this move carries nothing, or the type has no profile.
 
-    ``labware_type`` additionally selects this position's override for that one
-    labware, if it has one. Note what does NOT happen here: a position records
-    what it was taught with, and nothing derives a grip height from the
-    difference between that labware and the one being moved. Whether a taller
-    labware should be gripped higher depends on where the jaws close on it,
-    which no catalog number answers, so the offset is stated by whoever measured
-    it rather than guessed from a size.
+    ``labware_type`` is what is being carried. It selects this position's override
+    for that labware, and its `z_offset` is worked out from the teaching plate
+    (`grip_height`) unless this position's override or ``carry_patch`` states one.
 
     ``carry_patch`` is how this ONE piece of labware is being carried right now.
-    Every layer above is a statement about a type, a place, or an arm, and none
-    of them can say that this plate in particular is lidded today.
+
+    ``grips_at_its_taught_height`` is False for a mover that does not grip at a taught height, such as a person or a
+    shuttle: no grip height is worked out for it.
+
+    Raises:
+        NoGripHeightForThisLabware: the carried labware is gripped somewhere other than the teaching plate,
+            and its height is not set.
     """
+    labware_patch = _over_the_teaching_plate(labware_type, labware_patch)
     at_this_site = teachpoint.by_labware.get(labware_type or "", MoveParameterPatch())
-    return _resolve((
+    resolved = _resolve((
         (DEFAULTS, defaults),
         (LABWARE, labware_patch or MoveParameterPatch()),
         (SITE, site_patch(teachpoint)),
         (SITE_LABWARE, at_this_site),
         (CARRY, carry_patch or MoveParameterPatch()),
     ))
+    if labware_type is None or not grips_at_its_taught_height or resolved.sources["z_offset"] in (SITE_LABWARE, CARRY):
+        return resolved
+    return _gripped_from_the_teaching_plate(resolved, labware_patch or MoveParameterPatch(), labware_type)
+
+
+def _over_the_teaching_plate(labware_type: str | None, profile: MoveParameterPatch | None) -> MoveParameterPatch | None:
+    """The teaching plate's height and grip depth are known, so they sit under anything set for its type."""
+    plate = grip_height.TEACHING_PLATE
+    if labware_type != plate.labware_type:
+        return profile
+    known = {"resource_height": plate.height, "grip_distance_from_top": plate.grip_distance_from_top}
+    return MoveParameterPatch.model_validate({**known, **({} if profile is None else profile.model_dump(exclude_none=True))})
+
+
+def _gripped_from_the_teaching_plate(
+    resolved: ResolvedMoveParameters, labware: MoveParameterPatch, labware_type: str,
+) -> ResolvedMoveParameters:
+    parameters, sources = resolved.parameters, resolved.sources
+    # A lid or a carry height changes what the arm clears, not where the plate body sits under the jaws.
+    narrowed = sources["grip_distance_from_top"] in (SITE_LABWARE, CARRY)
+    depth = parameters.grip_distance_from_top if narrowed else labware.grip_distance_from_top
+    carried = JawHeight(labware_type, labware.resource_height, depth)
+    return ResolvedMoveParameters(
+        parameters=parameters.model_copy(update={"z_offset": z_offset_from_the_teaching_plate(carried)}),
+        sources={**sources, "z_offset": TEACHING_PLATE},
+    )
 
 
 @runtime_checkable

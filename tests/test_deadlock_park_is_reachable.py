@@ -105,6 +105,9 @@ class _FlagThenBlockCoordinator(IThreadReservationCoordinator):
     def note_cannot_yield(self, thread_id: str) -> None:
         raise NotImplementedError
 
+    def stuck_with_no_yield(self, peer_waits: dict[str, list[set[str]]], waiting: set[str]) -> dict[str, set[str]]:
+        raise NotImplementedError
+
     def release_reservations_for_threads(self, thread_ids: set[str]) -> list[str]:
         raise NotImplementedError
 

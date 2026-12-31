@@ -66,9 +66,11 @@ async def _await_two_parked(
     return awaiting
 
 
-async def _explicit_manual_place_runtime(workflow_name: str) -> SystemRuntime:
+async def _explicit_manual_place_runtime(
+    workflow_name: str, *, end_name: str = "pad1",
+) -> SystemRuntime:
     system = await _build_manual_place_system(
-        workflow_name, explicit_manual_place=True,
+        workflow_name, explicit_manual_place=True, end_name=end_name,
     )
     runtime = await memory_runtime(
         system,
@@ -140,7 +142,7 @@ async def test_two_live_submissions_wait_on_one_slot_for_different_plates() -> N
     Each entry thread holds its own labware identity and asks the ledger about
     that one, so neither can bind a plate the other is waiting for.
     """
-    runtime = await _explicit_manual_place_runtime("wf_two_live")
+    runtime = await _explicit_manual_place_runtime("wf_two_live", end_name="pad2")
     try:
         first = await runtime.submit_workflow(
             "wf_two_live", mode=WorkflowRunMode.LIVE,
@@ -195,7 +197,7 @@ async def test_a_live_join_lands_in_the_execution_it_joined() -> None:
     SubmissionBatching.BATCHABLE could not be exercised under LIVE anywhere.
     Both submissions must land in ONE execution, each waiting on its own plate.
     """
-    runtime = await _explicit_manual_place_runtime("wf_live_join")
+    runtime = await _explicit_manual_place_runtime("wf_live_join", end_name="pad2")
     template = runtime.system.get_workflow_template("wf_live_join")
     try:
         first = await runtime.submit(

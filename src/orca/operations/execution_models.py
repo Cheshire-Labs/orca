@@ -1,5 +1,3 @@
-from orca.operations.binding import RestBinding, Route
-from orca.operations.route_tags import RouteTag
 """Wire models for the execution operations.
 
 Apart from `execution.py` because the Operation classes there take
@@ -7,7 +5,9 @@ Apart from `execution.py` because the Operation classes there take
 ever wanting the engine.
 """
 
-from orca.modes.sim_pacing import SIM_SPEEDUP_RANGE
+from orca.operations.binding import RestBinding, Route
+from orca.operations.route_tags import RouteTag
+from orca.operations.sim_speedup_field import SimSpeedup
 import dataclasses
 from typing import Literal
 from typing_extensions import Self
@@ -47,9 +47,9 @@ class ExecutionRecordModel(BaseModel):
     paused: bool = False
     pause_reason: str | None = None
     """Who set the latch: `manual` for an operator's stop, `system` when the
-    runtime paused itself (a stall, an unresolvable deadlock). A recoverable
-    timeout pauses the threads without the latch, so it reads not-paused
-    here and shows on the thread statuses instead."""
+    runtime paused itself (a stall, an unresolvable deadlock). A thread that
+    stops on an error or a timed-out wait pauses without the latch, so it reads
+    not-paused here and is counted in `error_paused_thread_count`."""
     abort_armed: bool = False
     """Whether a second confirmed stop would abort. Set by the first stop
     call, cleared by resume."""
@@ -61,6 +61,9 @@ class ExecutionRecordModel(BaseModel):
     for a LIVE run or a check run, and for a finished run read back from the store, which does not keep it."""
     check_run: bool = False
     """Whether this was a check run, which worked on a copy of the record; read its labware with get-check-run-labware."""
+    error_paused_thread_count: int = 0
+    """Threads stopped on an error or a timed-out wait, waiting for an operator's
+    recovery decision. They leave the run's pause latch unset, so `paused` alone reads False."""
 
     @classmethod
     def from_record(cls, rec: ExecutionRecord) -> Self:
@@ -145,11 +148,16 @@ class GetExecutionDetailResponse(BaseModel):
             check_run=check_run,
         )
 
+    def error_paused_threads(self) -> list[ThreadSnapshotResponse]:
+        """Threads stopped on an error or a timed-out wait, as opposed to paused by a person or the system."""
+        return [t for t in self.threads if t.pause_reason == "error"]
+
     def record(self) -> ExecutionRecordModel:
         """The summary row the execution list shows for this execution."""
-        return ExecutionRecordModel.model_validate(
-            self.model_dump(include=set(ExecutionRecordModel.model_fields)),
-        )
+        return ExecutionRecordModel.model_validate({
+            **self.model_dump(include=set(ExecutionRecordModel.model_fields)),
+            "error_paused_thread_count": len(self.error_paused_threads()),
+        })
 
 
 class StopExecutionRequest(BaseModel):
@@ -187,13 +195,13 @@ class StopExecutionResponse(BaseModel):
 
 
 class SetExecutionSimSpeedupRequest(BaseModel):
-    """Change a simulated run's speed-up while it runs. Applies at once, to
-    the step in progress too. Refused for a LIVE execution, which the
-    hardware paces."""
+    """Change a simulated run's speed-up while it runs. Applies from the next
+    instrument command; the one in progress keeps its pace. Refused for a LIVE
+    execution, which the hardware paces."""
     model_config = ConfigDict(frozen=True, extra="forbid")
     execution_id: str
-    sim_speedup: float = Field(
-        ..., ge=SIM_SPEEDUP_RANGE[0], le=SIM_SPEEDUP_RANGE[1], allow_inf_nan=False, strict=True,
+    sim_speedup: SimSpeedup = Field(
+        ...,
         description="How many times faster than real time, 0.1 to 1000: 1 is real time, 100 a hundred times faster.",
     )
 

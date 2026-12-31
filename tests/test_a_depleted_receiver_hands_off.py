@@ -8,10 +8,10 @@ contribution overflowed into ``slot.pending``, which only drains when the
 receiver ends, and the receiver would not end. The stall detector broke the
 tie on a real Flex + PF400.
 
-For a tip rack that is the ordinary case: ``max_contributions`` is the rack's
+For a tip rack that is the ordinary case: ``max_uses`` is the rack's
 column ceiling, and a rack usually runs dry well before that many columns are
 drawn. The one campaign workflow that exercised overflow set
-``max_contributions=1``, so every overflow it saw was slot-full -- the branch
+``max_uses=1``, so every overflow it saw was slot-full -- the branch
 that already worked.
 
 These run an assembled ``SystemRuntime``. The seam that broke sits BETWEEN
@@ -60,6 +60,9 @@ from tests.labware_catalog import bundled_labware_catalog
 from tests.memory_activity import memory_labware_service
 
 _LABWARE_TYPE = "Cor_Falcon_96_wellplate_340ul_Fb_Black"
+
+
+pytestmark = [pytest.mark.slow, pytest.mark.timeout(120)]
 
 
 class _Depletion:
@@ -141,7 +144,7 @@ async def _build_system(
         start=system_map.get_location("sample_pad"),
         end=system_map.get_location("waste"),
         func=_sample_thread,
-        contributes_to=["rack"],
+        uses=["rack"],
     )
 
     async def _rack_thread(ctx: ThreadContext) -> AsyncGenerator[IMethodTemplate, None]:
@@ -164,7 +167,7 @@ async def _build_system(
     # between those two numbers is the whole defect.
     workflow.register_auto_spawn(
         rack_thread,
-        capacity=CapacityPolicy(max_contributions=4, overflow_action=OverflowAction.NEW),
+        capacity=CapacityPolicy(max_uses=4, overflow_action=OverflowAction.NEW),
     )
 
     event_bus = EventBus()

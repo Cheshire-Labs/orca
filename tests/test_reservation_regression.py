@@ -17,6 +17,7 @@ from orca.system.reservation_manager.reservation_manager import (
 from orca.system.reservation_manager.deadlock_manager import ThreadDeadlockDetector, DeadlockStarvationRegistry
 from orca.system.reservation_manager.location_reservation import LocationReservation
 from orca.workflow_models.actions.move_handler import MoveHandler, MoveActionCollectionReservationRequest
+from tests.plate_routes_for_tests import RoutesByPosition
 from orca.workflow_models.actions.move_action import MoveAction
 
 
@@ -170,7 +171,8 @@ class TestBug2UnboundedRecursion:
         mock_starvation_registry.get_starvation_score.return_value = 0
 
         move_handler = MoveHandler(
-            mock_coordinator, mock_system_map, mock_starvation_registry
+            mock_coordinator, mock_system_map, mock_starvation_registry,
+            plate_routes=RoutesByPosition(mock_system_map),
         )
 
         shared_labware = Mock()

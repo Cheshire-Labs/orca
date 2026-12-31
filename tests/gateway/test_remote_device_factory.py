@@ -26,8 +26,8 @@ from orca.modes.device_modes import DeviceMode
 from orca.modes.run_modes import WorkflowRunMode
 
 from orca.gateway.controller.controller import DeviceController
-from orca.gateway.controller.exceptions import ModeUnresolvableError
-from orca.gateway.mode_resolution import system_mode_resolver
+from orca.device_commands.exceptions import ModeUnresolvableError
+from orca.device_commands.mode_resolution import system_mode_resolver
 from orca.gateway.remote_device_factory import RemoteDeviceFactory
 from orca.gateway.remote_drivers import (
     RemoteAnyCommandDriver,

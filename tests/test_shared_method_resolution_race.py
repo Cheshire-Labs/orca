@@ -26,7 +26,7 @@ owner-abort wakeup.
 """
 
 import asyncio
-from collections.abc import AsyncGenerator
+from collections.abc import AsyncGenerator, Callable
 from unittest.mock import MagicMock
 
 import pytest
@@ -113,6 +113,7 @@ class _StubResolver(DynamicResourceActionResolver):
         reference_point: Location,
         requesting_labware: LabwareInstance | None = None,
         status_sink: IActionReservationStatusSink | None = None,
+        entry_check: Callable[[Location], list[LabwareInstance]] | None = None,
     ) -> AssignedLocationAction:
         # Yield so the contributor's wait has a chance to park before resolving.
         await asyncio.sleep(0)

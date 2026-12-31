@@ -108,6 +108,7 @@ from orca.operations.labware import (
     DischargeLabwareOperation,
     EditLabwareBarcodeOperation,
     EditLabwareLocationOperation,
+    MoveLabwareOperation,
     GetLabwareByBarcodeOperation,
     GetLabwareByIdOperation,
     GetLabwareJourneyOperation,
@@ -152,11 +153,13 @@ from orca.operations.runtime_reads import (
     ListPluginsOperation,
     ListReservationsOperation,
 )
+from orca.operations.default_sim_speedup import GetDefaultSimSpeedupOperation, SetDefaultSimSpeedupOperation
 from orca.operations.runtime_status import GetRuntimeStatusOperation
 from orca.operations.state import UnsettledStateOperation
 from orca.operations.submission import (
     GetSubmissionOperation,
     ListSubmissionsOperation,
+    PlanStartsOperation,
     SubmitExecutionOperation,
     SubmitMethodExecutionOperation,
 )
@@ -955,6 +958,11 @@ ROUTE_CATALOG: tuple[_RouteSpec, ...] = (
         operation=EditLabwareLocationOperation, path_values={"labware_id": "lw-1"},
     ),
     _RouteSpec(
+        method_name="labware_move",
+        invoke=lambda c: c.labware_move("lw-1", "pad_1"),
+        operation=MoveLabwareOperation, path_values={"labware_id": "lw-1"},
+    ),
+    _RouteSpec(
         method_name="labware_edit_barcode",
         invoke=lambda c: c.labware_edit_barcode("lw-1", "BC2"),
         operation=EditLabwareBarcodeOperation, path_values={"labware_id": "lw-1"},
@@ -1022,6 +1030,11 @@ ROUTE_CATALOG: tuple[_RouteSpec, ...] = (
         operation=SubmitExecutionOperation,
     ),
     _RouteSpec(
+        method_name="submission_plan",
+        invoke=lambda c: c.submission_plan(_sample_submission_request()),
+        operation=PlanStartsOperation,
+    ),
+    _RouteSpec(
         method_name="submissions_list",
         invoke=lambda c: list(c.submissions_list()),
         operation=ListSubmissionsOperation,
@@ -1075,6 +1088,16 @@ ROUTE_CATALOG: tuple[_RouteSpec, ...] = (
         method_name="runtime_reload",
         invoke=lambda c: c.runtime_reload("edited topology"),
         operation=ReloadRuntimeOperation,
+    ),
+    _RouteSpec(
+        method_name="default_sim_speedup",
+        invoke=lambda c: c.default_sim_speedup(),
+        operation=GetDefaultSimSpeedupOperation,
+    ),
+    _RouteSpec(
+        method_name="set_default_sim_speedup",
+        invoke=lambda c: c.set_default_sim_speedup(0.5),
+        operation=SetDefaultSimSpeedupOperation,
     ),
     _RouteSpec(
         method_name="ops_history_search",
@@ -1369,6 +1392,7 @@ _OK_RESPONSE_BY_METHOD: dict[str, object] = {
         },
     },
     "labware_edit_location": {**_NO_BLOCKERS, "status": "ok", "labware_id": "lw-1"},
+    "labware_move": {**_NO_BLOCKERS, "labware_id": "lw-1", "path": ["pad_2", "pad_1"], "movers": ["arm"]},
     "labware_edit_barcode": {"status": "ok", "labware_id": "lw-1"},
     "labware_reset_location": {"status": "ok", "labware_id": "lw-1"},
     "labware_set_carry_override": {
@@ -1409,6 +1433,7 @@ _OK_RESPONSE_BY_METHOD: dict[str, object] = {
         "submitted_at": "2026-05-12T00:00:00Z", "run_mode": "CHECK_RUN",
         "operator_id": None, "deployment_profile": None,
     },
+    "submission_plan": {"lines": [], "refusal": None, "fits": None},
     "submissions_list": {"submissions": []},
     "submission_get": {
         "submission": {
@@ -1445,6 +1470,8 @@ _OK_RESPONSE_BY_METHOD: dict[str, object] = {
         "head_sha": None, "registered": ["smc"], "removed": [], "unchanged": [],
         **_NO_BLOCKERS,
     },
+    "default_sim_speedup": {"sim_speedup": None, "message": "does not wait"},
+    "set_default_sim_speedup": {"sim_speedup": 0.5, "message": "2x slower than real time"},
     "ops_history_search": {"records": []},
     "labware_journey": {"labware_id": "lw-1", "entries": []},
     "labware_clear_submission": {"cleared": [], "preserved_reuse_bound": []},
@@ -1877,6 +1904,7 @@ EXPECTED_CLI_VERBS: frozenset[str] = frozenset({
     'labware contents',
     'labware edit-barcode',
     'labware edit-location',
+    'labware move',
     'labware get',
     'labware check-run',
     'labware load-run',
@@ -1915,6 +1943,7 @@ EXPECTED_CLI_VERBS: frozenset[str] = frozenset({
     'reservation list',
     'run',
     'runtime reload',
+    'runtime sim-speedup',
     'runtime status',
     'shutdown',
     'start',
@@ -1922,6 +1951,7 @@ EXPECTED_CLI_VERBS: frozenset[str] = frozenset({
     'status',
     'submission detail',
     'submission list',
+    'submission plan',
     'submission submit',
     'teachpoints create',
     'teachpoints delete',

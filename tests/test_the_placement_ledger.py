@@ -18,6 +18,7 @@ The two decisions worth reading here:
 
 import pytest
 
+from cheshire_drivers.plate_side import PlateOrientation
 from orca.state.identity import LabwareRef, PositionRef
 from orca.state.placement import (
     NotClaimed,
@@ -208,3 +209,59 @@ class TestAPickIsNotTheEndOfALife:
         assert [ref.name for ref in ledger.occupants_of(at)] == [
             f"plate_{index}" for index in range(6)
         ]
+
+
+class TestPlateOrientationIsPartOfThePlacement:
+    def test_a_labware_the_ledger_first_hears_of_sits_the_reference_way(self) -> None:
+        ledger = PlacementLedger()
+        ledger.arrived(PLATE, PAD)
+        held = ledger.placement_of(PLATE)
+        assert held is not None and held.orientation == PlateOrientation()
+
+    def test_turning_changes_the_orientation_and_nothing_else(self) -> None:
+        ledger = PlacementLedger()
+        ledger.arrived(PLATE, PAD, reach=Reach.INSIDE)
+        ledger.turned(PLATE, PlateOrientation(turned=True))
+        held = ledger.placement_of(PLATE)
+        assert held is not None
+        assert (held.position, held.reach, held.state) == (PAD, Reach.INSIDE, PlacementState.PRESENT)
+        assert held.orientation == PlateOrientation(turned=True)
+
+    def test_a_labware_that_moves_keeps_its_orientation(self) -> None:
+        """A mover with no teachpoint does not turn the plate, so an arrival says nothing about it."""
+        ledger = PlacementLedger()
+        ledger.arrived(PLATE, PAD)
+        ledger.turned(PLATE, PlateOrientation(turned=True))
+        ledger.arrived(PLATE, READER)
+        held = ledger.placement_of(PLATE)
+        assert held is not None and held.orientation == PlateOrientation(turned=True)
+
+    def test_a_reach_change_keeps_the_orientation(self) -> None:
+        ledger = PlacementLedger()
+        ledger.arrived(PLATE, READER)
+        ledger.turned(PLATE, PlateOrientation(turned=True))
+        ledger.reached(PLATE, Reach.INSIDE)
+        held = ledger.placement_of(PLATE)
+        assert held is not None and held.orientation == PlateOrientation(turned=True)
+
+    def test_a_retired_labware_keeps_the_orientation_it_ended_at(self) -> None:
+        ledger = PlacementLedger()
+        ledger.arrived(PLATE, PAD)
+        ledger.turned(PLATE, PlateOrientation(turned=True))
+        ledger.retire(PLATE)
+        held = ledger.placement_of(PLATE)
+        assert held is not None and held.orientation == PlateOrientation(turned=True)
+
+    def test_a_labware_that_is_nowhere_cannot_be_turned(self) -> None:
+        with pytest.raises(NotClaimed):
+            PlacementLedger().turned(PLATE, PlateOrientation(turned=True))
+
+    def test_a_retired_labware_that_arrives_again_starts_the_reference_way(self) -> None:
+        """A reused resident is placed again by whoever brings it back, and nobody states which way it went in."""
+        ledger = PlacementLedger()
+        ledger.arrived(PLATE, PAD)
+        ledger.turned(PLATE, PlateOrientation(turned=True))
+        ledger.retire(PLATE)
+        ledger.arrived(PLATE, READER)
+        held = ledger.placement_of(PLATE)
+        assert held is not None and held.orientation == PlateOrientation()

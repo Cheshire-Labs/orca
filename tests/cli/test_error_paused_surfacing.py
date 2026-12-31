@@ -14,7 +14,6 @@ import io
 from contextlib import redirect_stdout
 from unittest.mock import MagicMock, patch
 
-import orca.cli.app  # noqa: F401  -- registers sub-apps, breaks the import cycle
 from orca.cli import execution as execution_mod
 from orca.cli import output as output_mod
 from orca.operations.execution_models import (
@@ -93,13 +92,30 @@ def _detail_all_running() -> GetExecutionDetailResponse:
 
 
 def test_error_paused_threads_helper_picks_error_pauses() -> None:
-    paused = execution_mod.error_paused_threads(_detail_with_error_paused())
+    paused = _detail_with_error_paused().error_paused_threads()
     assert [t.id for t in paused] == ["thread-aaaa1111"]
     assert paused[0].last_error == "RuntimeError: Simulated shake failure"
 
 
 def test_error_paused_threads_helper_empty_when_all_running() -> None:
-    assert execution_mod.error_paused_threads(_detail_all_running()) == []
+    assert _detail_all_running().error_paused_threads() == []
+
+
+def test_the_run_list_row_counts_the_threads_stopped_on_an_error() -> None:
+    assert _detail_with_error_paused().record().error_paused_thread_count == 1
+    assert _detail_all_running().record().error_paused_thread_count == 0
+
+
+def test_the_run_list_says_a_run_has_a_thread_stopped_on_an_error() -> None:
+    client = MagicMock()
+    client.list_executions.return_value = [_detail_with_error_paused().record()]
+
+    output_mod.set_mode(output_mod.OutputMode.TABLE)
+    buf = io.StringIO()
+    with redirect_stdout(buf), patch.object(execution_mod, "get_client", return_value=client):
+        execution_mod.list_executions()
+
+    assert "1 thread stopped on an error" in " ".join(buf.getvalue().split())
 
 
 def test_detail_render_shows_per_thread_error_pause() -> None:

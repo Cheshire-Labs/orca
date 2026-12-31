@@ -16,9 +16,9 @@ import pytest_asyncio
 from cheshire_drivers.transporter_models import PickAtCoordsRequest
 from pydantic import JsonValue
 
-from orca.gateway import operator_commands
+from orca.runtime.operator import commands as operator_commands
 from tests.gateway._operator_command import run_operator_command
-from orca.gateway.controller.exceptions import DeviceLockedError, InvalidCommandError
+from orca.device_commands.exceptions import DeviceLockedError, InvalidCommandError
 from orca.resource_models.device_error import SlotOccupiedError
 from orca.resource_models.devices import Device
 from orca.resource_models.transporter import Transporter
@@ -34,6 +34,7 @@ from tests.test_adhoc_commands_are_recorded import (
     _wire_to,
     running_arm_bench,
 )
+from tests.arm_reach import pick_by_its_own_path
 
 pytestmark = pytest.mark.asyncio
 
@@ -265,7 +266,7 @@ async def test_a_runs_pick_holds_the_device_while_the_arm_is_inside(
         setattr(driver, "pick_at_coords", pick_at_coords)
 
     site = arm_bench.runtime.system.system_map.resolve_placement_location("stacker")
-    await arm.pick(site)
+    await pick_by_its_own_path(arm, site)
 
     assert held_during_the_pick == [True]
     assert not stacker.lock.locked()

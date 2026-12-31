@@ -7,6 +7,7 @@ execution record. An execution neither knows is ``execution_not_found``, not an 
 
 import pytest
 
+from orca.runtime.errors import ExecutionNotFoundError
 from orca.operations.protocol import OperationError
 from orca.operations.ops_history import (
     SearchOpsHistoryOperation,
@@ -73,7 +74,7 @@ class _RestartedRuntime:
         self.execution_records = _FakeExecutionRecords(known)
 
     def get_execution(self, execution_id: str) -> ExecutionRecord:
-        raise KeyError(f"Execution '{execution_id}' not found")
+        raise ExecutionNotFoundError(execution_id)
 
 
 async def test_archived_execution_reads_back_after_restart() -> None:

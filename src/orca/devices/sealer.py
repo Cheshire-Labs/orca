@@ -14,11 +14,12 @@ class Sealer(Device[ISealerDriver], ISealer):
     def __init__(
         self,
         name: str,
+        allows_turned: bool = False,
     ) -> None:
         driver = resolve_driver(
             self.KIND, name, ISealerDriver,
         )
-        super().__init__(name, driver)
+        super().__init__(name, driver, allows_turned=allows_turned)
 
     async def seal(self, temperature: int, duration: float) -> None:
         await self.driver.seal(SealRequest(temperature=temperature, duration=duration))

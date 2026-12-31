@@ -19,6 +19,7 @@ from unittest.mock import AsyncMock, Mock, patch
 
 import pytest
 from cheshire_drivers.gantry_models import GantryBusyError, ParkGantryRequest
+from cheshire_drivers.plate_side import PlateOrientation, PlateSide
 from cheshire_drivers.sims import SimLiquidHandlerDriver
 
 from orca.devices import devices as devices_module
@@ -50,6 +51,8 @@ from tests.test_helpers import (
 )
 from tests.memory_activity import memory_ops_store
 from tests.real_device_path import the_real_device_path
+from orca.workflow_models.actions.move_action import ThreadMoveStatusPublisher
+from tests.test_helpers import thread_move_owner
 
 pytestmark = pytest.mark.asyncio
 
@@ -92,10 +95,10 @@ def _a_thread_context() -> Mock:
     return context
 
 
-async def _a_move_into(driver: _Handler) -> ExecutableMoveAction:
+async def _a_move_into(driver: _Handler, *, held_by_the_arm: bool = False) -> ExecutableMoveAction:
     """The bench's own shape: an arm reaching from a plain pad into a site on a
-    handler that can be asked to move aside."""
-    return await _a_move(driver, handler_at_source=False)
+    handler that can be asked to move aside. ``held_by_the_arm`` starts it with the plate picked."""
+    return await _a_move(driver, handler_at_source=False, held_by_the_arm=held_by_the_arm)
 
 
 async def _a_move_out_of(driver: _Handler) -> ExecutableMoveAction:
@@ -107,7 +110,7 @@ async def _a_move_out_of(driver: _Handler) -> ExecutableMoveAction:
     return await _a_move(driver, handler_at_source=True)
 
 
-async def _a_move(driver: _Handler, *, handler_at_source: bool) -> ExecutableMoveAction:
+async def _a_move(driver: _Handler, *, handler_at_source: bool, held_by_the_arm: bool = False) -> ExecutableMoveAction:
     the_real_device_path().simulate_with("flex", driver)
     handler = LiquidHandler("flex")
     kept_engine_commands(handler)
@@ -126,14 +129,20 @@ async def _a_move(driver: _Handler, *, handler_at_source: bool) -> ExecutableMov
     reservation = LocationReservation(requested_location=target, labware=labware)
     reservation.set_location(target)
     move.set_reservation(reservation)
-    return ExecutableMoveAction(
-        status_manager=_a_status_manager(),
-        context=_a_thread_context(),
+    service = Mock()
+    executable = ExecutableMoveAction(
+        status_publisher=ThreadMoveStatusPublisher(_a_status_manager(), _a_thread_context()),
+        owner=thread_move_owner(_a_thread_context()),
         action=move,
         labware_location_service=Mock(),
-        command_pipeline=make_command_pipeline(Mock()),
+        command_pipeline=make_command_pipeline(service),
         slot_holder=no_source_hold(),
     )
+    if held_by_the_arm:
+        await source.notify_picked(labware, mover)
+        await mover.gripper_location.place_labware(labware)
+        service.turn(labware, PlateOrientation.in_a_gripper(PlateSide.COLUMN_1))
+    return executable
 
 
 async def _another_mover_takes(mover: TransporterBase) -> None:
@@ -236,9 +245,7 @@ async def test_a_retry_that_already_holds_the_plate_does_not_wait_for_the_target
     """An arm with the plate in its jaws owes a place, not a wait. Waiting there
     would be the very stall this is meant to prevent."""
     driver = _Handler()
-    move = await _a_move_into(driver)
-    await move.source.notify_picked(move.labware, move.transporter)
-    await move.transporter.gripper_location.place_labware(move.labware)
+    move = await _a_move_into(driver, held_by_the_arm=True)
 
     with _without_actuating(move.transporter) as pick:
         await asyncio.wait_for(move.execute(), timeout=5.0)

@@ -1,13 +1,12 @@
 """Tests for Transporter cloud-side teachpoint + gateway resolution.
 
-The refactor moves teachpoint name -> coords resolution and gateway-path
-walking out of the driver layer and into orca-core's Transporter.pick / .place.
-The driver receives a fully-resolved PickAtCoordsRequest / PlaceAtCoordsRequest;
-no name lookup happens on the driver side.
+The Transporter resolves a teachpoint name to coordinates, and its path source
+resolves the saved gateways. The driver receives a fully-resolved
+PickAtCoordsRequest / PlaceAtCoordsRequest; no name lookup happens on the driver side.
 
-These tests assert: (1) Transporter.pick dispatches pick_at_coords with a
-resolved teachpoint and gateway_path, (2) Transporter.place dispatches
-place_at_coords analogously, (3) gateway chains are walked outermost-first,
+These tests assert: (1) a pick through the arm's own path dispatches pick_at_coords with a
+resolved teachpoint, way_in and way_out, (2) a place dispatches
+place_at_coords analogously, (3) the way in is the gateway chain outermost-first and the way out is its reverse,
 (4) circular gateways raise, (5) missing gateway teachpoints raise, (6)
 missing destination teachpoints raise.
 
@@ -41,8 +40,9 @@ from tests.test_helpers import (
     make_transporter_with_driver,
 )
 from tests.setup_package import teachpoint_file, with_teachpoints
-from orca.gateway.controller.exceptions import CommandExecutionError
+from orca.device_commands.exceptions import CommandExecutionError
 from tests.real_device_path import connected
+from tests.arm_reach import pick_by_its_own_path, place_by_its_own_path
 
 
 _DEFAULT_VERTICAL = AccessConfig(name="default_vertical", access_type="vertical")
@@ -131,7 +131,7 @@ async def _load_gripper(transporter: Transporter, source: Location) -> LabwareIn
 
 class TestPickResolutionWithoutGateway:
     """Transporter.pick resolves the destination teachpoint and dispatches
-    pick_at_coords with an empty gateway_path when the teachpoint has no
+    pick_at_coords with no waypoints when the teachpoint has no
     gateway."""
 
     @pytest.mark.asyncio
@@ -142,7 +142,7 @@ class TestPickResolutionWithoutGateway:
         transporter = await connected(with_teachpoints(make_transporter_with_driver("arm", driver=driver), store))
         location = await _location_with_labware("pad_1")
 
-        await transporter.pick(location)
+        await pick_by_its_own_path(transporter, location)
 
         assert len(driver.pick_calls) == 1
         request = driver.pick_calls[0]
@@ -159,7 +159,8 @@ class TestPickResolutionWithoutGateway:
         # labware_type comes from the source location's labware.
         assert location.labware is not None
         assert request.labware_type == location.labware.labware_type
-        assert request.gateway_path == []
+        assert request.way_in == []
+        assert request.way_out == []
 
     @pytest.mark.asyncio
     async def test_pick_does_not_write_its_own_jaws(self) -> None:
@@ -171,7 +172,7 @@ class TestPickResolutionWithoutGateway:
         transporter = await connected(with_teachpoints(make_transporter_with_driver("arm", driver=driver), store))
         location = await _location_with_labware("pad_1")
 
-        await transporter.pick(location)
+        await pick_by_its_own_path(transporter, location)
 
         assert len(driver.pick_calls) == 1
         assert transporter.labware is None
@@ -189,14 +190,14 @@ class TestPickResolutionWithoutGateway:
         location = await _location_with_labware("pad_1")
 
         with pytest.raises(CommandExecutionError, match="boom"):
-            await transporter.pick(location)
+            await pick_by_its_own_path(transporter, location)
 
         assert transporter.labware is None
 
 
 class TestPlaceResolutionWithoutGateway:
     """Transporter.place resolves the destination teachpoint and dispatches
-    place_at_coords with an empty gateway_path when the teachpoint has no
+    place_at_coords with no waypoints when the teachpoint has no
     gateway."""
 
     @pytest.mark.asyncio
@@ -207,11 +208,11 @@ class TestPlaceResolutionWithoutGateway:
         driver = _RecordingDriver("arm")
         transporter = await connected(with_teachpoints(make_transporter_with_driver("arm", driver=driver), store))
         source = await _location_with_labware("pad_1")
-        await transporter.pick(source)
+        await pick_by_its_own_path(transporter, source)
         held_labware_type = (await _load_gripper(transporter, source)).labware_type
 
         target = _empty_location("pad_2")
-        await transporter.place(target)
+        await place_by_its_own_path(transporter, target)
 
         assert len(driver.place_calls) == 1
         request = driver.place_calls[0]
@@ -225,7 +226,8 @@ class TestPlaceResolutionWithoutGateway:
         # labware_type comes from the gripper's held labware (which the source
         # pad held before the pick).
         assert request.labware_type == held_labware_type
-        assert request.gateway_path == []
+        assert request.way_in == []
+        assert request.way_out == []
 
     @pytest.mark.asyncio
     async def test_place_dispatch_raises_keeps_labware(self) -> None:
@@ -241,13 +243,13 @@ class TestPlaceResolutionWithoutGateway:
         transporter = await connected(with_teachpoints(make_transporter_with_driver("arm", driver=driver), store))
         # Pick succeeds (driver pick_at_coords records, doesn't raise).
         source = await _location_with_labware("pad_1")
-        await transporter.pick(source)
+        await pick_by_its_own_path(transporter, source)
         held_before_place = await _load_gripper(transporter, source)
 
         # Place raises.
         target = _empty_location("pad_2")
         with pytest.raises(CommandExecutionError, match="boom"):
-            await transporter.place(target)
+            await place_by_its_own_path(transporter, target)
 
         # Labware reference must survive the raise — retry depends on this.
         assert transporter.labware is held_before_place
@@ -265,10 +267,11 @@ class TestGatewayChainResolution:
         transporter = await connected(with_teachpoints(make_transporter_with_driver("arm", driver=driver), store))
         location = await _location_with_labware("nest_1")
 
-        await transporter.pick(location)
+        await pick_by_its_own_path(transporter, location)
 
         request = driver.pick_calls[0]
-        assert [wp.position_id for wp in request.gateway_path] == ["hotel_entry"]
+        assert [wp.position_id for wp in request.way_in] == ["hotel_entry"]
+        assert [wp.position_id for wp in request.way_out] == ["hotel_entry"]
 
     @pytest.mark.asyncio
     async def test_chained_gateways_returned_outermost_first(self) -> None:
@@ -282,10 +285,11 @@ class TestGatewayChainResolution:
         transporter = await connected(with_teachpoints(make_transporter_with_driver("arm", driver=driver), store))
         location = await _location_with_labware("nest_1")
 
-        await transporter.pick(location)
+        await pick_by_its_own_path(transporter, location)
 
         request = driver.pick_calls[0]
-        assert [wp.position_id for wp in request.gateway_path] == ["rail_entry", "hotel_outer"]
+        assert [wp.position_id for wp in request.way_in] == ["rail_entry", "hotel_outer"]
+        assert [wp.position_id for wp in request.way_out] == ["hotel_outer", "rail_entry"]
 
 
 class TestResolutionFailures:
@@ -299,7 +303,7 @@ class TestResolutionFailures:
         location = await _location_with_labware("ghost_pad")
 
         with pytest.raises(ValueError, match="No teachpoint registered for position_id 'ghost_pad'"):
-            await transporter.pick(location)
+            await pick_by_its_own_path(transporter, location)
 
     @pytest.mark.asyncio
     async def test_missing_gateway_teachpoint_raises(self) -> None:
@@ -313,7 +317,7 @@ class TestResolutionFailures:
             ValueError,
             match="gateway teachpoint 'missing_gateway' is not registered",
         ):
-            await transporter.pick(location)
+            await pick_by_its_own_path(transporter, location)
 
     @pytest.mark.asyncio
     async def test_circular_gateway_raises(self) -> None:
@@ -325,7 +329,7 @@ class TestResolutionFailures:
         location = await _location_with_labware("a")
 
         with pytest.raises(ValueError, match="circular gateway reference"):
-            await transporter.pick(location)
+            await pick_by_its_own_path(transporter, location)
 
 
 class TestAnUnreachableTaughtPositionExplainsItself:

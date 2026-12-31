@@ -8,6 +8,8 @@
 from typing import List
 
 import pytest
+
+from orca.device_commands.exceptions import DeviceUnknownError
 from cheshire_drivers.teachpoints import (
     CartesianCoordinates,
     JointCoordinates,
@@ -164,22 +166,21 @@ class TestTeachpointFacade:
 
 
 class TestUnknownDevice:
-    """`get_transporter` raises KeyError for missing names; the facade
-    propagates so REST/MCP can translate to 404."""
+    """An unknown device is a DeviceUnknownError, which every route answers 404 `device_not_found`."""
 
     async def test_get_raises_for_unknown_device(self) -> None:
         facade, _ = _build_facade({"robot1": []})
-        with pytest.raises(KeyError, match="not found"):
+        with pytest.raises(DeviceUnknownError, match="not found"):
             await facade.get("ghost", "foo")
 
     async def test_list_raises_for_unknown_device(self) -> None:
         facade, _ = _build_facade({"robot1": []})
-        with pytest.raises(KeyError, match="not found"):
+        with pytest.raises(DeviceUnknownError, match="not found"):
             await facade.list("ghost")
 
     async def test_add_raises_for_unknown_device(self) -> None:
         facade, _ = _build_facade({"robot1": []})
-        with pytest.raises(KeyError, match="not found"):
+        with pytest.raises(DeviceUnknownError, match="not found"):
             await facade.add("ghost", _cartesian_tp("x"), confirm=True)
 
 

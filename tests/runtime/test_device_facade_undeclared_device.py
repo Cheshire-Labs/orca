@@ -5,7 +5,7 @@ still reachable.
 device. Every write verb then resolved it through the topology registry first,
 which raises `KeyError`, and the daemon turned that into a 404: the device is
 listed and then reported not to exist. A hosted deployment's MCP and REST never had this
-problem, because they dispatch through `orca.gateway.operator_commands`, which resolves the
+problem, because they dispatch through `orca.runtime.operator.commands`, which resolves the
 name against the connection tracker.
 
 The earlier facade tests could not see any of this: each one set
@@ -26,8 +26,8 @@ from cheshire_drivers.driver_introspection import MethodInfo
 
 from tests.gateway_parts import gateway_with
 from orca.operations.operator_device_models import BatchFailureExtras
-from orca.gateway.controller.exceptions import DeviceError, DeviceOfflineError, DeviceUnknownError
-from orca.gateway.registry.snapshot import DeviceSnapshot
+from orca.device_commands.exceptions import DeviceError, DeviceOfflineError, DeviceUnknownError
+from orca.device_commands.snapshot import DeviceSnapshot
 from orca.operations.protocol import OperationError
 from orca.runtime.facades.devices import DeviceFacade
 from tests.runtime.operator_calls import recording_runner, send
@@ -68,6 +68,7 @@ def facade() -> DeviceFacade:
     system = MagicMock()
     system.get_device.side_effect = KeyError(DEVICE)
     system.get_resource.side_effect = KeyError(DEVICE)
+    system.has_resource.return_value = False
     faults = MagicMock()
     # Explicit: a MagicMock returns a truthy Mock for fault(), which would read
     # every device as faulted.
@@ -136,8 +137,8 @@ async def test_a_gateway_failure_keeps_its_own_error(facade) -> None:
     assert refused.value.extras is not None
     failed = BatchFailureExtras.model_validate(refused.value.extras)
     [ran] = failed.results
-    assert ran.error_type == "DeviceOfflineError"
-    assert ran.error is not None and "device bridge went away" in ran.error
+    assert ran.error is not None and ran.error.code == "device_offline"
+    assert "device bridge went away" in ran.error.message
 
 
 def test_an_explicit_default_of_none_is_not_no_default(facade) -> None:
@@ -189,16 +190,15 @@ class TestAGatewayErrorKeepsItsStatus:
     """
 
     def test_each_mapped_error_carries_its_own_status(self) -> None:
-        from orca.gateway.controller.exceptions import (
+        from orca.device_commands.exceptions import (
             CommandTimeoutError,
             ConfirmationRequiredError,
             DeviceLockedError,
             DeviceUnknownError,
         )
-        from orca.operations.device_commands import device_error_code
 
         def status(exc: DeviceError) -> int:
-            return device_error_code(exc).http_status
+            return exc.code.http_status
 
         assert status(DeviceUnknownError("x")) == 404
         assert status(DeviceOfflineError("x")) == 503
@@ -207,30 +207,27 @@ class TestAGatewayErrorKeepsItsStatus:
         assert status(ConfirmationRequiredError("x")) == 400
 
     def test_a_faulted_device_answers_device_faulted(self) -> None:
-        from orca.gateway.controller.exceptions import DeviceFaultedError
-        from orca.gateway.device_fault import DeviceFault, DeviceFaultOutcome
-        from orca.operations.device_commands import device_error_code
+        from orca.device_commands.exceptions import DeviceFaultedError
+        from orca.device_commands.device_fault import DeviceFault, DeviceFaultOutcome
 
         fault = DeviceFault(
             device_id="shaker1", command="shake", command_id="c1",
             outcome=next(iter(DeviceFaultOutcome)), error="x", error_type="X", at=0.0,
         )
 
-        code = device_error_code(DeviceFaultedError("x", fault))
+        code = DeviceFaultedError("x", fault).code
         assert (code, code.http_status) == ("device_faulted", 409)
 
     def test_an_unreadable_world_answers_runtime_not_ready(self) -> None:
-        from orca.gateway.controller.exceptions import ModeUnresolvableError
-        from orca.operations.device_commands import device_error_code
+        from orca.device_commands.exceptions import ModeUnresolvableError
 
-        code = device_error_code(ModeUnresolvableError("x"))
+        code = ModeUnresolvableError("x").code
         assert (code, code.http_status) == ("runtime_not_ready", 503)
 
     def test_an_unmapped_subclass_answers_like_its_parent(self) -> None:
-        from orca.operations.device_commands import device_error_code
 
         class StillWarmingUp(DeviceOfflineError):
             pass
 
-        code = device_error_code(StillWarmingUp("x"))
+        code = StillWarmingUp("x").code
         assert (code, code.http_status) == ("device_offline", 503)

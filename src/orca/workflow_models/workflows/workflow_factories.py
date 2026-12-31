@@ -73,7 +73,7 @@ class ThreadFactory:
         """Construct a LabwareThreadInstance.
 
         ``resolved`` is populated at submit time (see
-        SystemRuntime._resolve_acquisitions). When non-None:
+        SubmissionAdmission.resolve_acquisitions). When non-None:
         - ``labware_instance``: the thread attaches this existing labware
           (BarcodeAcquisition path) instead of minting a fresh one from
           the template.
@@ -99,12 +99,14 @@ class ThreadFactory:
         thread = LabwareThreadInstance(
             labware_instance,
             start_location,
-            template.end_locations,
+            template.end_locations_from(start_location),
             run_mode=run_mode,
             group_id=group_id,
             submission_id=submission_id,
             batch_mode=batch_mode,
         )
+        if resolved is not None and resolved.start_claim is not None:
+            resolved.start_claim.thread_id = thread.id
         thread.set_labware_template(template.labware_template)
         thread.set_thread_template(template)
 

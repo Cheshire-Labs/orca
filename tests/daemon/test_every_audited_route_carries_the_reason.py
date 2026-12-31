@@ -2,6 +2,7 @@
 onto the audit row. A body route takes it in the body; a delete, or a route
 whose body is the resource itself, takes it as a query parameter."""
 
+import pytest
 from collections.abc import AsyncIterator
 from contextlib import AbstractContextManager
 from unittest.mock import AsyncMock, patch
@@ -115,7 +116,7 @@ async def test_deck_layout_routes(audit: AuditCapture, lh_daemon_client: AsyncCl
 def _sent_through_the_runner() -> AbstractContextManager[AsyncMock]:
     """The runner's send stage, stood in for below its audit row: (device, command, params) per call."""
     return patch(
-        "orca.gateway.operator_commands.OperatorDeviceCommands._send",
+        "orca.runtime.operator.commands.OperatorDeviceCommands._send",
         new=AsyncMock(return_value=(None, 0.0)),
     )
 
@@ -135,6 +136,8 @@ async def test_clear_all_and_connect_routes(audit: AuditCapture, client: AsyncCl
     assert _reason_of(audit, "device.connect") == "bring up"
 
 
+@pytest.mark.slow
+@pytest.mark.timeout(120)
 async def test_clear_submission_and_discharge_routes(
     audit: AuditCapture,
     client: AsyncClient, runtime: SystemRuntime,

@@ -6,7 +6,7 @@ import pytest
 from httpx import AsyncClient
 from pydantic import JsonValue
 
-from orca.operations.error_codes import ErrorCode
+from orca.operator_error import ErrorCode
 
 Method = Literal["GET", "POST", "PUT", "PATCH", "DELETE"]
 
@@ -24,7 +24,7 @@ _CASES: list[tuple[ErrorCode, Method, str, JsonValue]] = [
     (ErrorCode.PROFILE_NOT_FOUND, "GET", "/api/profiles/nope", None),
     (ErrorCode.GRIP_PROFILE_NOT_FOUND, "DELETE", "/api/grip-profiles/nope", None),
     (ErrorCode.MOVE_DEFAULTS_NOT_FOUND, "DELETE", "/api/move-defaults/nope", None),
-    (ErrorCode.THREAD_NOT_FOUND, "GET", "/api/executions/nope/threads/nope", None),
+    (ErrorCode.EXECUTION_NOT_FOUND, "GET", "/api/executions/nope/threads/nope", None),
     (ErrorCode.LABWARE_NOT_FOUND, "POST", "/api/labware-instances/nope/edit-location",
      {"location": "nowhere", "reason": "test"}),
     (ErrorCode.LABWARE_NOT_FOUND, "POST", "/api/labware-instances/nope/reset-location",

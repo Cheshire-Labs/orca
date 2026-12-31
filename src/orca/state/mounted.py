@@ -12,8 +12,6 @@ device or a rack to an object.
 
 from collections.abc import Callable
 from dataclasses import dataclass, field
-from enum import Enum
-from typing import Literal
 
 from orca.state.confirm_refusals import (
     NothingToConfirmError, WorkLostError,
@@ -23,8 +21,8 @@ from orca.state.ops_store import ops_for_device
 from orca.state.provenance import Provenance
 from orca.state.unsettled import set_verb
 from orca.state.records import (
-    GAPS_THAT_LOST_WORK,
     DeviceOperation,
+    Head,
     HeadObservationGapDetails,
     ObservationGapCause,
     MountedTipsAssertedDetails,
@@ -35,18 +33,13 @@ from orca.state.records import (
     TipDropDetails,
     TipPickUp96Details,
     TipPickUpDetails,
+    any_lost_work,
+    why_work_was_lost,
 )
 
 
 class MalformedTipRecord(ValueError):
     """A record whose channels and positions cannot be paired."""
-
-
-class Head(Enum):
-    """Which of a liquid handler's heads a tip is on. Each head numbers its own channels from zero."""
-
-    CHANNELS = "channels"
-    HEAD96 = "head96"
 
 
 @dataclass(frozen=True)
@@ -117,26 +110,33 @@ def _channels_for(positions: list[str], use_channels: list[int] | None) -> list[
     return list(use_channels)
 
 
+VENDOR_METHOD = "run_protocol"
+"""A vendor method (a Venus method, a VWorks protocol). Orca cannot see the tips it takes on or off."""
+
+EVERY_HEAD = frozenset(Head)
 _TIP_COMMANDS_OF_THE_96_HEAD = frozenset({"pick_up_tips96", "drop_tips96", "return_tips96"})
 _TIP_COMMANDS_OF_THE_CHANNELS = frozenset({"pick_up_tips", "drop_tips", "discard_tips"})
 
 
-def head_a_failed_command_leaves_unknown(command: str) -> Head | None:
-    """The head whose tips a failed command leaves unknown: only a tip command can have taken tips on or off."""
+def heads_a_failed_command_leaves_in_doubt(command: str) -> frozenset[Head]:
+    """The heads whose tips a failed command may have changed: a tip command's own head, or every head for a
+    vendor method. Any other command takes no tip on or off."""
     if command in _TIP_COMMANDS_OF_THE_96_HEAD:
-        return Head.HEAD96
+        return frozenset({Head.HEAD96})
     if command in _TIP_COMMANDS_OF_THE_CHANNELS:
-        return Head.CHANNELS
-    return None
+        return frozenset({Head.CHANNELS})
+    if command == VENDOR_METHOD:
+        return EVERY_HEAD
+    return frozenset()
 
 
 HEAD96_POSITIONS = tuple(f"{row}{column}" for column in range(1, 13) for row in "ABCDEFGH")
 """The rack spot each 96-head channel takes. The head fills column by column: channel 0 takes A1, channel 8
 takes A2 and channel 95 takes H12."""
 
-# What a tip operation cannot speak for: it names the channels it used, and a
-# cut-off command may have touched any of the others.
-_SURVIVES_A_TIP_OPERATION = frozenset({ObservationGapCause.OPERATIONS_DROPPED})
+def _what_a_tip_operation_cannot_settle(gaps: set[ObservationGapCause]) -> set[ObservationGapCause]:
+    """A tip operation names the channels it used, and a cut-off command may have touched any of the others."""
+    return {gap for gap in gaps if gap.lost_work}
 
 
 def fold_mounted(ops: list[OperationRecord], device_name: str) -> MountedTips:
@@ -177,7 +177,7 @@ def fold_mounted(ops: list[OperationRecord], device_name: str) -> MountedTips:
         details = op.details
         if isinstance(details, TipPickUpDetails):
             seen_any = True
-            gaps &= _SURVIVES_A_TIP_OPERATION
+            gaps = _what_a_tip_operation_cannot_settle(gaps)
             inferred = details.use_channels is None or details.channels_were_counted
             channels = _channels_for(details.positions, details.use_channels)
             for channel, position in zip(channels, details.positions):
@@ -186,12 +186,12 @@ def fold_mounted(ops: list[OperationRecord], device_name: str) -> MountedTips:
                 )
         elif isinstance(details, TipDropDetails):
             seen_any = True
-            gaps &= _SURVIVES_A_TIP_OPERATION
+            gaps = _what_a_tip_operation_cannot_settle(gaps)
             for channel in _channels_for(details.positions, details.use_channels):
                 carried.pop(channel, None)
         elif isinstance(details, TipPickUp96Details):
             seen_any = seen_head96 = True
-            gaps96 &= _SURVIVES_A_TIP_OPERATION
+            gaps96 = _what_a_tip_operation_cannot_settle(gaps96)
             on_head96 = {
                 channel: MountedTip(details.tip_rack, position, channel_is_inferred=False, head=Head.HEAD96)
                 for channel, position in enumerate(HEAD96_POSITIONS)
@@ -207,7 +207,7 @@ def fold_mounted(ops: list[OperationRecord], device_name: str) -> MountedTips:
                 gaps.clear()
                 carried.clear()
             else:
-                gaps &= _SURVIVES_A_TIP_OPERATION
+                gaps = _what_a_tip_operation_cannot_settle(gaps)
                 for channel in details.use_channels:
                     carried.pop(channel, None)
         elif isinstance(details, MountedTipsAssertedDetails):
@@ -228,12 +228,12 @@ def fold_mounted(ops: list[OperationRecord], device_name: str) -> MountedTips:
             gaps.clear()
             gaps96.clear()
         elif isinstance(details, HeadObservationGapDetails):
-            if details.head != Head.HEAD96.value:
+            if details.head is not Head.HEAD96:
                 gaps.add(details.cause)
-            if details.head != Head.CHANNELS.value:
+            if details.head is not Head.CHANNELS:
                 gaps96.add(details.cause)
             # A cut-off 96-head command is the record hearing of the 96 head: it may now hold tips.
-            seen_head96 = seen_head96 or details.head == Head.HEAD96.value
+            seen_head96 = seen_head96 or details.head is Head.HEAD96
 
     if not seen_any:
         return MountedTips({}, Provenance.UNKNOWN)
@@ -294,11 +294,13 @@ class MountedTipsLedger:
 
     async def note_observation_gap(
         self, device_name: str, cause: ObservationGapCause,
-        head: Literal["channels", "head96"] | None = None, execution_id: str | None = None,
+        heads: frozenset[Head] = EVERY_HEAD, execution_id: str | None = None,
     ) -> None:
-        """Nobody was watching this head for a while. Moves no tip; expires an
-        attestation."""
+        """Nobody was watching these heads, or a command did something to them nobody saw. Moves no tip."""
+        if not heads:
+            raise ValueError(f"a gap on {device_name!r} names no head")
         history = self._ops_history if execution_id is None else self._ops_history.for_execution(execution_id)
+        head = None if heads == EVERY_HEAD else next(iter(heads))
         await history.append_head_observation_gap(device_name, cause, head)
 
     async def confirm(self, device_name: str) -> None:
@@ -316,10 +318,9 @@ class MountedTipsLedger:
                 f"there is nothing to confirm; state it with set_mounted_tips",
                 settle_with=set_verb("mounted-tips"),
             )
-        if mounted.gaps & GAPS_THAT_LOST_WORK:
+        if any_lost_work(mounted.gaps):
             raise WorkLostError(
-                f"a stop, a timeout or a failure cut off a command that may have moved tips on "
-                f"{device_name!r}, so agreeing with this read would write down a "
+                f"{device_name!r}: {why_work_was_lost(mounted.gaps)}, so agreeing with this read would write down a "
                 f"head that may be carrying more than it says; look at the head "
                 f"and state it with set_mounted_tips",
                 settle_with=set_verb("mounted-tips"),

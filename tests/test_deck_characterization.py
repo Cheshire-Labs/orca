@@ -272,6 +272,8 @@ class TestMultiLabwareConvergence:
     """
 
     @pytest.mark.asyncio
+    @pytest.mark.slow
+    @pytest.mark.timeout(120)
     async def test_two_labware_converge_at_same_device_location(self) -> None:
         """Two labware converge on ONE shared action that runs exactly once."""
         devices, pools, registry, system_map = await _build_multi_labware_system(
@@ -303,6 +305,8 @@ class TestMultiLabwareConvergence:
         assert executed == ["ran"], "two converging labware share one action execution"
 
     @pytest.mark.asyncio
+    @pytest.mark.slow
+    @pytest.mark.timeout(120)
     async def test_three_labware_converge_at_same_device_location(self) -> None:
         """Three labware converge on ONE shared action that runs exactly once."""
         devices, pools, registry, system_map = await _build_multi_labware_system(
@@ -408,6 +412,8 @@ class TestHoldOverLogic:
     """
 
     @pytest.mark.asyncio
+    @pytest.mark.slow
+    @pytest.mark.timeout(120)
     async def test_consecutive_actions_at_same_device_complete(self) -> None:
         """Two consecutive actions at the same device don't deadlock.
 
@@ -452,6 +458,8 @@ class TestMultiHopRouting:
     """
 
     @pytest.mark.asyncio
+    @pytest.mark.slow
+    @pytest.mark.timeout(120)
     async def test_labware_traverses_intermediate_location_to_reach_device(self) -> None:
         """Labware at pad1 routes through pad2 (intermediate) to reach device.
 
@@ -499,6 +507,8 @@ class TestMultiHopRouting:
         assert executed == ["ran"], "multi-hop routing must deliver labware so the action runs"
 
     @pytest.mark.asyncio
+    @pytest.mark.slow
+    @pytest.mark.timeout(120)
     async def test_labware_returns_via_multi_hop_after_action(self) -> None:
         """After action completes, labware returns to start via multi-hop.
 

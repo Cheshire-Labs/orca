@@ -34,6 +34,7 @@ from typing import Literal
 from orca.cli import output
 from orca.cli.daemon_client import DaemonLoadingClient
 from orca.cli.client import OrcaClient
+from orca.cli.shared import STATE
 from orca.cli.control_plane import (
     ENV_CLOUD_API_KEY,
     BackendNotResolvedError,
@@ -226,7 +227,6 @@ def _resolve_or_fail() -> BackendName:
     signal) maps to EXIT_NOT_CONNECTED so scripts can distinguish it from
     EXIT_USAGE (bad --backend value, missing creds after explicit cloud).
     """
-    from orca.cli.app import STATE
     try:
         return resolve_backend(STATE.backend)
     except BackendNotResolvedError as exc:

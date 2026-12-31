@@ -9,6 +9,7 @@ run's 83 lifecycle events all showed. The bridge must carry ALL THREE emit
 sites: ``ThreadContext.emit``, ``MethodContext.emit``, ``ActionContext.emit``.
 """
 
+import pytest
 from orca.config import OrcaConfig
 from collections.abc import AsyncGenerator
 
@@ -37,6 +38,9 @@ from tests.memory_activity import memory_ops_store, memory_runtime, memory_varia
 from tests.memory_activity import memory_unsaved_positions
 from tests.labware_catalog import bundled_labware_catalog
 from tests.memory_activity import memory_labware_service
+
+
+pytestmark = [pytest.mark.slow, pytest.mark.timeout(120)]
 
 
 async def _run_emitting_workflow(collector: CollectorSink) -> str:

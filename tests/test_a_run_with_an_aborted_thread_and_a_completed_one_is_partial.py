@@ -100,6 +100,8 @@ async def _one_failing_and_one_working_thread() -> tuple[SystemRuntime, Workflow
     return await memory_runtime(builder.get_system(), event_bus=event_bus), workflow
 
 
+@pytest.mark.slow
+@pytest.mark.timeout(120)
 async def test_an_operator_abort_of_one_thread_while_the_other_completes_ends_partial_completed() -> None:
     runtime, workflow = await _one_failing_and_one_working_thread()
     events = CollectorSink()

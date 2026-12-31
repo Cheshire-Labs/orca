@@ -19,7 +19,7 @@ _SRC = Path(orca.__file__).resolve().parent
 # A new package here is a decision about what orca-core is. Adding a
 # name to this set is that decision, in a diff the owner reads.
 _PACKAGES_IN_ORCA_CORE = {
-    "api", "cli", "daemon", "devices", "driver_management", "events", "gateway", "modes",
+    "api", "cli", "daemon", "device_commands", "devices", "driver_management", "events", "gateway", "modes",
     "operations", "plugins", "resource_models", "runtime", "sdk", "spawn", "state",
     "system", "variables", "workflow_models",
 }
@@ -317,8 +317,8 @@ def test_the_reach_in_scan_fires_on_a_call_and_not_on_a_mention() -> None:
     assert _reaches_out_of_place("system/x.py", "async with mover.reach_into(site, 'pick'):\n    pass\n") == [
         "system/x.py:1",
     ]
-    assert _reaches_out_of_place("gateway/operator_commands.py", "with reaching_in(name):\n    pass\n") == [
-        "gateway/operator_commands.py:1",
+    assert _reaches_out_of_place("runtime/operator/commands.py", "with reaching_in(name):\n    pass\n") == [
+        "runtime/operator/commands.py:1",
     ]
     assert _reaches_out_of_place("resource_models/transporter_base.py", "with reaching_in(name):\n    pass\n") == []
     assert _reaches_out_of_place(

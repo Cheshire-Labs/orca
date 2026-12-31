@@ -4,9 +4,9 @@ Sibling of `Remote*Driver` in `remote_drivers.py` for the device side.
 Built by `RemoteDeviceFactory`, one per orca-core `Transporter`.
 
 The driver is a pure wire-forwarder. orca-core's `Transporter.pick` /
-`.place` resolve the destination teachpoint name + walk the gateway
-chain BEFORE dispatching here; the driver receives a fully-resolved
-`Teachpoint` plus an already-walked `gateway_path` list and forwards
+`.place` resolve the destination teachpoint name BEFORE dispatching
+here, and the caller passes the way in and out; the driver receives a fully-resolved
+`Teachpoint` plus its already-resolved `way_in` and `way_out` and forwards
 the payload over the WebSocket without consulting any store.
 
 Why this is its own module instead of a class in `remote_drivers.py`:
@@ -24,7 +24,7 @@ from typing import ClassVar, Dict
 from pydantic import JsonValue
 
 from cheshire_drivers.interfaces import ITransporterDriver
-from orca.gateway.gateway_backed_driver import GatewayBackedDriver
+from orca.device_commands.gateway_backed_driver import GatewayBackedDriver
 from cheshire_drivers.teachpoints import CartesianCoordinates, JointCoordinates
 from cheshire_drivers.homing_models import HomeRequest
 from cheshire_drivers.transporter_models import (
@@ -52,8 +52,8 @@ from cheshire_drivers.transporter_models import (
 
 from orca.modes.run_modes import current_execution_id
 
-from orca.gateway.controller.command_kind import CommandKind
-from orca.gateway.controller.controller import IDeviceController
+from orca.device_commands.command_kind import CommandKind
+from orca.device_commands.gateway_interfaces import IDeviceController
 from orca.gateway.remote_drivers import ModeResolver
 
 logger = logging.getLogger(__name__)
@@ -69,7 +69,7 @@ class RemoteTransporterDriver(GatewayBackedDriver, ITransporterDriver):
     device's sim or live setting without rebuilding.
 
     For pick / place / move_to_coords the driver expects a
-    fully-resolved `Teachpoint` (and optional `gateway_path`) on the
+    fully-resolved `Teachpoint` (and its `way_in` and `way_out`) on the
     request -- the orca-core `Transporter` does the server-side
     resolution before dispatching.
     """
@@ -146,7 +146,7 @@ class RemoteTransporterDriver(GatewayBackedDriver, ITransporterDriver):
         sends a smaller payload (just `teachpoint`) and is NOT routed through
         this helper -- the wire shape is genuinely different because
         `MoveToCoordsRequest` does not carry `labware_type`,
-        `gateway_path`, or `expected_labware` (its `_StrictModel` base would
+        `way_in`, `way_out`, or `expected_labware` (its `_StrictModel` base would
         reject them).
 
         The device bridge reads the dict through the command table's request
@@ -158,7 +158,8 @@ class RemoteTransporterDriver(GatewayBackedDriver, ITransporterDriver):
         return {
             "teachpoint": request.teachpoint.to_dict(),
             "labware_type": request.labware_type,
-            "gateway_path": [wp.to_dict() for wp in request.gateway_path],
+            "way_in": [wp.to_dict() for wp in request.way_in],
+            "way_out": [wp.to_dict() for wp in request.way_out],
             "expected_labware": (
                 request.expected_labware.model_dump()
                 if request.expected_labware is not None

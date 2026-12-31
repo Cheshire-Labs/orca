@@ -5,6 +5,7 @@ the discharge and the reuse-bind each raise to their caller. Every other holder 
 plate's saves commit in the order the ledger took them.
 """
 
+from cheshire_drivers.plate_side import PlateOrientation, PlateSide
 import asyncio
 
 from unittest.mock import AsyncMock, MagicMock
@@ -12,7 +13,7 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 
 from orca.config import OrcaConfig
-from orca.gateway.controller.exceptions import CommandNotSavedError
+from orca.device_commands.exceptions import CommandNotSavedError
 from orca.resource_models.command_effects import arm_pick, arm_place, device_move
 from orca.resource_models.labware import LabwareInstance
 from orca.resource_models.labware_directory import LabwareDirectory, LabwarePlacements
@@ -70,9 +71,14 @@ class _Database:
     async def get_by_position(self, position_id: str) -> LabwareInstance | None:
         return await self._service.get_by_position(position_id)
 
-    async def update_location(self, labware_id: str, position_id: str) -> None:
+    async def update_location(
+        self, labware_id: str, position_id: str, orientation: PlateOrientation = PlateOrientation(),
+    ) -> None:
         self._refuse_while_down()
-        await self._service.update_location(labware_id, position_id)
+        await self._service.update_location(labware_id, position_id, orientation)
+
+    async def get_orientation(self, labware_id: str) -> PlateOrientation:
+        return await self._service.get_orientation(labware_id)
 
     async def clear_location(self, labware_id: str) -> None:
         self._refuse_while_down()
@@ -150,14 +156,14 @@ async def test_a_place_onto_a_pad_the_record_already_fills_writes_nothing_and_fa
     pipeline = runtime.system.command_pipeline
     await pipeline.run(
         "robot1", "pick_at_coords", _sent, _recorded,
-        statement=arm_pick(robot, pad1, carried), checks=(), params=None,
+        statement=arm_pick(robot, pad1, carried, held_at=PlateOrientation.in_a_gripper(PlateSide.COLUMN_1)), checks=(), params=None,
         execution_id=None, events=None, carries_out=None,
     )
 
     with pytest.raises(CommandNotSavedError, match="pad2 already holds"):
         await pipeline.run(
             "robot1", "place_at_coords", _sent, _recorded,
-            statement=arm_place(robot, pad2, carried, pad1), checks=(), params=None,
+            statement=arm_place(robot, pad2, carried, pad1, orientation=PlateOrientation()), checks=(), params=None,
             execution_id=None, events=None, carries_out=None,
         )
 
@@ -243,10 +249,12 @@ def _binding_workflow(runtime: SystemRuntime, database: _Database, start: Locati
     workflow._labware_service = database
     workflow._system = runtime.system
     workflow._workflow = MagicMock(id="exec-bind")
+    workflow._thread_manager = MagicMock(threads=[])
     template = MagicMock()
     template.start_reuse_existing = True
     template.name = "plate_journey"
     template.start_location = start
+    template.start_locations = [start]
     template.labware_template.name = "plate_96"
     template.labware_template.create_instance = AsyncMock(side_effect=lambda: LabwareInstance("plate_96", "96_well"))
     return workflow, template
@@ -387,12 +395,14 @@ class _FirstMoveIsSlow(_Database):
         self.let_first_through = asyncio.Event()
         self._moves = 0
 
-    async def update_location(self, labware_id: str, position_id: str) -> None:
+    async def update_location(
+        self, labware_id: str, position_id: str, orientation: PlateOrientation = PlateOrientation(),
+    ) -> None:
         self._moves += 1
         if self._moves == 1:
             self.first_waiting.set()
             await self.let_first_through.wait()
-        await super().update_location(labware_id, position_id)
+        await super().update_location(labware_id, position_id, orientation)
 
 
 async def test_two_saves_of_one_plate_commit_in_the_order_the_ledger_took_them() -> None:
@@ -401,9 +411,9 @@ async def test_two_saves_of_one_plate_commit_in_the_order_the_ledger_took_them()
     jaws, pad = _pad(ledger, "jaws"), _pad(ledger, "pad1")
     plate = LabwareInstance("plate", "96_well")
 
-    picked = asyncio.create_task(placer.picked_up(plate, jaws))
+    picked = asyncio.create_task(placer.picked_up(plate, jaws, orientation=PlateOrientation.in_a_gripper(PlateSide.COLUMN_1)))
     await database.first_waiting.wait()
-    set_down = asyncio.create_task(placer.set_down(plate, pad, jaws))
+    set_down = asyncio.create_task(placer.set_down(plate, pad, jaws, orientation=PlateOrientation()))
     for _ in range(20):
         await asyncio.sleep(0)
     database.let_first_through.set()
@@ -421,9 +431,9 @@ async def test_a_save_cancelled_while_it_waits_its_turn_does_not_hold_up_the_nex
     jaws, pad = _pad(ledger, "jaws"), _pad(ledger, "pad1")
     plate = LabwareInstance("plate", "96_well")
 
-    picked = asyncio.create_task(placer.picked_up(plate, jaws))
+    picked = asyncio.create_task(placer.picked_up(plate, jaws, orientation=PlateOrientation.in_a_gripper(PlateSide.COLUMN_1)))
     await database.first_waiting.wait()
-    set_down = asyncio.create_task(placer.set_down(plate, pad, jaws))
+    set_down = asyncio.create_task(placer.set_down(plate, pad, jaws, orientation=PlateOrientation()))
     for _ in range(20):
         await asyncio.sleep(0)
     set_down.cancel()
@@ -431,7 +441,7 @@ async def test_a_save_cancelled_while_it_waits_its_turn_does_not_hold_up_the_nex
     database.let_first_through.set()
     await picked
 
-    await asyncio.wait_for(placer.confirmed(plate, pad), timeout=2)
+    await asyncio.wait_for(placer.confirmed(plate, pad, orientation=PlateOrientation()), timeout=2)
 
     assert database.store.get_location(plate.id) == "pad1"
 
@@ -464,9 +474,9 @@ async def test_a_set_down_cancelled_while_it_waits_its_turn_still_saves_where_th
     jaws, pad = _pad(ledger, "jaws"), _pad(ledger, "pad1")
     plate = LabwareInstance("plate", "96_well")
 
-    picked = asyncio.create_task(placer.picked_up(plate, jaws))
+    picked = asyncio.create_task(placer.picked_up(plate, jaws, orientation=PlateOrientation.in_a_gripper(PlateSide.COLUMN_1)))
     await database.first_waiting.wait()
-    set_down = asyncio.create_task(placer.set_down(plate, pad, jaws))
+    set_down = asyncio.create_task(placer.set_down(plate, pad, jaws, orientation=PlateOrientation()))
     for _ in range(20):
         await asyncio.sleep(0)
     set_down.cancel()
@@ -492,9 +502,9 @@ async def test_a_save_that_fails_after_its_caller_was_cancelled_is_reported() ->
     jaws, pad = _pad(ledger, "jaws"), _pad(ledger, "pad1")
     plate = LabwareInstance("plate", "96_well")
 
-    picked = asyncio.create_task(placer.picked_up(plate, jaws))
+    picked = asyncio.create_task(placer.picked_up(plate, jaws, orientation=PlateOrientation.in_a_gripper(PlateSide.COLUMN_1)))
     await database.first_waiting.wait()
-    set_down = asyncio.create_task(placer.set_down(plate, pad, jaws))
+    set_down = asyncio.create_task(placer.set_down(plate, pad, jaws, orientation=PlateOrientation()))
     for _ in range(20):
         await asyncio.sleep(0)
     set_down.cancel()
@@ -521,12 +531,14 @@ class _MovesWaitWhenAsked(_Database):
         self.hold: asyncio.Event | None = None
         self.held = asyncio.Event()
 
-    async def update_location(self, labware_id: str, position_id: str) -> None:
+    async def update_location(
+        self, labware_id: str, position_id: str, orientation: PlateOrientation = PlateOrientation(),
+    ) -> None:
         hold, self.hold = self.hold, None
         if hold is not None:
             self.held.set()
             await hold.wait()
-        await super().update_location(labware_id, position_id)
+        await super().update_location(labware_id, position_id, orientation)
 
 
 async def test_a_shutdown_returns_only_after_a_cancelled_moves_save_is_written() -> None:
@@ -541,9 +553,9 @@ async def test_a_shutdown_returns_only_after_a_cancelled_moves_save_is_written()
     release = asyncio.Event()
     database.hold = release
 
-    picked = asyncio.create_task(placer.picked_up(plate, jaws))
+    picked = asyncio.create_task(placer.picked_up(plate, jaws, orientation=PlateOrientation.in_a_gripper(PlateSide.COLUMN_1)))
     await database.held.wait()
-    set_down = asyncio.create_task(placer.set_down(plate, pad2, jaws))
+    set_down = asyncio.create_task(placer.set_down(plate, pad2, jaws, orientation=PlateOrientation()))
     for _ in range(20):
         await asyncio.sleep(0)
     set_down.cancel()
@@ -563,7 +575,7 @@ async def test_a_save_still_running_past_the_shutdown_limit_is_reported() -> Non
     jaws = _pad(ledger, "jaws")
     plate = LabwareInstance("plate", "96_well")
 
-    picked = asyncio.create_task(placer.picked_up(plate, jaws))
+    picked = asyncio.create_task(placer.picked_up(plate, jaws, orientation=PlateOrientation.in_a_gripper(PlateSide.COLUMN_1)))
     await database.first_waiting.wait()
     await placer.finish_saves(0.05)
 

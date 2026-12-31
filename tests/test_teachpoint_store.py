@@ -3,9 +3,9 @@ store-ownership contract.
 
 Post-Path-2 contract: the Transporter owns the teachpoint store and
 resolves names against it on every `pick`/`place` dispatch via
-`Transporter._resolve_teachpoint` / `_resolve_gateway_path`. Drivers
-receive fully-resolved Teachpoint payloads (plus pre-walked gateway
-paths) and never consult any store. `Transporter.get_teachpoints()`
+`Transporter._resolve_teachpoint`, and its saved gateways through
+`StoredArmPaths`. Drivers receive fully-resolved Teachpoint payloads (plus
+their way in and out) and never consult any store. `Transporter.get_teachpoints()`
 reads from the store via async `list()` for the System graph builder.
 
 Per-dispatch resolution behavior is exercised in
@@ -29,6 +29,7 @@ from orca.runtime.setup_file_stores import TeachpointFileStore
 from orca.runtime.teachpoint_service import TeachpointService
 from tests.test_helpers import make_transporter_with_driver
 from tests.setup_package import fresh_teachpoints, teachpoint_file, with_teachpoints
+from tests.arm_reach import pick_by_its_own_path
 
 
 class _RecordingDriver(SimTransporterDriver):
@@ -201,7 +202,7 @@ class TestTransporterStoreWiring:
         # built; a dispatch must still resolve it.
         await store.add(_tp("waste", x=77.0))
         await the_real_device_path().connect_built()
-        await transporter.pick(await _location_with_labware("waste"))
+        await pick_by_its_own_path(transporter, await _location_with_labware("waste"))
 
         assert len(driver.pick_calls) == 1
         request = driver.pick_calls[0]
@@ -216,7 +217,7 @@ class TestTransporterStoreWiring:
         ), store)
         await the_real_device_path().connect_built()
         with pytest.raises(ValueError, match="No teachpoint registered"):
-            await fresh.pick(await _location_with_labware("never_added"))
+            await pick_by_its_own_path(fresh, await _location_with_labware("never_added"))
 
     async def test_a_transporter_outside_a_build_has_no_teachpoints_attached(self) -> None:
         transporter = Transporter("arm")

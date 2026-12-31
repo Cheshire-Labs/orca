@@ -27,6 +27,7 @@ from orca.operations.wire_models import (
 )
 from orca.operations.device_models import DeckDisagreementDTO, MountedTipDTO
 from orca.state.mounted import HEAD96_POSITIONS
+from orca.state.records import Head
 from orca.modes.device_modes import DeviceMode
 
 app = typer.Typer(help="Device inventory and direct invocation.", no_args_is_help=True)
@@ -387,6 +388,10 @@ def release_hold(
              "Ignored when --to is given: a carrying thread is told to plan "
              "again, not stranded.",
     ),
+    turned: bool | None = typer.Option(
+        None, "--turned/--not-turned",
+        help="Whether the plate sits at --to half a turn from the site's reference way. Left out, it is not turned.",
+    ),
     reason: str = typer.Option(..., "--reason", help="Why (audit trail)."),
 ) -> None:
     """Free a mover the record says is holding a plate.
@@ -402,7 +407,7 @@ def release_hold(
     """
     client = get_client()
     result = client.release_mover_hold(
-        mover_name, reason, to_location=to, force=force,
+        mover_name, reason, to_location=to, force=force, turned=turned,
     )
     if result.discharged:
         output.info(
@@ -457,7 +462,7 @@ def mounted_tips(
     output.info(f"{name}: {result.provenance}")
     for tip in result.mounted:
         guessed = " (channel number inferred)" if tip.channel_is_inferred else ""
-        head = "96 head channel" if tip.head == "head96" else "channel"
+        head = "96 head channel" if tip.head is Head.HEAD96 else "channel"
         output.info(f"  {head} {tip.channel}: {tip.tip_rack} {tip.position}{guessed}")
 
 
@@ -478,12 +483,12 @@ def set_mounted_tips(
 
     Absolute: any channel you do not name is recorded as carrying nothing, on
     both heads. This writes Orca's record only; nothing sends it to the
-    driver. A vendor protocol runs only when the record says the head is empty.
+    driver. A vendor method sent to a live head runs only when the record says it is empty.
     """
     mounted = [_parse_mounted_tip(entry) for entry in tip]
     if head96 is not None:
         mounted += [
-            MountedTipDTO(channel=channel, tip_rack=head96, position=position, head="head96")
+            MountedTipDTO(channel=channel, tip_rack=head96, position=position, head=Head.HEAD96)
             for channel, position in enumerate(HEAD96_POSITIONS)
         ]
     client = get_client()

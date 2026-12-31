@@ -57,12 +57,12 @@ def _capture_events(event_bus: EventBus) -> list[tuple[str, ExecutionContext]]:
 
 
 def _slot_with_reject_policy(slot_key: str = "plate_z",
-                                  max_contributions: int = 1) -> LabwareSlot:
+                                  max_uses: int = 1) -> LabwareSlot:
     return LabwareSlot(
         slot_key=slot_key,
         labware_template_name=slot_key,
         policy=CapacityPolicy(
-            max_contributions=max_contributions,
+            max_uses=max_uses,
             overflow_action=OverflowAction.REJECT,
         ),
     )
@@ -91,7 +91,7 @@ class TestRejectStrategy:
         operator (and anyone reading logs) can act on it directly."""
         bus = EventBus()
         workflow = _StubWorkflowRef(bus)
-        slot = _slot_with_reject_policy("tips_384", max_contributions=4)
+        slot = _slot_with_reject_policy("tips_384", max_uses=4)
         method = _make_method("transfer_eluate")
 
         with pytest.raises(CapacityExceededError) as exc_info:
@@ -290,7 +290,7 @@ async def test_a_reject_slot_at_capacity_pauses_the_contributor_and_retry_tries_
     captured = _capture_events(bus)
     slot = LabwareSlot(
         slot_key="plate_r", labware_template_name="plate_r",
-        policy=CapacityPolicy(max_contributions=1, overflow_action=OverflowAction.REJECT),
+        policy=CapacityPolicy(max_uses=1, overflow_action=OverflowAction.REJECT),
     )
     with pytest.raises(CapacityExceededError) as refused:
         select_strategy(slot).on_overflow(slot, _make_method("m1"), _StubWorkflowRef(bus))

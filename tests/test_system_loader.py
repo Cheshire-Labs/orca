@@ -10,7 +10,7 @@ per-thread method-order and labware-journey assertions.
 
 import pytest
 
-from orca.sdk.build import SystemBuild
+from orca.runtime.system_build import SystemBuild
 from tests.example_builds import build_smc
 
 

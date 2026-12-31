@@ -39,7 +39,7 @@ import threading
 from typing import Iterator, Protocol, Tuple
 
 from orca.variables.deployment_profile import DeploymentProfile
-from orca.variables.errors import OptionValue, UndefinedVariableError
+from orca.variables.errors import OptionValue, UndefinedVariableError, VariableScopeNotFoundError
 from orca.variables.expression import evaluate_expression
 from orca.variables.resolution import (
     SubmissionOverride,
@@ -450,7 +450,7 @@ class VariableService(IVariableResolver):
         """
         with self._lock:
             if not self._store.has_execution(execution_id):
-                raise KeyError(f"Execution '{execution_id}' not found in variable store")
+                raise VariableScopeNotFoundError(execution_id)
             try:
                 fallthrough: VariableBinding | None = self._resolve_binding_locked(
                     name, execution_id,
@@ -506,7 +506,7 @@ class VariableService(IVariableResolver):
         answers drift apart, so both callers come through here.
         """
         if not self._store.has_execution(execution_id):
-            raise KeyError(f"Execution '{execution_id}' not found in variable store")
+            raise VariableScopeNotFoundError(execution_id)
 
         if submission_id is not None:
             if self._store.has_submission_value(execution_id, submission_id, name):
@@ -564,7 +564,7 @@ class VariableService(IVariableResolver):
     def set(self, name: str, value: OptionValue, execution_id: str) -> None:
         with self._lock:
             if not self._store.has_execution(execution_id):
-                raise KeyError(f"Execution '{execution_id}' not found in variable store")
+                raise VariableScopeNotFoundError(execution_id)
             defn = self._find_definition(name, execution_id)
             if defn is not None:
                 value = defn.validate_value(name, value)
@@ -575,7 +575,7 @@ class VariableService(IVariableResolver):
     ) -> None:
         with self._lock:
             if not self._store.has_execution(execution_id):
-                raise KeyError(f"Execution '{execution_id}' not found in variable store")
+                raise VariableScopeNotFoundError(execution_id)
             defn = self._find_definition(name, execution_id)
             if defn is not None:
                 value = defn.validate_value(name, value)
@@ -584,7 +584,7 @@ class VariableService(IVariableResolver):
     def unset(self, name: str, execution_id: str) -> None:
         with self._lock:
             if not self._store.has_execution(execution_id):
-                raise KeyError(f"Execution '{execution_id}' not found in variable store")
+                raise VariableScopeNotFoundError(execution_id)
             self._store.pop_execution_value(execution_id, name)
 
     def unset_submission(
@@ -593,7 +593,7 @@ class VariableService(IVariableResolver):
         """Drop one submission's override so it falls through to the layers below."""
         with self._lock:
             if not self._store.has_execution(execution_id):
-                raise KeyError(f"Execution '{execution_id}' not found in variable store")
+                raise VariableScopeNotFoundError(execution_id)
             self._store.pop_submission_value(execution_id, submission_id, name)
 
     def set_global(self, name: str, value: OptionValue) -> None:
@@ -616,7 +616,7 @@ class VariableService(IVariableResolver):
         """
         with self._lock:
             if not self._store.has_execution(execution_id):
-                raise KeyError(f"Execution '{execution_id}' not found in variable store")
+                raise VariableScopeNotFoundError(execution_id)
             for key, value in profile.variables.items():
                 defn = self._find_definition(key, execution_id)
                 if defn is not None:

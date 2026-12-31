@@ -20,7 +20,7 @@ from tests.sdk_features.kit import (
 )
 from tests.test_helpers import let_the_loop_run
 
-pytestmark = [pytest.mark.asyncio, pytest.mark.timeout(120)]
+pytestmark = [pytest.mark.asyncio, pytest.mark.timeout(120), pytest.mark.slow]
 
 
 def _branch_with_timeout(choices: dict[str, MethodTemplate]) -> IMethodTemplate:

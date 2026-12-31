@@ -23,7 +23,7 @@ from tests.sdk_features.kit import (
 from tests.sdk_features.pool_world import PINNED, POOLED, pool_workflow
 from tests.test_helpers import let_the_loop_run, wait_until
 
-pytestmark = [pytest.mark.asyncio, pytest.mark.timeout(120)]
+pytestmark = [pytest.mark.asyncio, pytest.mark.timeout(120), pytest.mark.slow]
 
 def _shaker_in(history: list[str]) -> list[str]:
     return [name for name in ("shaker_1", "shaker_2") if any(h.split("/")[0] == name for h in history)]

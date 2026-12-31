@@ -15,7 +15,8 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 from cheshire_drivers.driver_introspection import MethodInfo
 
-from orca.gateway.operator_commands import OperatorDeviceCommands
+from orca.runtime.operator.commands import OperatorDeviceCommands
+from orca.operations.error_mapping import error_label
 from tests.named_commands import named_commands
 from orca.operations.operator_device import BatchCommand, run_batch
 from tests.gateway._control_scope import stub_control_scope
@@ -23,12 +24,12 @@ from orca.gateway.controller import DeviceController
 from orca.gateway.websocket.manager import ConnectionManager
 from tests.gateway_parts import gateway_with, new_controller
 from orca.runtime.audit_store import audit_entry_of
-from orca.gateway.controller.exceptions import (
+from orca.device_commands.exceptions import (
     CommandTimeoutError,
     ConfirmationRequiredError,
     DeviceOfflineError,
 )
-from orca.gateway.registry.snapshot import DeviceSnapshot
+from orca.device_commands.snapshot import DeviceSnapshot
 from orca.modes.run_modes import WorkflowRunMode
 
 
@@ -255,15 +256,16 @@ class TestBatchConfirm:
         stub_control_scope(monkeypatch)
 
         runner = OperatorDeviceCommands(
-            gateway_with(controller=controller, tracker=mock_registry), lambda: None)
-        results, failed_at, _ = await run_batch(
+            gateway_with(controller=controller, tracker=mock_registry), lambda: None, error_label)
+        ran = await run_batch(
             named_commands(runner, "pf400_1"), [BatchCommand(command="set_power", params={"enable": False})],
             stop_on_error=True, reason=None,
         )
 
-        assert failed_at == 0
-        assert results[0].error_type == "ConfirmationRequiredError"
-        assert "confirm" in (results[0].error or "")
+        assert ran.failed_at_index == 0
+        error = ran.results[0].error
+        assert error is not None and error.code == "confirmation_required"
+        assert "confirm" in error.message
 
     async def test_batch_carries_confirm_through_to_the_controller(
         self, mock_registry, controller, connection_manager,
@@ -277,14 +279,15 @@ class TestBatchConfirm:
         stub_control_scope(monkeypatch)
 
         runner = OperatorDeviceCommands(
-            gateway_with(controller=controller, tracker=mock_registry), lambda: None)
+            gateway_with(controller=controller, tracker=mock_registry), lambda: None, error_label)
         with patch.object(
             connection_manager, "send_to_client", AsyncMock(return_value=True),
         ):
-            results, _, _ = await run_batch(
+            ran = await run_batch(
                 named_commands(runner, "pf400_1"),
                 [BatchCommand(command="set_power", params={"enable": False}, timeout=0.05, confirm=True)],
                 stop_on_error=True, reason=None,
             )
 
-        assert results[0].error_type == "CommandTimeoutError"
+        error = ran.results[0].error
+        assert error is not None and error.code == "timeout"

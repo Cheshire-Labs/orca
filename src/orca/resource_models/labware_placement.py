@@ -18,17 +18,22 @@ import asyncio
 import logging
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterable
 from contextlib import asynccontextmanager
+from dataclasses import dataclass
 from enum import Enum
 from typing import Protocol
 
+from cheshire_drivers.plate_side import DEFAULT_GRIPPER_AT, PlateOrientation, PlateSide
+from pydantic import JsonValue
 from typing_extensions import Self
 
+from orca.operator_error import ErrorCode, FaultError, InvalidRequestError
 from orca.resource_models.device_error import SlotOccupiedError
 from orca.resource_models.labware import LabwareInstance
 from orca.resource_models.labware_location_service import ArrivalMechanism, ILabwareLocationService
 from orca.resource_models.labware_service_interface import ILabwareService
 from orca.resource_models.labware_staging_bridge import LabwareStagingBridge
 from orca.resource_models.location import Location
+from orca.resource_models.orientation_rules import refuse_unless_allowed
 from orca.resource_models.resources import ILabwareStateHolder
 
 logger = logging.getLogger(__name__)
@@ -55,16 +60,21 @@ class RebuildDeck(Protocol):
     async def __call__(self, device_location: Location) -> None: ...
 
 
-class PositionNotSavedError(Exception):
+class PositionNotSavedError(FaultError):
     """The ledger has the labware's new position, and saving it to the labware service failed.
 
     A restart would bring the labware back where the database last had it. ``labware_id`` is None when every
     labware's saved position was being cleared.
     """
 
+    code = ErrorCode.POSITION_NOT_SAVED
+
     def __init__(self, message: str, labware_id: str | None) -> None:
         super().__init__(message)
         self.labware_id = labware_id
+
+    def extras(self) -> dict[str, JsonValue]:
+        return {"labware_id": self.labware_id}
 
     @classmethod
     def of(cls, labware: LabwareInstance, cause: Exception) -> Self:
@@ -163,6 +173,55 @@ class Relocation(Enum):
     RESTATED = "restated"
 
 
+class OrientationStatedForTheOtherKindOfPlaceError(InvalidRequestError, ValueError):
+    """``turned`` stated for a gripper, or ``held_by`` for a site."""
+
+    code = ErrorCode.VALIDATION_ERROR
+
+
+class NoSidesError(InvalidRequestError, ValueError):
+    """``turned`` asked of labware with no sides, such as a tube."""
+
+    code = ErrorCode.VALIDATION_ERROR
+
+    def __init__(self, labware_name: str) -> None:
+        super().__init__(f"{labware_name} has no sides, so it is never turned. Leave turned out.")
+
+
+@dataclass(frozen=True)
+class OrientationStatement:
+    """What a person said about which way round a plate is: ``turned`` at a site, ``held_by`` in a gripper."""
+
+    turned: bool | None = None
+    held_by: PlateSide | None = None
+
+
+def stated_orientation(labware: LabwareInstance, at: Location, statement: OrientationStatement) -> PlateOrientation:
+    """Which way round a person's statement puts ``labware`` at ``at``.
+
+    At a site it is not turned unless they say so; in a gripper it is held by COLUMN_1 unless they name the side.
+    Raises OrientationNotAllowedError for a plate stated turned where the site does not allow it.
+    """
+    turned, held_by = statement.turned, statement.held_by
+    if at.is_a_gripper:
+        if turned is not None:
+            raise OrientationStatedForTheOtherKindOfPlaceError(
+                f"{at.position_id} is a gripper, and a plate in a gripper is held by a side, not turned. "
+                f"Leave turned out, and name the side with held_by."
+            )
+        return PlateOrientation.in_a_gripper(DEFAULT_GRIPPER_AT if held_by is None else held_by)
+    if held_by is not None:
+        raise OrientationStatedForTheOtherKindOfPlaceError(
+            f"{at.position_id} is a site, and a plate at a site is turned or not, not held by a side. "
+            f"Leave held_by out, and say turned."
+        )
+    if turned and not labware.has_sides:
+        raise NoSidesError(labware.name)
+    orientation = PlateOrientation.at_a_site(turned=bool(turned))
+    refuse_unless_allowed(labware, at, orientation)
+    return orientation
+
+
 class LabwarePlacer:
     def __init__(
         self,
@@ -243,13 +302,22 @@ class LabwarePlacer:
             return
         logger.error("writing where %s is failed after its caller was cancelled: %s", labware.name, error)
 
-    async def _save(self, labware: LabwareInstance, at: Location) -> None:
+    def _saving(self, labware: LabwareInstance, at: Location) -> Callable[[], Awaitable[None]]:
+        """The save of where ``labware`` is now. Its orientation is read here, so a later move cannot change it."""
+        orientation = self._location_service.orientation_of(labware)
+        return lambda: self._save(labware, at, orientation)
+
+    async def _save(self, labware: LabwareInstance, at: Location, orientation: PlateOrientation) -> None:
         try:
             if await self._labware_service.get_by_id(labware.id) is None:
                 await self._labware_service.register(labware)
-            await self._labware_service.update_location(labware.id, at.position_id)
+            await self._labware_service.update_location(labware.id, at.position_id, orientation)
         except Exception as cause:
             raise PositionNotSavedError.of(labware, cause) from cause
+
+    def _turned(self, labware: LabwareInstance, orientation: PlateOrientation | None) -> bool:
+        """Record the orientation a caller states. A caller that states none leaves it as it is."""
+        return orientation is not None and self._location_service.turn(labware, orientation)
 
     async def _save_departure(self, labware: LabwareInstance) -> None:
         try:
@@ -257,8 +325,13 @@ class LabwarePlacer:
         except Exception as cause:
             raise PositionNotSavedError.of_departure(labware, cause) from cause
 
-    async def arrived(self, labware: LabwareInstance, at: Location, how: Arrival) -> None:
+    async def arrived(
+        self, labware: LabwareInstance, at: Location, how: Arrival, *, orientation: PlateOrientation | None = None,
+    ) -> None:
         """``labware`` is at ``at``. ``how`` it got there decides what is written, and in what order.
+
+        ``orientation`` is which way round it is there: an operator's statement (see ``stated_orientation``), or
+        the value saved before a restart. Left out, the labware keeps the one it has.
 
         - PLACED: a register, or the engine putting back a plate it knows of. The slot, then the device, which
           gives the slot back if it refuses, then the ledger.
@@ -294,6 +367,7 @@ class LabwarePlacer:
             changed = self._location_service.reset(labware, at)
         else:
             changed = self._location_service.update(labware, at)
+        changed = self._turned(labware, orientation) or changed
         if how is Arrival.RESTORED:
             self._restored_at[labware.id] = self._last_written(labware)
             return
@@ -303,9 +377,13 @@ class LabwarePlacer:
             if how in (Arrival.STATED, Arrival.RESTATED):
                 await self._other_worlds_go_stale()
         if changed:
-            await self._then_save(labware, lambda: self._save(labware, at), others)
+            await self._then_save(labware, self._saving(labware, at), others)
         else:
             await others()
+
+    def orientation_of(self, labware: LabwareInstance) -> PlateOrientation:
+        """Which way round the labware is where the record has it: turned or not at a site, the side held in a mover's jaws."""
+        return self._location_service.orientation_of(labware)
 
     def present_position_of(self, labware: LabwareInstance) -> str | None:
         """Where the record has ``labware`` now, or None when it has no present position."""
@@ -337,10 +415,11 @@ class LabwarePlacer:
         """
         at.initialize_labware(labware)
 
-    async def confirmed(self, labware: LabwareInstance, at: Location) -> None:
-        """Someone says ``labware`` is where the record already has it. Nothing moves; the saved position is
-        written again, which stamps when it was last confirmed."""
-        await self._then_save(labware, lambda: self._save(labware, at))
+    async def confirmed(self, labware: LabwareInstance, at: Location, *, orientation: PlateOrientation) -> None:
+        """Someone says ``labware`` is where the record already has it, sitting as ``orientation`` says.
+        Nothing moves; the saved position is written again, which stamps when it was last confirmed."""
+        self._turned(labware, orientation)
+        await self._then_save(labware, self._saving(labware, at))
 
     def expected(self, labware: LabwareInstance, at: Location, mechanism: ArrivalMechanism) -> None:
         """``labware`` belongs at ``at`` and has not arrived."""
@@ -389,6 +468,22 @@ class LabwarePlacer:
         else:
             await others()
 
+    @staticmethod
+    async def clear_every_saved_position(labware: ILabwareService) -> list[str]:
+        """Clear every labware's saved position, keeping its row. Returns the ids it cleared."""
+        cleared: list[str] = []
+        try:
+            saved = await labware.list_active_locations()
+        except Exception as cause:
+            raise PositionNotSavedError.of_every_labware(cause) from cause
+        for labware_id, _position_id in saved:
+            try:
+                await labware.clear_location(labware_id)
+            except Exception as cause:
+                raise PositionNotSavedError.of_every_labware(cause) from cause
+            cleared.append(labware_id)
+        return cleared
+
     async def cleared_all(self, locations: Iterable[Location], holders: Iterable[ILabwareStateHolder]) -> list[str]:
         """Every labware left the system at once: the panic clear. Returns the ids whose saved position it cleared.
 
@@ -398,7 +493,7 @@ class LabwarePlacer:
         operator reaches for when a device is down. Every world is then marked, so a skipped one is rebuilt later.
         """
         self._location_service.clear_all()
-        cleared = await self._clear_every_saved_position()
+        cleared = await self.clear_every_saved_position(self._labware_service)
         for location in locations:
             # A bridge keeps a loaded list beside the slot, so emptying slots can miss a plate a device holds.
             if isinstance(location.resource, LabwareStagingBridge):
@@ -409,20 +504,6 @@ class LabwarePlacer:
             except Exception as exc:
                 logger.warning("clear-all could not reset the labware state of %s: %s", holder.name, exc)
         await self._every_world_goes_stale()
-        return cleared
-
-    async def _clear_every_saved_position(self) -> list[str]:
-        cleared: list[str] = []
-        try:
-            saved = await self._labware_service.list_active_locations()
-        except Exception as cause:
-            raise PositionNotSavedError.of_every_labware(cause) from cause
-        for labware_id, _position_id in saved:
-            try:
-                await self._labware_service.clear_location(labware_id)
-            except Exception as cause:
-                raise PositionNotSavedError.of_every_labware(cause) from cause
-            cleared.append(labware_id)
         return cleared
 
     async def jaws_released(self, mover: ILabwareStateHolder) -> None:
@@ -437,8 +518,9 @@ class LabwarePlacer:
         """A liquid handler's driver lost its deck: it is told again everything the ledger places there."""
         await self._rebuild_deck(device_location)
 
-    async def picked_up(self, labware: LabwareInstance, jaws: Location) -> None:
-        """The labware is in the jaws. Called the instant the pick returns, under the site's device lock.
+    async def picked_up(self, labware: LabwareInstance, jaws: Location, *, orientation: PlateOrientation) -> None:
+        """The labware is in the jaws, held as ``orientation`` says. Called the instant the pick returns, under
+        the site's device lock.
 
         So its save never gains an `others` step: that takes every handler's lock inside the plate's turn, the
         opposite order, and would deadlock with an operator's relocate.
@@ -447,13 +529,14 @@ class LabwarePlacer:
         and the plate is already off the source when it does.
         """
         await jaws.place_labware(labware)
-        if self._location_service.update(labware, jaws):
-            await self._then_save(labware, lambda: self._save(labware, jaws))
+        changed = self._location_service.update(labware, jaws)
+        if self._turned(labware, orientation) or changed:
+            await self._then_save(labware, self._saving(labware, jaws))
 
     async def set_down(
-        self, labware: LabwareInstance, at: Location, jaws: Location,
+        self, labware: LabwareInstance, at: Location, jaws: Location, *, orientation: PlateOrientation,
     ) -> None:
-        """The labware is out of the jaws and at ``at``.
+        """The labware is out of the jaws and at ``at``, sitting as ``orientation`` says.
 
         When the record already has another labware at ``at``, nothing is written and ``SlotOccupiedError`` names it.
         """
@@ -461,13 +544,14 @@ class LabwarePlacer:
         if occupant is not None and occupant.id != labware.id:
             raise SlotOccupiedError(at.position_id, occupant.name, occupant.template_name)
         await jaws.dispose_labware(labware)
-        if self._location_service.update(labware, at):
-            await self._then_save(labware, lambda: self._save(labware, at))
+        changed = self._location_service.update(labware, at)
+        if self._turned(labware, orientation) or changed:
+            await self._then_save(labware, self._saving(labware, at))
 
     async def put_back(
-        self, labware: LabwareInstance, source: Location, jaws: Location,
+        self, labware: LabwareInstance, source: Location, jaws: Location, *, orientation: PlateOrientation,
     ) -> None:
-        """The transfer never happened: the labware is back on ``source``.
+        """The transfer never happened: the labware is back on ``source``, sitting as ``orientation`` says.
 
         For a mover whose driver carries the plate in one call, a refused place
         means nothing ever left the slot. The slot is written before the jaws
@@ -477,13 +561,18 @@ class LabwarePlacer:
         """
         await source.place_labware(labware)
         await jaws.dispose_labware(labware)
-        if self._location_service.update(labware, source):
-            await self._then_save(labware, lambda: self._save(labware, source))
+        changed = self._location_service.update(labware, source)
+        if self._turned(labware, orientation) or changed:
+            await self._then_save(labware, self._saving(labware, source))
 
     async def relocate(
         self, labware: LabwareInstance, source: Location, target: Location, how: Relocation,
+        *, orientation: PlateOrientation | None = None,
     ) -> None:
         """Move ``labware`` from one location to another, whole or not at all.
+
+        ``orientation`` is an operator's statement of which way round it is at the target. Left out, the labware
+        keeps the one it has: a device that moves a plate itself does not turn it.
 
         Both holders move before anything is projected. The projection reads the
         slots, so projecting a target while the source still holds the same
@@ -494,22 +583,25 @@ class LabwarePlacer:
         Every other run-mode world still holds the plate where it was, and that
         stale copy refuses the next command at that site, so those worlds are marked for a rebuild.
         """
+        started_at = self._location_service.orientation_of(labware)
         await target.place_labware(labware)
         try:
             await source.dispose_labware(labware)
             if how is not Relocation.BY_THE_DEVICE:
                 await self._project_labware(labware, target, source)
         except Exception:
+            # Leaving the target drops the labware's record, and its orientation with it.
             await target.dispose_labware(labware)
             await source.place_labware(labware)
+            self._location_service.turn(labware, started_at)
             raise
         if how is Relocation.RESTATED:
             changed = self._location_service.reset(labware, target)
         else:
             changed = self._location_service.update(labware, target)
-        if changed:
+        if self._turned(labware, orientation) or changed:
             await self._then_save(
-                labware, lambda: self._save(labware, target), self._other_worlds_go_stale,
+                labware, self._saving(labware, target), self._other_worlds_go_stale,
             )
         else:
             await self._other_worlds_go_stale()

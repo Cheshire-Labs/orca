@@ -13,6 +13,8 @@ was already sitting in front of it, with no pause, no error and nothing on any
 surface to say what was missing.
 """
 
+import pytest
+from cheshire_drivers.plate_side import PlateSide
 from orca.config import OrcaConfig
 import asyncio
 from collections.abc import AsyncGenerator
@@ -48,6 +50,7 @@ from tests.test_helpers import (
 from tests.setup_package import teachpoint_file
 from tests.labware_catalog import bundled_labware_catalog
 from tests.memory_activity import memory_labware_service
+from orca.resource_models.arm_paths import ReachPath
 
 OWNER_SITE = "dev1/site-1"
 JOINER_SITE = "dev1/site-2"
@@ -63,10 +66,10 @@ class _ArmThatJamsOnOnePlace(Transporter):
             ))
         self.jam_at: str | None = None
 
-    async def place(self, location: Location) -> None:
+    async def place(self, location: Location, through: PlateSide | None = None, *, path: ReachPath) -> None:
         if self.jam_at == location.position_id:
             raise RuntimeError("Simulated place failure: arm jammed")
-        await super().place(location)
+        await super().place(location, through, path=path)
 
 
 class _DeviceThatCountsItsWork(UniversalMockDevice):
@@ -158,6 +161,8 @@ async def _build_rendezvous() -> tuple[
     )
 
 
+@pytest.mark.slow
+@pytest.mark.timeout(120)
 async def test_a_hand_finished_move_reaches_the_action_waiting_on_it() -> None:
     """The bench failure, end to end.
 

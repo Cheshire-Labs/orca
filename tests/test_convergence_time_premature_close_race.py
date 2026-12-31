@@ -9,7 +9,7 @@ A's ``mid`` can terminate before group B's ``mid`` is spawned. At that instant n
 ``mid`` thread is live, so the direct-feeder check closes ``sink`` prematurely; the
 receiver drains and group B's later ``mid`` mints a SECOND receiver.
 
-The fix walks the ``contributes_to`` graph transitively: ``sink``'s feeders are
+The fix walks the ``uses`` graph transitively: ``sink``'s feeders are
 ``{mid, producer}``, so a live group-B ``producer`` (which will still spawn its
 ``mid``) holds the slot open.
 
@@ -87,8 +87,8 @@ async def _build_gated_convergence_system(
     """Three-level lineage: PER_GROUP ``producer`` -> auto-spawned PER_GROUP ``mid``
     -> SHARED_ACROSS_GROUPS BATCHABLE ``sink`` receiver.
 
-    ``producer`` contributes_to ``mid`` and spawns it via ``make_mid``; ``mid``
-    contributes_to ``sink`` and feeds it via ``make_sink``; ``sink`` loops
+    ``producer`` uses ``mid`` and spawns it via ``make_mid``; ``mid``
+    uses ``sink`` and feeds it via ``make_sink``; ``sink`` loops
     ``while ctx.has_more_work(): yield orca.join(...)`` then finishes. The
     producer's thread body awaits ``gate.wait_if_second()`` before yielding, so
     the second group's producer parks before it can spawn its mid.
@@ -175,7 +175,7 @@ async def _build_gated_convergence_system(
         start=producer_pad,
         end=waste,
         func=_producer_thread,
-        contributes_to=["mid"],
+        uses=["mid"],
     )
 
     async def _mid_thread(ctx: ThreadContext) -> AsyncGenerator[IMethodTemplate, None]:
@@ -186,7 +186,7 @@ async def _build_gated_convergence_system(
         start=mid_pad,
         end=waste,
         func=_mid_thread,
-        contributes_to=["sink"],
+        uses=["sink"],
     )
 
     async def _sink_thread(ctx: ThreadContext) -> AsyncGenerator[IMethodTemplate, None]:
@@ -335,15 +335,15 @@ async def test_convergence_shared_slot_survives_feeder_gap() -> None:
 def test_transitive_feeders_walks_full_lineage() -> None:
     """``transitive_feeders_for`` returns the whole upstream lineage, not just direct."""
     workflow = WorkflowTemplate("lineage")
-    workflow.add_thread(_dummy_thread("producer", contributes_to=["mid"]))
-    workflow.add_thread(_dummy_thread("mid", contributes_to=["sink"]))
-    workflow.add_thread(_dummy_thread("sink", contributes_to=[]))
+    workflow.add_thread(_dummy_thread("producer", uses=["mid"]))
+    workflow.add_thread(_dummy_thread("mid", uses=["sink"]))
+    workflow.add_thread(_dummy_thread("sink", uses=[]))
     assert workflow.transitive_feeders_for("sink") == frozenset({"mid", "producer"})
     assert workflow.transitive_feeders_for("mid") == frozenset({"producer"})
     assert workflow.transitive_feeders_for("producer") == frozenset()
 
 
-def _dummy_thread(name: str, contributes_to: list[str]) -> ThreadTemplate:
+def _dummy_thread(name: str, uses: list[str]) -> ThreadTemplate:
     async def _fn(ctx: ThreadContext) -> AsyncGenerator[IMethodTemplate, None]:
         if False:
             yield  # pragma: no cover - never runs; satisfies async-generator typing
@@ -353,16 +353,16 @@ def _dummy_thread(name: str, contributes_to: list[str]) -> ThreadTemplate:
         start=f"{name}_pad",
         end=f"{name}_pad",
         func=_fn,
-        contributes_to=contributes_to,
+        uses=uses,
     )
 
 
 def test_transitive_feeders_excludes_receiver_in_cycle() -> None:
-    """A contributes_to cycle must not put the receiver in its own feeder set, and
+    """A ``uses`` cycle must not put the receiver in its own feeder set, and
     the walk must terminate (the test completing at all proves termination).
     """
     workflow = WorkflowTemplate("cycle")
-    workflow.add_thread(_dummy_thread("X", contributes_to=["Y"]))
-    workflow.add_thread(_dummy_thread("Y", contributes_to=["X"]))
+    workflow.add_thread(_dummy_thread("X", uses=["Y"]))
+    workflow.add_thread(_dummy_thread("Y", uses=["X"]))
     assert workflow.transitive_feeders_for("X") == frozenset({"Y"})
     assert workflow.transitive_feeders_for("Y") == frozenset({"X"})

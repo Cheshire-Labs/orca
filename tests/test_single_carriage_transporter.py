@@ -20,7 +20,9 @@ import pytest
 from orca.config import ReservationConfig
 from orca.resource_models.labware import LabwareInstance
 from orca.resource_models.location import Location
+from cheshire_drivers.transporter_models import MoveToCoordsRequest
 from orca.resource_models.plate_pad import PlatePad
+from orca.resource_models.transporter import Transporter
 from orca.system.reservation_manager.location_reservation import LocationReservation
 from orca.workflow_models.actions.move_handler import (
     MoveActionCollectionReservationRequest,
@@ -46,6 +48,7 @@ from tests.test_helpers import (
     create_test_device,
     create_test_transporter,
 )
+from orca.resource_models.arm_paths import NO_WAYPOINTS
 
 
 def _bridge_pads() -> dict[str, PlatePad]:
@@ -819,3 +822,57 @@ class TestCorridorHoldTracking:
         assert "thread_gone" not in handler._corridor_holds, (
             "an entry with no live holds is a zombie; recording must prune it"
         )
+
+
+class TestThePadIsAtTheStationBeforeAPlace:
+    """A translator is one pad sliding between its stations: before an arm places on a station, the pad is slid there
+    unless Orca's record already has it there."""
+
+    async def _bridge(self, monkeypatch: pytest.MonkeyPatch) -> tuple[Transporter, SystemMap, list[str]]:
+        translator = create_test_transporter("translator_1", ["t1_start", "t1_end"], single_carriage=True)
+        arm = create_test_transporter("arm", ["pad_1", "t1_start", "t1_end"])
+        _registry, system_map = await create_simple_system_map([translator, arm], {}, _bridge_pads())
+        slid_to: list[str] = []
+
+        async def slide(request: MoveToCoordsRequest) -> None:
+            slid_to.append(request.teachpoint.position_id)
+
+        monkeypatch.setattr(translator.driver, "move_to_coords", slide)
+        return translator, system_map, slid_to
+
+    @pytest.mark.asyncio
+    async def test_the_pad_slides_to_the_station_an_arm_places_on_when_it_is_elsewhere(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        _translator, system_map, slid_to = await self._bridge(monkeypatch)
+        arm = Mock()
+        await system_map.get_location("t1_start").prepare_for_place(None, arm)
+        await system_map.get_location("t1_end").prepare_for_place(None, arm)
+
+        assert slid_to == ["t1_start", "t1_end"]
+
+    @pytest.mark.asyncio
+    async def test_nothing_moves_when_the_pad_is_already_at_the_station(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        translator, system_map, slid_to = await self._bridge(monkeypatch)
+        end = system_map.get_location("t1_end")
+        async with translator.reach_into(end, "pick"):
+            await translator._do_pick(end, None, NO_WAYPOINTS)
+        slid_to.clear()
+
+        await system_map.get_location("t1_end").prepare_for_place(None, Mock())
+
+        assert slid_to == []
+
+    @pytest.mark.asyncio
+    async def test_a_place_on_an_ordinary_pad_moves_no_translator(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        _translator, system_map, slid_to = await self._bridge(monkeypatch)
+
+        await system_map.get_location("pad_1").prepare_for_place(None, Mock())
+
+        assert slid_to == []
+
+    @pytest.mark.asyncio
+    async def test_the_translators_own_carry_does_not_slide_the_pad_ahead_of_it(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        translator, system_map, slid_to = await self._bridge(monkeypatch)
+
+        await system_map.get_location("t1_end").prepare_for_place(None, translator)
+
+        assert slid_to == []

@@ -7,8 +7,9 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 from pydantic import BaseModel
 
-from orca.gateway.operator_commands import OperatorDeviceCommands
-from orca.gateway.registry.snapshot import DeviceSnapshot
+from orca.runtime.operator.commands import OperatorDeviceCommands
+from orca.operations.error_mapping import error_label
+from orca.device_commands.snapshot import DeviceSnapshot
 from orca.modes.run_modes import WorkflowRunMode, current_run_mode
 from orca.operations.operator_device import TransporterPickPlateOperation, TransporterPlacePlateOperation
 from orca.operations.operator_device_models import PickPlateRequest, PlacePlateRequest
@@ -52,7 +53,7 @@ def _operator(bench: _Bench) -> OperatorDeviceCommands:
     )
     tracker = MagicMock()
     tracker.get_device = AsyncMock(return_value=snapshot)
-    return OperatorDeviceCommands(gateway_with(tracker=tracker, controller=MagicMock()), lambda: bench.runtime)
+    return OperatorDeviceCommands(gateway_with(tracker=tracker, controller=MagicMock()), lambda: bench.runtime, error_label)
 
 
 async def _refusal(send: Callable[[], Awaitable[object]]) -> OperationError:

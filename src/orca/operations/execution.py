@@ -30,12 +30,13 @@ they chose.
 from orca.operations.binding import RestBinding
 from typing import ClassVar, Literal
 from pydantic import BaseModel
-from orca.operations.error_codes import ErrorCode
+from orca.operator_error import ErrorCode
 from orca.operations.protocol import OperationError
 from orca.runtime.execution_record import ExecutionRecord
 from orca.runtime.status_models import ExecutionDetail
 from orca.runtime.runtime_interface import ISystemRuntime
-from orca.runtime.errors import SimSpeedupNotApplicableError
+from orca.resource_models.labware_location_service import LabwareNotTrackedError
+from orca.runtime.errors import ExecutionNotFoundError
 from orca.operations.execution_models import (
     CloseExecutionRequest,
     CloseExecutionResponse,
@@ -72,18 +73,9 @@ class CloseExecutionOperation:
         self._runtime = runtime
 
     async def run(self, req: CloseExecutionRequest) -> CloseExecutionResponse:
-        try:
-            result = self._runtime.submissions.close_execution(
-                req.execution_id, reason=req.reason, confirm=True,
-            )
-        except KeyError as exc:
-            raise OperationError.of(
-                ErrorCode.EXECUTION_NOT_FOUND,
-                f"execution {req.execution_id!r} not found",
-                execution_id=req.execution_id,
-            ) from exc
-        except RuntimeError as exc:
-            raise OperationError.of(ErrorCode.CONFLICT, str(exc)) from exc
+        result = self._runtime.submissions.close_execution(
+            req.execution_id, reason=req.reason, confirm=True,
+        )
         phase = result.phase.value if hasattr(result.phase, "value") else str(result.phase)
         return CloseExecutionResponse(
             execution_id=result.execution_id, phase=phase,
@@ -112,7 +104,7 @@ class ExecutionReader:
     async def detail(self, execution_id: str) -> GetExecutionDetailResponse | None:
         try:
             detail: ExecutionDetail | None = self._runtime.get_execution_detail(execution_id)
-        except KeyError:
+        except (ExecutionNotFoundError, LabwareNotTrackedError):
             detail = await self._terminal_detail_lookup(execution_id)
         if detail is None:
             return None
@@ -144,7 +136,7 @@ class ListExecutionsOperation:
         for exe in self._runtime.iter_executions():
             try:
                 detail = self._runtime.get_execution_detail(exe.id)
-            except KeyError:
+            except LabwareNotTrackedError:
                 # A live run whose labware was cleared by force has no position to report: its stored record is listed.
                 continue
             execs.append(GetExecutionDetailResponse.from_detail(detail).record())
@@ -193,16 +185,9 @@ class StopExecutionOperation:
         self._runtime = runtime
 
     async def run(self, req: StopExecutionRequest) -> StopExecutionResponse:
-        try:
-            outcome = await self._runtime.submissions.stop_execution(
-                req.execution_id, abort=req.confirm, reason=req.reason, confirm=True,
-            )
-        except KeyError as exc:
-            raise OperationError.of(
-                ErrorCode.EXECUTION_NOT_FOUND,
-                f"execution {req.execution_id!r} not found",
-                execution_id=req.execution_id,
-            ) from exc
+        outcome = await self._runtime.submissions.stop_execution(
+            req.execution_id, abort=req.confirm, reason=req.reason, confirm=True,
+        )
         status: Literal["armed", "aborted", "already_terminal"]
         if outcome.aborted:
             status = "aborted"
@@ -230,7 +215,7 @@ class StopExecutionOperation:
 # -- SetExecutionSimSpeedupOperation ------------------------------------------
 
 
-def _sim_speedup_message(speedup: float) -> str:
+def sim_speedup_message(speedup: float) -> str:
     if speedup == 1:
         return "real time"
     if speedup > 1:
@@ -247,34 +232,13 @@ class SetExecutionSimSpeedupOperation:
         self._runtime = runtime
 
     async def run(self, req: SetExecutionSimSpeedupRequest) -> SetExecutionSimSpeedupResponse:
-        try:
-            speedup = self._runtime.set_execution_sim_speedup(
-                req.execution_id, req.sim_speedup,
-            )
-        except KeyError as exc:
-            raise OperationError.of(
-                ErrorCode.EXECUTION_NOT_FOUND,
-                f"execution {req.execution_id!r} not found",
-                execution_id=req.execution_id,
-            ) from exc
-        except SimSpeedupNotApplicableError as exc:
-            raise OperationError.of(
-                ErrorCode.SIM_SPEEDUP_NOT_APPLICABLE,
-                str(exc),
-                reason=exc.reason,
-                execution_id=req.execution_id,
-            ) from exc
-        except ValueError as exc:
-            raise OperationError.validation_error(str(exc)) from exc
-        except RuntimeError as exc:
-            raise OperationError.of(
-                ErrorCode.CONFLICT,
-                str(exc), execution_id=req.execution_id,
-            ) from exc
+        speedup = self._runtime.set_execution_sim_speedup(
+            req.execution_id, req.sim_speedup,
+        )
         return SetExecutionSimSpeedupResponse(
             execution_id=req.execution_id,
             sim_speedup=speedup,
-            message=_sim_speedup_message(speedup),
+            message=sim_speedup_message(speedup),
         )
 
 
@@ -290,21 +254,9 @@ class RemoveExecutionOperation:
         self._runtime = runtime
 
     async def run(self, req: RemoveExecutionRequest) -> RemoveExecutionResponse:
-        try:
-            self._runtime.submissions.remove_execution(
-                req.execution_id, reason=req.reason, confirm=True,
-            )
-        except KeyError as exc:
-            raise OperationError.of(
-                ErrorCode.EXECUTION_NOT_FOUND,
-                f"execution {req.execution_id!r} not found",
-                execution_id=req.execution_id,
-            ) from exc
-        except (ValueError, RuntimeError) as exc:
-            raise OperationError.of(
-                ErrorCode.CONFLICT,
-                str(exc), execution_id=req.execution_id,
-            ) from exc
+        self._runtime.submissions.remove_execution(
+            req.execution_id, reason=req.reason, confirm=True,
+        )
         return RemoveExecutionResponse(execution_id=req.execution_id)
 
 

@@ -47,15 +47,15 @@ class TeachpointService:
         async with self._lock:
             return await self._store.list()
 
-    async def add(self, teachpoint: Teachpoint) -> None:
+    async def add(self, teachpoint: Teachpoint, *, waypoint: bool = False) -> None:
         validate_persistable_access(teachpoint)
         async with self._lock:
-            await self._store.add(teachpoint)
+            await self._store.add(teachpoint, waypoint=waypoint)
 
-    async def update(self, teachpoint: Teachpoint) -> None:
+    async def update(self, teachpoint: Teachpoint, *, waypoint: bool = False) -> None:
         validate_persistable_access(teachpoint)
         async with self._lock:
-            await self._store.update(teachpoint)
+            await self._store.update(teachpoint, waypoint=waypoint)
 
     async def delete(self, position_id: str) -> bool:
         async with self._lock:

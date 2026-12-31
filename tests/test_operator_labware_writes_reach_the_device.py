@@ -14,7 +14,7 @@ verbs did not.
 
 import pytest
 
-from orca.gateway.controller.exceptions import CommandExecutionError
+from orca.device_commands.exceptions import CommandExecutionError
 
 from cheshire_drivers import RecordingLiquidHandlerDriver
 from cheshire_drivers.liquid_handler_models import (

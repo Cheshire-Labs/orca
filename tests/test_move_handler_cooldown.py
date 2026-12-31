@@ -25,6 +25,7 @@ from orca.system.reservation_manager.interfaces import (
 from orca.system.reservation_manager.location_reservation import LocationReservation
 from orca.workflow_models.actions.move_handler import MoveHandler
 from orca.system.system_map import SystemMap
+from tests.plate_routes_for_tests import through_column_1
 from tests.test_helpers import (
     create_simple_system_map,
     create_test_device,
@@ -117,6 +118,9 @@ class _StubCoordinator(IThreadReservationCoordinator):
         raise NotImplementedError
 
     def note_cannot_yield(self, thread_id: str) -> None:
+        raise NotImplementedError
+
+    def stuck_with_no_yield(self, peer_waits: dict[str, list[set[str]]], waiting: set[str]) -> dict[str, set[str]]:
         raise NotImplementedError
 
     def release_reservations_for_threads(self, thread_ids: set[str]) -> list[str]:
@@ -316,7 +320,7 @@ async def test_paths_sharing_a_first_hop_collapse_to_one_move() -> None:
         ["pad_1", "pad_2", "shaker_1/slot_a"],
         ["pad_1", "pad_2", "shaker_1/slot_b"],
     ]
-    moves = handler._get_potential_move_actions(labware, paths)
+    moves = handler._get_potential_move_actions(labware, paths, through_column_1(paths))
 
     assert [m.target.position_id for m in moves] == ["pad_2"], (
         "paths sharing a first hop must yield ONE move for that hop"
@@ -358,8 +362,9 @@ async def test_parking_picker_avoids_a_physically_occupied_pad() -> None:
     # Blocked target must sit on neither candidate route: the scorer drops
     # every path containing blocked_location before scoring.
     blocked_move = handler._get_potential_move_actions(
-        labware, [["shaker_1/slot_a", "pad_dest"]]
+        labware, [["shaker_1/slot_a", "pad_dest"]], through_column_1([["shaker_1/slot_a", "pad_dest"]]),
     )[0]
+    await handler._read_jaw_widths(labware)
     parking = handler._build_parking_move_collection("thread-1", blocked_move)
 
     assert parking[0].target.position_id != "pad_near", (

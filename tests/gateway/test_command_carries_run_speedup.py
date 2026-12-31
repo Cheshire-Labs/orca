@@ -10,7 +10,7 @@ from pydantic import JsonValue
 from cheshire_drivers.gateway_protocol import CommandMessage, MessageEnvelope
 from orca.gateway.controller import DeviceController
 from tests.gateway_parts import new_controller
-from orca.gateway.registry.snapshot import DeviceSnapshot
+from orca.device_commands.snapshot import DeviceSnapshot
 from orca.modes.run_modes import WorkflowRunMode
 from orca.modes.sim_pacing import SimPacer, current_sim_pacer
 from tests.test_helpers import wait_until

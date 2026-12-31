@@ -29,7 +29,7 @@ from cheshire_drivers.sims import SimLiquidHandlerDriver
 
 from tests.real_device_path import connected, the_real_device_path
 from orca.devices.devices import LiquidHandlerProtocol
-from orca.plugins.liquid_handler_interpreter import LiquidHandlerInterpreter
+from orca.devices.liquid_handler_interpreter import LiquidHandlerInterpreter
 from orca.resource_models.labware import TroughInstance
 from orca.state.projections import well_volume
 from orca.state.ops_history import OpsHistory

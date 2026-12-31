@@ -40,6 +40,8 @@ def _reuse_template(start_location: Location, template_name: str = "reservoir") 
     template.start_reuse_existing = True
     template.name = "reservoir_journey"
     template.start_location = start_location
+    template.start_locations = [start_location]
+    template.ends_back_to_start = False
     template.labware_template.name = template_name
     template.labware_template.create_instance = AsyncMock(
         side_effect=lambda: LabwareInstance(template_name, "trough")
@@ -65,6 +67,8 @@ def _executing_workflow(store: InMemoryLabwareStore) -> ExecutingWorkflow:
     system.labware_contents = LabwareContentsLedger(OpsHistory(store=memory_ops_store()))
     ew._system = system
     ew._workflow = MagicMock(id="exec-test")
+    # No other thread is live, so no labware is in use and no start is spoken for.
+    ew._thread_manager = MagicMock(threads=[])
     return ew
 
 

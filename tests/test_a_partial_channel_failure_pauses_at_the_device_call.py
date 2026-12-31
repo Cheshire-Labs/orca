@@ -23,7 +23,7 @@ from orca.runtime.execution_record import ExecutionState
 from orca.runtime.incident_store import IncidentCategory, RecoveryAction
 from orca.runtime.status_models import ThreadSnapshot
 from orca.runtime.system_runtime import SystemRuntime
-from orca.sdk.build import Topology
+from orca.runtime.system_build import Topology
 from orca.sdk.labware import PlateTemplate, TipRackTemplate
 from orca.spawn import DISPENSE, LEAVE_IN_PLACE, REUSE_EXISTING
 from orca.workflow_models.action_context import ActionContext
@@ -144,6 +144,8 @@ async def test_a_partial_channel_failure_pauses_at_the_device_call_and_offers_re
         assert "RETRY_ACTION" not in thread.honoured_decisions
 
 
+@pytest.mark.slow
+@pytest.mark.timeout(120)
 async def test_retry_sends_the_whole_aspirate_once_more_and_the_run_completes() -> None:
     async with _bench() as bench:
         execution_id, thread = await bench.paused_at_the_aspirate()

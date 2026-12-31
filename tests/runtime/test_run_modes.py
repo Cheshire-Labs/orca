@@ -13,6 +13,7 @@ from datetime import datetime, timezone
 import pytest
 from tests.no_devices import NullDeviceConnectionSource
 from orca.runtime.server_events import ServerEvents
+from orca.modes.sim_pacing import DefaultSimSpeedup
 from orca.runtime.startup import build_device_gateway
 
 from tests.device_modes import run_by_an_orca_client
@@ -207,7 +208,7 @@ async def test_submit_workflow_sim_raises_for_topology_only() -> None:
         system,
         gateway_registry=NullGatewayRegistry(),
         connection_source=NullDeviceConnectionSource(),
-        gateway=build_device_gateway(ServerEvents(), None),
+        gateway=build_device_gateway(ServerEvents(), DefaultSimSpeedup(None)),
     )
     await runtime.start()
     with pytest.raises(DevicesNotReadyError) as exc:
@@ -276,7 +277,7 @@ async def test_the_refusal_names_every_device_and_every_mover() -> None:
         system,
         gateway_registry=NullGatewayRegistry(),
         connection_source=NullDeviceConnectionSource(),
-        gateway=build_device_gateway(ServerEvents(), None),
+        gateway=build_device_gateway(ServerEvents(), DefaultSimSpeedup(None)),
     )
     await runtime.start()
     with pytest.raises(DevicesNotReadyError) as exc:

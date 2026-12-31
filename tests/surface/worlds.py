@@ -1,6 +1,6 @@
 """The daemons a test module drives: each booted on first use and closed with the module."""
 
-from collections.abc import Callable
+from collections.abc import Callable, Collection
 from pathlib import Path
 
 import pytest
@@ -37,12 +37,12 @@ CASE_LIMIT_S = REQUEST_LIMIT_S
 OPENS_A_WORLD_LIMIT_S = BOOT_LIMIT_S + FINISHED_RUN_LIMIT_S + PAUSED_RUN_LIMIT_S + REQUEST_LIMIT_S
 
 
-def case_params(world_of_each_case: list[str]) -> list[ParameterSet]:
-    """One param per case index, each with a time limit; the first case of each world gets the longer one."""
+def case_params(world_of_each_case: list[str], standalone: Collection[int] = ()) -> list[ParameterSet]:
+    """One param per case index, each with a time limit; a case that may open its world gets the longer one."""
     seen: set[str] = set()
     params: list[ParameterSet] = []
     for index, world in enumerate(world_of_each_case):
-        limit = CASE_LIMIT_S if world in seen else OPENS_A_WORLD_LIMIT_S
+        limit = CASE_LIMIT_S if world in seen and index not in standalone else OPENS_A_WORLD_LIMIT_S
         params.append(pytest.param(index, marks=pytest.mark.timeout(limit)))
         seen.add(world)
     return params

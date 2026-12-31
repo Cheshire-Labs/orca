@@ -7,7 +7,7 @@ import pytest
 import orca.orca as orca
 from orca.events.event_bus import EventBus
 from orca.runtime.startup import PackageSetupStoreFactory
-from orca.sdk.build import SystemBuild, Topology
+from orca.runtime.system_build import SystemBuild, Topology
 from orca.variables.errors import VariableValidationError
 from orca.runtime.setup_files import SetupFileError
 from tests.memory_activity import memory_ops_store

@@ -7,7 +7,7 @@ routing to device-bridge instances.
 A disconnect-policy state machine layers over the command flow: when a
 device disconnects mid-command, the future is held and a disconnect
 timer is started. A reconnect, or the timer running out, fails the future
-with DeviceOfflineError. No command is ever sent a second time.
+with CommandLostError. No command is ever sent a second time.
 The timer runs for the injected disconnect grace, the same for every device.
 
 Recoverable timeouts are owned by the engine, not the controller. A
@@ -25,26 +25,27 @@ the engine already settled.
 import uuid
 import asyncio
 import logging
-from collections.abc import Awaitable, Callable
+from collections.abc import Callable
 from dataclasses import dataclass
-from typing import Dict, Optional, Protocol, Set
+from typing import Dict, Optional, Set
 
-from orca.gateway.controller.command_events import current_command
+from orca.device_commands.events import current_command
 from orca.events.emitter import IEventEmitter
 from orca.modes.run_modes import WorkflowRunMode
 from orca.gateway.step_pacer_adapter import wire_budget
-from orca.modes.sim_pacing import current_sim_pacer
+from orca.modes.sim_pacing import DefaultSimSpeedup, ISimSpeedup, current_sim_pacer
 
 from orca.runtime.danger import DangerLevel, write_audit
 from cheshire_drivers.driver_errors import InstrumentOutcome
-from orca.gateway.device_fault import (
+from orca.device_commands.device_fault import (
     DeviceFault,
     DeviceFaultOutcome,
-    fault_from_error,
 )
-from orca.gateway.controller.command_kind import CommandKind
-from orca.gateway.controller.exceptions import (
+from orca.device_commands.exceptions import fault_from_error
+from orca.device_commands.command_kind import CommandKind
+from orca.device_commands.exceptions import (
     CommandExecutionError,
+    CommandLostError,
     ConfirmationRequiredError,
     DeviceError,
     DeviceFaultedError,
@@ -62,14 +63,13 @@ from orca.gateway.controller.command_clock import ICommandClock
 from orca.resource_models.reach_in import ARM_REACH_IN_COMMANDS, mover_reaching_in
 from orca.gateway.controller.disconnect_grace import IDisconnectGrace
 from orca.gateway.registry.capabilities import validate_capability_for_device
-from orca.gateway.registry import DeviceSnapshot, IDeviceConnectionTracker
+from orca.device_commands.snapshot import DeviceSnapshot
+from orca.device_commands.gateway_interfaces import IDeviceConnectionTracker, InterfaceSource
 from orca.gateway.websocket.manager import IClientChannel
 from cheshire_drivers.gateway_protocol import CancelMessage, CommandMessage, ResponseMessage, MessageEnvelope
 
 logger = logging.getLogger(__name__)
 
-InterfaceSource = Callable[[str], Awaitable[Optional[frozenset[str]]]]
-"""A device's name to the interfaces its commands are checked against; None when it knows no such device."""
 
 def _outcome_of(error: BaseException) -> DeviceFaultOutcome:
     """What state to record the device in, once a fault is owed.
@@ -134,55 +134,6 @@ class _PendingCommand:
     execution_id: Optional[str] = None
 
 
-class IDeviceController(Protocol):
-    """Runs commands on connected devices, one at a time per device, and latches their faults."""
-
-    @property
-    def command_events(self) -> IEventEmitter:
-        """Where each command's COMMAND events go."""
-        ...
-
-    def set_fault_listener(
-        self, listener: Optional[Callable[[str, Optional[DeviceFault]], None]],
-    ) -> None: ...
-
-    def check_interfaces_with(self, source: InterfaceSource) -> None: ...
-
-    def clear_fault_listener(
-        self, listener: Callable[[str, Optional[DeviceFault]], None],
-    ) -> None: ...
-
-    def fault(self, device_id: str) -> Optional[DeviceFault]: ...
-
-    async def clear_fault(self, device_id: str) -> Optional[DeviceFault]: ...
-
-    def bring_up_error(self, device_id: str) -> Optional[str]: ...
-
-    def mark_not_brought_up(self, device_id: str, error: str) -> None: ...
-
-    async def execute_command(
-        self,
-        device_id: str,
-        command: str,
-        params: Optional[Dict[str, JsonValue]] = None,
-        timeout_seconds: Optional[float] = None,
-        *,
-        effective_mode: WorkflowRunMode,
-        effective_interfaces: Optional[frozenset[str]] = None,
-        kind: CommandKind = CommandKind.ACTUATION,
-        execution_id: Optional[str] = None,
-        confirm: bool = False,
-    ) -> JsonValue: ...
-
-    async def on_device_disconnected(self, device_id: str) -> None: ...
-
-    async def on_device_reconnected(self, device_id: str) -> None: ...
-
-    async def handle_response(self, response_msg: ResponseMessage) -> None: ...
-
-    async def await_cancels_sent(self) -> None: ...
-
-
 def _nothing(sim_speedup: float | None, nominal_seconds: float | None) -> None:
     return None
 
@@ -211,11 +162,11 @@ class DeviceController:
         *,
         events: IEventEmitter,
         serves_check_runs: bool = False,
-        default_sim_speedup: float | None = None,
+        default_sim_speedup: ISimSpeedup | None = None,
     ) -> None:
         self._tracker = tracker
-        # What a simulated device waits at when no run paces its command; None waits for nothing.
-        self._default_sim_speedup = default_sim_speedup
+        # What a simulated device waits at when no run paces its command.
+        self._default_sim_speedup: ISimSpeedup = default_sim_speedup or DefaultSimSpeedup(None)
         self._events = events
         # Only a check run's own gateway, whose orca-client runs inside Orca, may be sent CHECK_RUN.
         self._serves_check_runs = serves_check_runs
@@ -497,7 +448,7 @@ class DeviceController:
         # A live device is never paced.
         sim_speedup = None
         if effective_mode is WorkflowRunMode.SIM:
-            sim_speedup = self._default_sim_speedup if pacer is None else pacer.speedup
+            sim_speedup = (self._default_sim_speedup if pacer is None else pacer).speedup
         # Sent on every command: a sim the device bridge built stands in for hardware and spends it even on LIVE.
         nominal_seconds = wire_budget(effective_interfaces or frozenset(device.interfaces), command, params)
 
@@ -851,7 +802,7 @@ class DeviceController:
     async def _disconnect_timeout_watcher(
         self, pending: _PendingCommand, timeout: float,
     ) -> None:
-        """Fire DeviceOfflineError on the future after the disconnect grace.
+        """Fire CommandLostError on the future after the disconnect grace.
 
         Started by the disconnect listener when a device drops mid-command;
         cancelled by the reconnect listener if the device returns within
@@ -867,7 +818,7 @@ class DeviceController:
                 pending.device_id, timeout, pending.command_id,
             )
             pending.future.set_exception(
-                DeviceOfflineError(
+                CommandLostError(
                     f"Device {pending.device_id} did not reconnect within "
                     f"{timeout}s; command {pending.command_id} aborted"
                 )
@@ -934,7 +885,7 @@ class DeviceController:
             device_id, pending.command_id, pending.command,
         )
         pending.future.set_exception(
-            DeviceOfflineError(
+            CommandLostError(
                 f"Command lost during reconnect; manual recovery "
                 f"required (device={device_id}, "
                 f"command_id={pending.command_id}, "

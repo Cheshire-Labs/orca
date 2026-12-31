@@ -6,6 +6,10 @@ from typing import Protocol
 
 from cheshire_drivers.device_setup import DeviceSetup
 
+from pydantic import JsonValue
+
+from orca.device_commands.exceptions import DeviceUnknownError
+from orca.operator_error import ErrorCode, InvalidRequestError, RefusedError
 from orca.resource_models.resources import IModeAware
 from orca.modes.device_modes import DeviceMode, IDeviceModes
 from orca.resource_models.store_interfaces import IDeviceSetupStore
@@ -13,12 +17,14 @@ from orca.modes.run_modes import WorkflowRunMode
 from orca.system.system_interface import ISystem
 
 
-class DeviceHasNoRealDriverError(ValueError):
+class DeviceHasNoRealDriverError(InvalidRequestError, ValueError):
+    code = ErrorCode.DEVICE_HAS_NO_REAL_DRIVER
+
     def __init__(self, device_name: str) -> None:
         self.device_name = device_name
         super().__init__(
             f"{device_name} has no real driver, so it can only run as sim. Give devices/{device_name}.json a "
-            "'real' driver, and remove 'always_sim', to run it live."
+            "'real' driver, and remove 'always_sim', to run it live.", device_name=self.device_name
         )
 
 
@@ -28,7 +34,9 @@ class RunInProgress:
     workflow_name: str
 
 
-class ModeSwitchDuringRunError(RuntimeError):
+class ModeSwitchDuringRunError(RefusedError, RuntimeError):
+    code = ErrorCode.MODE_SWITCH_DURING_RUN
+
     def __init__(self, device_name: str, runs: Sequence[RunInProgress]) -> None:
         self.device_name = device_name
         self.runs = tuple(runs)
@@ -37,6 +45,9 @@ class ModeSwitchDuringRunError(RuntimeError):
             f"{device_name} cannot switch between sim and live while a run is going: {named}. "
             "Let the run finish, or stop it, then switch."
         )
+
+    def extras(self) -> dict[str, JsonValue]:
+        return {"device_name": self.device_name, "execution_ids": [run.execution_id for run in self.runs]}
 
 
 @dataclass(frozen=True)
@@ -83,7 +94,7 @@ class IDeviceModeFacade(Protocol):
         ...
 
     async def would_change(self, device_name: str, mode: DeviceMode) -> bool:
-        """True when `mode` differs from the setting. KeyError for a device the system does not have;
+        """True when `mode` differs from the setting. DeviceUnknownError for a device the system does not have;
         DeviceHasNoRealDriverError for LIVE on one that cannot."""
         ...
 
@@ -112,7 +123,7 @@ class DeviceModeFacade:
 
     async def would_change(self, device_name: str, mode: DeviceMode) -> bool:
         if not any(r.name == device_name and isinstance(r, IModeAware) for r in self._system.resources):
-            raise KeyError(device_name)
+            raise DeviceUnknownError(f"Device {device_name!r} not found")
         if await self._modes.mode_of(device_name) is mode:
             return False
         if mode is DeviceMode.LIVE and not can_run_live(self._setups.read(device_name)):

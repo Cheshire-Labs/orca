@@ -3,6 +3,7 @@ from dataclasses import dataclass
 from orca.resource_models.labware import LabwareTemplate
 from orca.resource_models.location import Location
 from orca.spawn import (
+    BACK_TO_START,
     DISPENSE,
     LEAVE_IN_PLACE,
     MANUAL_PLACE,
@@ -39,7 +40,7 @@ assert set(_SENTINEL_NAMES) == _ALL_SPAWN_SENTINELS, (
 )
 
 
-def _reject_if_sentinel(value: Location | str, side: Literal["start", "end"]) -> None:
+def _reject_if_sentinel(value: Location | str, side: Literal["start", "end"], *, in_list: bool = False) -> None:
     """Refuse a sentinel written where a location belongs.
 
     Sentinels are plain strings, so one slipped in as a location would
@@ -48,6 +49,11 @@ def _reject_if_sentinel(value: Location | str, side: Literal["start", "end"]) ->
     unknown location. The message names the form that actually works,
     including when the sentinel belongs to the OTHER side.
     """
+    if value == BACK_TO_START:
+        raise ValueError(
+            "BACK_TO_START names where a thread ends, so it goes on end=, "
+            "never start=: end=BACK_TO_START or end=(BACK_TO_START, LEAVE_IN_PLACE)"
+        )
     if not isinstance(value, str) or value not in _ALL_SPAWN_SENTINELS:
         return
     name = _SENTINEL_NAMES[value]
@@ -56,7 +62,7 @@ def _reject_if_sentinel(value: Location | str, side: Literal["start", "end"]) ->
     )
     if value in valid_here:
         form = (
-            f"start=(location, {name})" if side == "start"
+            f"start=({'[...]' if in_list else 'location'}, {name})" if side == "start"
             else f"end=([...], {name})"
         )
         raise ValueError(
@@ -77,8 +83,9 @@ def _reject_if_sentinel(value: Location | str, side: Literal["start", "end"]) ->
 
 ThreadFunc = Callable[[ThreadContext], AsyncGenerator[IMethodTemplate, None]]
 
-StartArg = Location | str | tuple[Location | str, str]
-EndCandidates = Location | str | list[Location | str] | list[Location] | list[str]
+Candidates = Location | str | list[Location | str] | list[Location] | list[str]
+StartArg = Candidates | tuple[Candidates, str]
+EndCandidates = Candidates
 EndArg = EndCandidates | tuple[EndCandidates, str]
 
 
@@ -109,10 +116,13 @@ class EndSpawnFlags:
     manual_remove: bool
 
 
-def _normalize_start(start: StartArg) -> tuple[Location | str, StartSpawnFlags]:
-    """Unpack a `@orca.thread(start=...)` value into (location, flags).
+def _normalize_start(start: StartArg) -> tuple[list[Location | str], StartSpawnFlags]:
+    """Unpack a `@orca.thread(start=...)` value into (candidate locations, flags).
 
-    Accepts three forms:
+    A list in place of the location is interchangeable spots: each new thread takes a free one.
+    A DISPENSE start takes one source.
+
+    Accepts these forms:
       - bare string ("pad_1") -- defaults to ManualPlace (operator places
         labware at the slot; sim modes auto-fulfill, LIVE parks the thread
         at AWAITING_MANUAL_PLACE).
@@ -135,34 +145,48 @@ def _normalize_start(start: StartArg) -> tuple[Location | str, StartSpawnFlags]:
                 f"start tuple sentinel must be one of "
                 f"{sorted(_VALID_START_SENTINELS)}; got {sentinel!r}"
             )
-        _reject_if_sentinel(loc, "start")
-        return loc, StartSpawnFlags(
+        starts = _as_candidate_list(loc, "start")
+        if sentinel == DISPENSE and len(starts) > 1:
+            raise ValueError(
+                f"a DISPENSE start takes one source, not a list; got {starts!r}. "
+                f"Give each source its own thread, or start=(location, DISPENSE)"
+            )
+        return starts, StartSpawnFlags(
             reuse_existing=sentinel == REUSE_EXISTING,
             dispense=sentinel == DISPENSE,
             manual_place=sentinel == MANUAL_PLACE,
         )
-    _reject_if_sentinel(start, "start")
-    return start, StartSpawnFlags(
+    return _as_candidate_list(start, "start"), StartSpawnFlags(
         reuse_existing=False, dispense=False, manual_place=True,
     )
 
 
-def _as_candidate_list(value: EndCandidates) -> list[Location | str]:
+def _as_candidate_list(value: Candidates, side: Literal["start", "end"]) -> list[Location | str]:
     candidates: list[Location | str] = list(value) if isinstance(value, list) else [value]
+    if not isinstance(value, list) and isinstance(value, (Location, str)):
+        _reject_if_sentinel(value, side)
+        return candidates
     if not candidates:
-        raise ValueError("end needs at least one location")
+        raise ValueError(f"{side} needs at least one location")
     for candidate in candidates:
+        if candidate == BACK_TO_START:
+            raise ValueError(
+                "BACK_TO_START is the whole end, not one candidate among others: "
+                "write end=BACK_TO_START or end=(BACK_TO_START, LEAVE_IN_PLACE)"
+            )
         if not isinstance(candidate, (Location, str)):
             raise ValueError(
-                f"end candidates must be locations or names; got {candidate!r} "
-                f"(sentinels go on the tuple: end=([...], SENTINEL))"
+                f"{side} candidates must be locations or names; got {candidate!r} "
+                f"(sentinels go on the tuple: {side}=([...], SENTINEL))"
             )
-        _reject_if_sentinel(candidate, "end")
+        _reject_if_sentinel(candidate, side, in_list=True)
     return candidates
 
 
-def _normalize_end(end: EndArg) -> tuple[list[Location | str], EndSpawnFlags]:
+def _normalize_end(end: EndArg) -> tuple[list[Location | str] | None, EndSpawnFlags]:
     """Unpack a `@orca.thread(end=...)` value into (candidate locations, flags).
+
+    The candidates are None for BACK_TO_START: each thread ends where its own labware started.
 
     Accepts these forms:
       - bare string ("pad_1") or Location -- defaults to ManualRemove
@@ -175,6 +199,7 @@ def _normalize_end(end: EndArg) -> tuple[list[Location | str], EndSpawnFlags]:
         thread end; paired with REUSE_EXISTING for deck-resident labware
         that outlives any single execution.
       - tuple (loc-or-list, MANUAL_REMOVE) -- explicit form of the default.
+      - BACK_TO_START in place of the location, bare or in the tuple.
     """
     if isinstance(end, tuple):
         if len(end) != 2:
@@ -182,18 +207,27 @@ def _normalize_end(end: EndArg) -> tuple[list[Location | str], EndSpawnFlags]:
                 f"end tuple must be (location, sentinel); got {end!r}"
             )
         loc, sentinel = end
+        if sentinel == BACK_TO_START:
+            raise ValueError(
+                "BACK_TO_START goes where the location goes: "
+                "end=(BACK_TO_START, LEAVE_IN_PLACE) or end=(BACK_TO_START, MANUAL_REMOVE)"
+            )
         if sentinel not in _VALID_END_SENTINELS:
             raise ValueError(
                 f"end tuple sentinel must be one of "
                 f"{sorted(_VALID_END_SENTINELS)}; got {sentinel!r}"
             )
-        return _as_candidate_list(loc), EndSpawnFlags(
+        return _end_candidates(loc), EndSpawnFlags(
             leave_in_place=sentinel == LEAVE_IN_PLACE,
             manual_remove=sentinel == MANUAL_REMOVE,
         )
-    return _as_candidate_list(end), EndSpawnFlags(
+    return _end_candidates(end), EndSpawnFlags(
         leave_in_place=False, manual_remove=True,
     )
+
+
+def _end_candidates(value: EndCandidates) -> list[Location | str] | None:
+    return None if value == BACK_TO_START else _as_candidate_list(value, "end")
 
 
 class ThreadTemplateNameCollisionError(KeyError):
@@ -270,22 +304,29 @@ class ThreadTemplate:
                  start: StartArg,
                  end: EndArg,
                  func: ThreadFunc,
-                 contributes_to: list[str] | None = None,
+                 uses: list[str] | None = None,
                  required: bool = True,
                  immovable: bool = False,
                  name: str | None = None,
                  ) -> None:
-        start_loc, start_flags = _normalize_start(start)
+        starts, start_flags = _normalize_start(start)
         end_loc, end_flags = _normalize_end(end)
+        if start_flags.dispense and end_loc is None:
+            raise ValueError(
+                f"A thread that dispenses its plate from {starts[0]!r} cannot end BACK_TO_START: "
+                f"a plate is never put back into a dispenser. Give it an end location."
+            )
         self._start_reuse_existing: bool = start_flags.reuse_existing
         self._start_dispense: bool = start_flags.dispense
         self._end_leave_in_place: bool = end_flags.leave_in_place
         self._end_manual_remove: bool = end_flags.manual_remove
         self._labware_template: LabwareTemplate = labware_template
-        self._start: Location | str = start_loc
-        self._ends: list[Location | str] = end_loc
+        if start_flags.reuse_existing:
+            labware_template.mark_serves_every_run()
+        self._starts: list[Location | str] = starts
+        self._ends: list[Location | str] | None = end_loc
         self._func: ThreadFunc = func
-        self._contributes_to: list[str] = list(contributes_to) if contributes_to else []
+        self._uses: list[str] = list(uses) if uses else []
         self._required: bool = required
         self._immovable: bool = immovable
         # What a submission's thread_template_name calls this thread: the given
@@ -305,12 +346,28 @@ class ThreadTemplate:
 
     @property
     def start_location(self) -> Location:
-        if isinstance(self._start, str):
-            raise ValueError(f"Start location '{self._start}' has not been resolved. Call build_system() first.")
-        return self._start
+        """The first start candidate: the start of a thread that has not been given one of its own."""
+        return self.start_locations[0]
+
+    @property
+    def start_locations(self) -> list[Location]:
+        """Every start candidate, in the order written; each new thread takes a free one."""
+        resolved: list[Location] = []
+        for start in self._starts:
+            if isinstance(start, str):
+                raise ValueError(f"Start location '{start}' has not been resolved. Call build_system() first.")
+            resolved.append(start)
+        return resolved
 
     @property
     def end_locations(self) -> list[Location]:
+        """The template's end candidates; a BACK_TO_START thread's is its template start."""
+        return self.end_locations_from(self.start_location)
+
+    def end_locations_from(self, start: Location) -> list[Location]:
+        """Where a thread that started at `start` may end."""
+        if self._ends is None:
+            return [start]
         resolved: list[Location] = []
         for end in self._ends:
             if isinstance(end, str):
@@ -321,30 +378,41 @@ class ThreadTemplate:
     @property
     def start_position_id(self) -> str:
         """position_id of the start location, whether resolved or still a string reference."""
-        return self._start if isinstance(self._start, str) else self._start.position_id
+        return self.start_position_ids[0]
+
+    @property
+    def start_position_ids(self) -> list[str]:
+        """position_id of each start candidate, whether resolved or still a string reference."""
+        return [start if isinstance(start, str) else start.position_id for start in self._starts]
 
     @property
     def end_position_ids(self) -> list[str]:
-        """position_id of each end candidate, whether resolved or still a string reference."""
+        """position_id of each end candidate, whether resolved or still a string reference; none for BACK_TO_START."""
+        if self._ends is None:
+            return []
         return [
             end if isinstance(end, str) else end.position_id
             for end in self._ends
         ]
 
     @property
+    def ends_back_to_start(self) -> bool:
+        """True when each thread ends where its own labware started (`end=BACK_TO_START`)."""
+        return self._ends is None
+
+    @property
     def func(self) -> ThreadFunc:
         return self._func
 
     @property
-    def contributes_to(self) -> list[str]:
-        """The labware template name of each receiver this thread feeds.
+    def uses(self) -> list[str]:
+        """The labware template name of each receiver this thread works with.
 
-        Declared on @orca.thread(contributes_to=[...]) using the receiver's
-        ``labware=`` template name (not its thread-function name). When every
-        live thread declaring a given receiver has terminated, that receiver's
-        slot closes (see ExecutingWorkflow._on_thread_work_finished).
+        Declared on @orca.thread(uses=[...]). A receiver's slot closes once no
+        live thread lists it, directly or through a chain
+        (ExecutingWorkflow._evaluate_slot_closures).
         """
-        return list(self._contributes_to)
+        return list(self._uses)
 
     @property
     def func_name(self) -> str:
@@ -446,22 +514,25 @@ class ThreadTemplate:
     def resolve_locations(self, get_location: Callable[[str], Location]) -> None:
         """Resolve string location names to Location objects, then reject an
         end at a device-internal site that is not LEAVE_IN_PLACE, and a tube on a deck."""
-        start = self._start
-        self._start = get_location(start) if isinstance(start, str) else start
-        refuse_a_tube_at_a_deck_site(self._labware_template, self._start)
-        # Typed local is load-bearing: iterating self._ends does not narrow,
-        # so the guard below would need an isinstance that skips silently.
-        ends: list[Location] = [
-            get_location(end) if isinstance(end, str) else end
-            for end in self._ends
-        ]
-        self._ends = list(ends)
-        # A deck slot is an operator-managed residency, not a disposal point:
-        # ending there is only coherent as LEAVE_IN_PLACE (deck resident).
+        self._starts = [get_location(start) if isinstance(start, str) else start for start in self._starts]
+        for start in self.start_locations:
+            refuse_a_tube_at_a_deck_site(self._labware_template, start)
+        if self._ends is not None:
+            self._ends = [get_location(end) if isinstance(end, str) else end for end in self._ends]
+        ends = self.start_locations if self._ends is None else self.end_locations
         for end in ends:
-            refuse_a_tube_at_a_deck_site(self._labware_template, end)
-            if isinstance(end.resource, DeviceDeckSite) and not self._end_leave_in_place:
-                raise DeckSiteEndRequiresLeaveInPlaceError(self.name, end.position_id)
+            self.refuse_an_end_it_cannot_have(end)
+
+    def refuse_an_end_it_cannot_have(self, end: Location) -> None:
+        """A deck slot is an end only for labware left in place; a BACK_TO_START plate never goes back into a dispenser."""
+        refuse_a_tube_at_a_deck_site(self._labware_template, end)
+        if isinstance(end.resource, DeviceDeckSite) and not self._end_leave_in_place:
+            raise DeckSiteEndRequiresLeaveInPlaceError(self.name, end.position_id)
+        if self._ends is None and end.is_plate_source:
+            raise ValueError(
+                f"Thread '{self.name}' would end back at '{end.position_id}', which dispenses plates; "
+                f"a plate cannot be put back into a dispenser. End it at a location instead."
+            )
 
 
 def thread_named(templates: Iterable[ThreadTemplate], name: str) -> ThreadTemplate | None:

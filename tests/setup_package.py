@@ -68,7 +68,7 @@ def write_teachpoints(
     ])
     _write(
         stores.root / "teachpoints" / f"{device}.json",
-        {tp.position_id: _entry_of(tp).model_dump(mode="json", exclude_none=True) for tp in teachpoints},
+        {tp.position_id: _entry_of(tp, waypoint=False).model_dump(mode="json", exclude_none=True) for tp in teachpoints},
         merge=False,
     )
     return stores.teachpoints(device)

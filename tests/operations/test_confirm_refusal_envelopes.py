@@ -4,6 +4,9 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
+from tests.operation_answers import answered
+from orca.runtime.errors import LabwareRequestRefusedError
+
 from orca.operations.protocol import OperationError
 from orca.operations.device import ConfirmMountedTipsOperation
 from orca.operations.device_models import ConfirmMountedTipsRequest
@@ -38,7 +41,7 @@ async def test_confirm_well_volumes_refusal_carries_its_own_code(
 ) -> None:
     runtime = MagicMock()
     runtime.labware.confirm_well_volumes = AsyncMock(side_effect=refusal)
-    with pytest.raises(OperationError) as exc_info:
+    with answered() as exc_info:
         await ConfirmWellVolumesOperation(runtime).run(
             ConfirmWellVolumesRequest(labware_id="lw-1"),
         )
@@ -52,7 +55,7 @@ async def test_confirm_tip_state_refusal_carries_its_own_code(
 ) -> None:
     runtime = MagicMock()
     runtime.labware.confirm_tip_state = AsyncMock(side_effect=refusal)
-    with pytest.raises(OperationError) as exc_info:
+    with answered() as exc_info:
         await ConfirmTipStateOperation(runtime).run(
             ConfirmTipStateRequest(labware_id="lw-1"),
         )
@@ -66,7 +69,7 @@ async def test_confirm_mounted_tips_refusal_carries_its_own_code(
 ) -> None:
     runtime = MagicMock()
     runtime.devices.confirm_mounted_tips = AsyncMock(side_effect=refusal)
-    with pytest.raises(OperationError) as exc_info:
+    with answered("flex_1") as exc_info:
         await ConfirmMountedTipsOperation(runtime).run(
             ConfirmMountedTipsRequest(device_id="flex_1"),
         )
@@ -74,10 +77,10 @@ async def test_confirm_mounted_tips_refusal_carries_its_own_code(
 
 
 @pytest.mark.asyncio
-async def test_any_other_value_error_is_still_validation_error() -> None:
+async def test_any_other_refusal_of_the_rack_is_still_validation_error() -> None:
     runtime = MagicMock()
-    runtime.labware.confirm_tip_state = AsyncMock(side_effect=ValueError("not a rack"))
-    with pytest.raises(OperationError) as exc_info:
+    runtime.labware.confirm_tip_state = AsyncMock(side_effect=LabwareRequestRefusedError("not a rack"))
+    with answered() as exc_info:
         await ConfirmTipStateOperation(runtime).run(ConfirmTipStateRequest(labware_id="lw-1"))
     assert exc_info.value.http_status == 422
     assert exc_info.value.surface_code() == "validation_error"

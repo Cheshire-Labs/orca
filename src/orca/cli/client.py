@@ -6,6 +6,7 @@ from http import HTTPStatus
 from typing import TypeVar
 
 import httpx
+from cheshire_drivers.plate_side import DEFAULT_GRIPPER_AT, PlateSide
 from cheshire_drivers.device_setup import DeviceSetup
 from cheshire_drivers.liquid_handler_models import DeckLayoutConfig
 from cheshire_drivers.move_parameters import MoveParameterField, MoveParameterPatch
@@ -194,8 +195,11 @@ from orca.operations.labware_models import (
     LabwareSnapshotModel,
     ListLabwareRequest,
     MARK_TIPS_USED_ROUTE,
+    MOVE_LABWARE_ROUTE,
     MarkTipsUsedRequest,
     MarkTipsUsedResponse,
+    MoveLabwareRequest,
+    MoveLabwareResponse,
     REGISTER_LABWARE_ROUTE,
     RELEASE_MOVER_HOLD_ROUTE,
     RESET_LABWARE_LOCATION_ROUTE,
@@ -269,6 +273,14 @@ from orca.operations.state_models import (
     UnsettledStateRequest,
     UnsettledStateResponse,
 )
+from orca.modes.sim_pacing import NO_WAITING
+from orca.operations.default_sim_speedup_models import (
+    GET_DEFAULT_SIM_SPEEDUP_ROUTE,
+    SET_DEFAULT_SIM_SPEEDUP_ROUTE,
+    DefaultSimSpeedupResponse,
+    GetDefaultSimSpeedupRequest,
+    SetDefaultSimSpeedupRequest,
+)
 from orca.operations.submission_models import (
     GET_SUBMISSION_ROUTE,
     GetSubmissionRequest,
@@ -276,6 +288,8 @@ from orca.operations.submission_models import (
     ListSubmissionsRequest,
     MethodExecutionRequest,
     MethodExecutionResponse,
+    PLAN_STARTS_ROUTE,
+    PlanStartsResponse,
     SUBMIT_EXECUTION_ROUTE,
     SUBMIT_METHOD_EXECUTION_ROUTE,
     SubmitExecutionRequest,
@@ -817,10 +831,19 @@ class OrcaClient:
         self._call(EDIT_LABWARE_BARCODE_ROUTE, request)
 
     def labware_edit_location(
-        self, labware_id: str, location: str, reason: str,
+        self, labware_id: str, location: str, reason: str, turned: bool | None = None,
+        held_by: PlateSide | None = None,
     ) -> None:
-        request = EditLabwareLocationRequest(labware_id=labware_id, location=location, reason=reason)
+        request = EditLabwareLocationRequest(
+            labware_id=labware_id, location=location, turned=turned, held_by=held_by, reason=reason,
+        )
         self._call(EDIT_LABWARE_LOCATION_ROUTE, request)
+
+    def labware_move(
+        self, labware_id: str, location: str, reason: str | None = None, turned: bool | None = None,
+    ) -> MoveLabwareResponse:
+        request = MoveLabwareRequest(labware_id=labware_id, location=location, turned=turned, reason=reason)
+        return self._call(MOVE_LABWARE_ROUTE, request)
 
     def labware_get_by_barcode(self, barcode: str) -> LabwareSnapshotModel:
         request = GetLabwareByBarcodeRequest(barcode=barcode)
@@ -864,17 +887,22 @@ class OrcaClient:
         barcode: str | None = None,
         location: str | None = None,
         reason: str | None = None,
+        turned: bool | None = None,
+        held_by: PlateSide | None = None,
     ) -> LabwareSnapshotModel:
         request = RegisterLabwareRequest(
             template_name=template_name, labware_type=labware_type,
-            barcode=barcode, location=location, reason=reason,
+            barcode=barcode, location=location, turned=turned, held_by=held_by, reason=reason,
         )
         return self._call(REGISTER_LABWARE_ROUTE, request).labware
 
     def labware_reset_location(
-        self, labware_id: str, location: str, reason: str,
+        self, labware_id: str, location: str, reason: str, turned: bool | None = None,
+        held_by: PlateSide | None = None,
     ) -> None:
-        request = ResetLabwareLocationRequest(labware_id=labware_id, location=location, reason=reason)
+        request = ResetLabwareLocationRequest(
+            labware_id=labware_id, location=location, turned=turned, held_by=held_by, reason=reason,
+        )
         self._call(RESET_LABWARE_LOCATION_ROUTE, request)
 
     def labware_resolve_contents(self, labware_id: str) -> ResolveContentsResponse:
@@ -998,10 +1026,10 @@ class OrcaClient:
 
     def release_mover_hold(
         self, device_id: str, reason: str,
-        to_location: str | None = None, force: bool = False,
+        to_location: str | None = None, force: bool = False, turned: bool | None = None,
     ) -> ReleaseMoverHoldResponse:
         request = ReleaseMoverHoldRequest(
-            device_id=device_id, to_location=to_location, force=force, reason=reason,
+            device_id=device_id, to_location=to_location, turned=turned, force=force, reason=reason,
         )
         return self._call(RELEASE_MOVER_HOLD_ROUTE, request)
 
@@ -1010,6 +1038,13 @@ class OrcaClient:
 
     def runtime_reload(self, reason: str = "") -> ReloadResponse:
         return self._call(RELOAD_RUNTIME_ROUTE, ReloadRequest(reason=reason))
+
+    def default_sim_speedup(self) -> DefaultSimSpeedupResponse:
+        return self._call(GET_DEFAULT_SIM_SPEEDUP_ROUTE, GetDefaultSimSpeedupRequest())
+
+    def set_default_sim_speedup(self, sim_speedup: float | None) -> DefaultSimSpeedupResponse:
+        wanted = NO_WAITING if sim_speedup is None else sim_speedup
+        return self._call(SET_DEFAULT_SIM_SPEEDUP_ROUTE, SetDefaultSimSpeedupRequest(sim_speedup=wanted))
 
     def set_execution_sim_speedup(
         self, execution_id: str, sim_speedup: float,
@@ -1092,17 +1127,16 @@ class OrcaClient:
         update_access_config: bool,
         update_gateway: bool,
         update_orientation: bool,
-        taught_with: str | None = None,
-        update_taught_with: bool = False,
-        *, reason: str | None = None,
+        *, gripper_at: PlateSide | None = None, site: str | None = None, reason: str | None = None,
     ) -> TeachpointDTO:
         # Not validated here: the server refuses a bad orientation and the CLI prints its answer.
         request = UpdateTeachpointRequest.model_construct(
             device_id=device_id, name=position_id, coords=dict(coords),
             access_config_name=access_config_name, gateway=gateway, orientation=orientation,
-            taught_with=taught_with, update_access_config=update_access_config,
+            update_access_config=update_access_config,
             update_gateway=update_gateway, update_orientation=update_orientation,
-            update_taught_with=update_taught_with, reason=reason,
+            gripper_at=DEFAULT_GRIPPER_AT if gripper_at is None else gripper_at, update_gripper_at=gripper_at is not None,
+            site=site, update_site=site is not None, reason=reason,
         )
         return self._call(UPDATE_TEACHPOINT_ROUTE, request)
 
@@ -1503,6 +1537,10 @@ class OrcaClient:
         self, request: SubmitExecutionRequest,
     ) -> SubmitExecutionResponse:
         return self._call(SUBMIT_EXECUTION_ROUTE, request)
+
+    def submission_plan(self, request: SubmitExecutionRequest) -> PlanStartsResponse:
+        """Where the submission's plates would start, and whether they fit. Starts nothing."""
+        return self._call(PLAN_STARTS_ROUTE, request)
 
     def get_execution(self, execution_id: str) -> GetExecutionDetailResponse:
         request = GetExecutionDetailRequest(execution_id=execution_id)

@@ -1,8 +1,10 @@
 from typing import List
 
+from cheshire_drivers.plate_side import PlateSide
 from cheshire_drivers.liquid_handler_models import MovePlateRequest
 from cheshire_drivers.teachpoints import Teachpoint
 from orca.devices.devices import LiquidHandler
+from orca.resource_models.arm_paths import ReachPath
 from orca.resource_models.location import Location
 from orca.resource_models.transporter_base import TransporterBase
 
@@ -49,12 +51,12 @@ class DeckGripperTransporter(TransporterBase):
         gripper can also be held in its own right."""
         return self._device.under_external_control or super().under_external_control
 
-    async def _do_pick(self, location: Location) -> None:
+    async def _do_pick(self, location: Location, through: PlateSide | None, path: ReachPath) -> None:
         """Nothing to actuate: the base notes the source and ``_do_place``
         issues the one call that carries the plate the whole way."""
         return
 
-    async def _do_place(self, location: Location) -> None:
+    async def _do_place(self, location: Location, through: PlateSide | None, path: ReachPath) -> None:
         held = self.labware
         picked_from = self.picked_from_position_id
         if picked_from is None:

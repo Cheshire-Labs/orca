@@ -1,4 +1,4 @@
-"""The daemon before anything is mounted: run reads answer 503 `runtime_not_ready`, and unload has nothing to do."""
+"""The daemon before anything is mounted: run reads answer 503 `runtime_not_ready`, unload has nothing to do, clear-all still clears."""
 
 import pytest
 from httpx import AsyncClient
@@ -35,3 +35,10 @@ async def test_health_works_with_no_system_loaded(
     liveness check; if it 409's, `orca start` polling would fail."""
     resp = await empty_client.get("/health")
     assert resp.status_code == 200
+
+
+async def test_clear_all_with_no_system_loaded_still_clears(empty_client: AsyncClient) -> None:
+    resp = await empty_client.post("/api/labware-instances/clear-all", json={"reason": "lab is down"})
+
+    assert resp.status_code == 200
+    assert resp.json() == {"cleared": []}

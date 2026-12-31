@@ -12,10 +12,11 @@ import pytest
 from pydantic import JsonValue
 
 from cheshire_drivers import SimShakerDriver
+from cheshire_drivers.plate_side import PlateOrientation, PlateSide
 
 from orca.devices.shaker import Shaker
-from orca.gateway.device_command_runner import NamedCommandResult
-from orca.gateway.registry import DeviceSnapshot
+from orca.runtime.operator.runner import NamedCommandResult
+from orca.device_commands.snapshot import DeviceSnapshot
 from orca.operations.operator_device import DeviceBatchExecuteOperation
 from orca.operations.operator_device_models import BatchExecuteRequest
 from orca.modes.run_modes import WorkflowRunMode
@@ -43,6 +44,8 @@ from tests.test_helpers import (
     create_test_labware_instance,
     create_test_transporter,
 )
+from orca.workflow_models.actions.move_action import ThreadMoveStatusPublisher
+from tests.test_helpers import thread_move_owner
 
 
 class TestDeviceUnderExternalControlHelper:
@@ -119,8 +122,8 @@ async def _build_executing_move(
     reservation.set_location(target)
     move.set_reservation(reservation)
     executing = ExecutableMoveAction(
-        status_manager=_mock_status_manager(),
-        context=_mock_thread_context(),
+        status_publisher=ThreadMoveStatusPublisher(_mock_status_manager(), _mock_thread_context()),
+        owner=thread_move_owner(_mock_thread_context()),
         action=move,
         labware_location_service=Mock(),
         command_pipeline=make_command_pipeline(Mock()),
@@ -239,17 +242,20 @@ async def test_move_skips_source_check_when_already_picked() -> None:
     labware = await create_test_labware_instance("plate_1")
     # A prior pick left the plate in the jaws; write it where a pick writes it.
     await transporter.gripper_location.place_labware(labware)
+    service = Mock()
+    pipeline = make_command_pipeline(service)
+    service.turn(labware, PlateOrientation.in_a_gripper(PlateSide.COLUMN_1))
 
     move = MoveAction(labware, source, target, transporter)
     reservation = LocationReservation(requested_location=target, labware=labware)
     reservation.set_location(target)
     move.set_reservation(reservation)
     executing = ExecutableMoveAction(
-        status_manager=_mock_status_manager(),
-        context=_mock_thread_context(),
+        status_publisher=ThreadMoveStatusPublisher(_mock_status_manager(), _mock_thread_context()),
+        owner=thread_move_owner(_mock_thread_context()),
         action=move,
         labware_location_service=Mock(),
-        command_pipeline=make_command_pipeline(Mock()),
+        command_pipeline=pipeline,
         slot_holder=no_source_hold(),
     )
 
@@ -281,8 +287,8 @@ async def test_move_still_refuses_on_transporter_when_already_picked() -> None:
     reservation.set_location(target)
     move.set_reservation(reservation)
     executing = ExecutableMoveAction(
-        status_manager=_mock_status_manager(),
-        context=_mock_thread_context(),
+        status_publisher=ThreadMoveStatusPublisher(_mock_status_manager(), _mock_thread_context()),
+        owner=thread_move_owner(_mock_thread_context()),
         action=move,
         labware_location_service=Mock(),
         command_pipeline=make_command_pipeline(Mock()),
@@ -317,8 +323,8 @@ async def test_move_still_refuses_on_target_when_already_picked() -> None:
     reservation.set_location(target)
     move.set_reservation(reservation)
     executing = ExecutableMoveAction(
-        status_manager=_mock_status_manager(),
-        context=_mock_thread_context(),
+        status_publisher=ThreadMoveStatusPublisher(_mock_status_manager(), _mock_thread_context()),
+        owner=thread_move_owner(_mock_thread_context()),
         action=move,
         labware_location_service=Mock(),
         command_pipeline=make_command_pipeline(Mock()),
@@ -351,8 +357,8 @@ async def test_move_gate_raise_records_errored_status() -> None:
     reservation.set_location(target)
     move.set_reservation(reservation)
     executing = ExecutableMoveAction(
-        status_manager=sm,
-        context=_mock_thread_context(),
+        status_publisher=ThreadMoveStatusPublisher(sm, _mock_thread_context()),
+        owner=thread_move_owner(_mock_thread_context()),
         action=move,
         labware_location_service=Mock(),
         command_pipeline=make_command_pipeline(Mock()),

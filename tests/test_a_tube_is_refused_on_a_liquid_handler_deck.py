@@ -12,6 +12,7 @@ from orca.resource_models.location import Location
 from orca.operations import ErrorCode
 from orca.operations.operator_device import answering_for
 from orca.operations.protocol import OperationError
+from orca.resource_models.labware_placement import NoSidesError
 from orca.resource_models.tube_on_a_deck import TubeOnADeckError
 from orca.runtime.labware_store import InMemoryLabwareStore
 from orca.sdk.labware import PlateTemplate, TubeTemplate
@@ -142,9 +143,32 @@ async def test_a_tube_read_back_from_the_store_after_a_restart_is_refused_at_a_d
     assert build.system.system_map.get_location(PLATE_SITE).labware is None
 
 
+@pytest.mark.asyncio
+async def test_an_operator_moving_a_tube_to_a_deck_site_is_refused_before_any_route_is_planned() -> None:
+    runtime, build = await _runtime(_recorder(), wf_name="tube_routed_to_a_deck", store=InMemoryLabwareStore())
+    snap = await runtime.labware.register(labware_type=_TUBE_TYPE, location="pad", confirm=True)
+
+    with pytest.raises(TubeOnADeckError):
+        await runtime.labware.move(snap.id, PLATE_SITE, confirm=True)
+    assert build.system.system_map.get_location(PLATE_SITE).labware is None
+
+
 def test_the_operator_surface_answers_a_tube_on_a_deck_as_a_validation_error() -> None:
     with pytest.raises(OperationError) as answered:
         with answering_for("lh"):
             raise TubeOnADeckError("sample", _TUBE_TYPE, PLATE_SITE)
 
     assert answered.value.code is ErrorCode.VALIDATION_ERROR
+
+
+@pytest.mark.asyncio
+async def test_a_tube_read_back_from_the_store_after_a_restart_cannot_be_stated_turned() -> None:
+    store = RehydratingLabwareStore()
+    first, _ = await _runtime(_recorder(), wf_name="tube_turned_before_restart", store=store)
+    snap = await first.labware.register(labware_type=_TUBE_TYPE, confirm=True)
+    await first.shutdown(confirm=True)
+
+    second, _ = await _runtime(_recorder(), wf_name="tube_turned_after_restart", store=store)
+
+    with pytest.raises(NoSidesError):
+        await second.labware.edit_location(snap.id, "pad", turned=True, confirm=True, reason="it was set down turned")

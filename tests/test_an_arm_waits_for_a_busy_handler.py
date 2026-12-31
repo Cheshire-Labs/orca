@@ -11,6 +11,7 @@ import logging
 
 import pytest
 
+from cheshire_drivers.plate_side import PlateSide
 from orca.modes.device_modes import DeviceMode
 from tests.device_modes import set_to
 from cheshire_drivers.gantry_models import (
@@ -27,7 +28,7 @@ from cheshire_drivers.plr import ChatterboxLiquidHandlerWithProtocolDriver
 from cheshire_drivers.teachpoints import Teachpoint
 
 from orca.devices import devices as devices_module
-from orca.gateway.controller.exceptions import CommandExecutionError
+from orca.device_commands.exceptions import CommandExecutionError
 from orca.devices.devices import GantryWillNotParkError, LiquidHandler
 from orca.resource_models.device_deck_site import DeviceDeckSite
 from orca.resource_models.labware import LabwareInstance
@@ -42,6 +43,7 @@ from orca.gateway.remote_device_factory import RemoteDeviceFactory
 from tests.gateway.mode_doubles import fixed_mode
 from tests.mock import outside_any_system
 from tests.real_device_path import connected, the_real_device_path
+from orca.resource_models.arm_paths import ReachPath
 
 pytestmark = pytest.mark.asyncio
 
@@ -120,10 +122,10 @@ class _Arm(IPlateMover):
 class _ArmThatReaches(TransporterBase):
     """A transporter with nothing to actuate, for the site-to-device walk."""
 
-    async def _do_pick(self, location: Location) -> None:
+    async def _do_pick(self, location: Location, through: PlateSide | None, path: ReachPath) -> None:
         return
 
-    async def _do_place(self, location: Location) -> None:
+    async def _do_place(self, location: Location, through: PlateSide | None, path: ReachPath) -> None:
         return
 
     async def initialize(self) -> None:

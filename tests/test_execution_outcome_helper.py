@@ -58,6 +58,26 @@ class TestExecutionOutcome:
             await execution_outcome(runtime, _submission(), timeout=0.2)
 
     @pytest.mark.asyncio
+    @pytest.mark.timeout(30)
+    async def test_a_run_that_keeps_sending_events_outlasts_the_budget(self) -> None:
+        runtime = MagicMock()
+        runtime.list_threads = MagicMock(return_value=[])
+
+        async def _slow_run(submission: Submission) -> ExecutionStatus:
+            sink = runtime.register_sink.call_args.args[0]
+            for _ in range(3):
+                sink.on_event(MagicMock())
+                await asyncio.sleep(1.0)
+            return ExecutionStatus(id="e1", workflow_name="wf", status=ExecutionPhase.COMPLETED)
+
+        runtime.wait_for_execution = _slow_run
+
+        status = await execution_outcome(runtime, _submission(), timeout=2.0)
+
+        assert status.status is ExecutionPhase.COMPLETED
+        runtime.unregister_sink.assert_called_once()
+
+    @pytest.mark.asyncio
     @pytest.mark.parametrize("phase", [
         ExecutionPhase.COMPLETED, ExecutionPhase.PARTIAL_COMPLETED, ExecutionPhase.FAILED, ExecutionPhase.ABORTED,
     ])

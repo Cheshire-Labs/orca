@@ -7,6 +7,7 @@ from orca.operations.labware_models import (
     DISCHARGE_LABWARE_ROUTE,
     EDIT_LABWARE_BARCODE_ROUTE,
     EDIT_LABWARE_LOCATION_ROUTE,
+    MOVE_LABWARE_ROUTE,
     GET_LABWARE_BY_BARCODE_ROUTE,
     GET_LABWARE_BY_ID_ROUTE,
     GET_LABWARE_JOURNEY_ROUTE,
@@ -27,35 +28,23 @@ is a primary key, not a position in a runtime tree).
 """
 
 from orca.operations.binding import RestBinding
-from typing import ClassVar
-from cheshire_drivers.move_parameters import MoveParameterPatch
+from typing import ClassVar, Protocol
+from cheshire_drivers.move_parameters import MoveParameterPatch, NoJawWidthForThisGrip
 from pydantic import BaseModel
-from orca.operations.error_codes import ErrorCode
-from orca.operations.protocol import (
-    OperationError, confirm_refused, message_of,
-)
-from orca.operations._spawn_incompatible import spawn_incompatible
+from orca.operator_error import ErrorCode
+from orca.resource_models.labware_catalog_protocol import LabwareNotFound
+from orca.operations.protocol import OperationError, confirm_refused
 from orca.state.confirm_refusals import ConfirmRefusedError
-from orca.resource_models.device_error import SlotOccupiedError
 from orca.state.records import TrackingSource
 from orca.state.ops_store import OpsHistorySearchQuery
-from orca.resource_models.move_parameters import MoveParameterEditRefused
 from orca.runtime.facade_interfaces import (
     ClearSubmissionResult,
 )
 from orca.runtime.runtime_interface import (
     ISystemRuntime,
 )
-from orca.runtime.errors import (
-    ActiveExecutionRefusedError,
-    BarcodeInUseError,
-    LabwareInUseByThreadError,
-    LabwareNotFoundError,
-    LocationReservedError,
-    UnknownLocationError,
-    MoverHoldsNothingError,
-)
-from orca.workflow_models.errors import SpawnIncompatibleError
+from orca.runtime.errors import LabwareTemplateNotFoundError
+from orca.system.reservation_manager.errors import NoRouteError
 from orca.operations.labware_models import (
     CarryOverrideResponse,
     ClearAllLabwareRequest,
@@ -70,6 +59,8 @@ from orca.operations.labware_models import (
     DischargeLabwareResponse,
     EditLabwareBarcodeRequest,
     EditLabwareLocationRequest,
+    MoveLabwareRequest,
+    MoveLabwareResponse,
     GetLabwareByBarcodeRequest,
     GetLabwareByIdRequest,
     GetLabwareJourneyRequest,
@@ -96,58 +87,6 @@ from orca.operations.labware_models import (
 )
 
 
-def _location_reserved(exc: LocationReservedError) -> OperationError:
-    """Placing into a position another thread has already claimed.
-
-    409 alongside ``slot_occupied`` because both are "something else is going
-    to be there"; this one is a claim rather than a plate.
-
-    The two kinds of claim need different things from the operator, so both
-    travel in extras rather than only in the message. ``inbound_labware`` names
-    the labware the claim is for and ``awaiting_operator`` says whether it
-    exists yet. False means it is on its way, ``inbound_from`` says where from,
-    and the position frees when it lands and the operator takes it off. True
-    means a person is being asked to place it, so making that placement is what
-    frees the position. Read the flag before the name.
-    """
-    return OperationError.of(
-        ErrorCode.LOCATION_RESERVED,
-        str(exc),
-        position_id=exc.position_id,
-        reservation_id=exc.reservation_id,
-        holder_thread_id=exc.holder_thread_id,
-        holder_thread_name=exc.holder_thread_name,
-        inbound_labware=exc.inbound_labware,
-        inbound_from=exc.inbound_from,
-        awaiting_operator=exc.awaiting_operator,
-    )
-
-
-def _barcode_in_use(exc: BarcodeInUseError) -> OperationError:
-    return OperationError.of(
-        ErrorCode.BARCODE_IN_USE,
-        str(exc),
-        barcode=exc.barcode,
-        existing_labware_id=exc.existing_labware_id,
-    )
-
-
-def slot_occupied(exc: SlotOccupiedError) -> OperationError:
-    """Placing into a slot that already holds something else.
-
-    409 because the operator unblocks it by clearing the named slot. The
-    occupant travels in extras so a surface can say what is in the way
-    rather than only that the placement was refused.
-    """
-    return OperationError.of(
-        ErrorCode.SLOT_OCCUPIED,
-        str(exc),
-        position_id=exc.position_id,
-        existing_labware_name=exc.existing_labware_name,
-        existing_template_name=exc.existing_template_name,
-    )
-
-
 # -- Wire models -------------------------------------------------------------
 
 
@@ -160,14 +99,7 @@ class GetLabwareByIdOperation:
         self._runtime = runtime
 
     async def run(self, req: GetLabwareByIdRequest) -> GetLabwareResponse:
-        try:
-            snap = await self._runtime.labware.get_by_id(req.labware_id)
-        except KeyError as exc:
-            raise OperationError.of(
-                ErrorCode.LABWARE_NOT_FOUND,
-                f"labware id {req.labware_id!r} not found",
-                labware_id=req.labware_id,
-            ) from exc
+        snap = await self._runtime.labware.get_by_id(req.labware_id)
         return GetLabwareResponse(labware=LabwareSnapshotModel.from_dc(snap))
 
 
@@ -180,14 +112,7 @@ class GetLabwareByBarcodeOperation:
         self._runtime = runtime
 
     async def run(self, req: GetLabwareByBarcodeRequest) -> GetLabwareResponse:
-        try:
-            snap = await self._runtime.labware.get_by_barcode(req.barcode)
-        except KeyError as exc:
-            raise OperationError.of(
-                ErrorCode.LABWARE_NOT_FOUND,
-                f"labware with barcode {req.barcode!r} not found",
-                barcode=req.barcode,
-            ) from exc
+        snap = await self._runtime.labware.get_by_barcode(req.barcode)
         return GetLabwareResponse(labware=LabwareSnapshotModel.from_dc(snap))
 
 
@@ -222,28 +147,36 @@ class EditLabwareLocationOperation:
         self._runtime = runtime
 
     async def run(self, req: EditLabwareLocationRequest) -> LabwareMutationResponse:
-        try:
-            await self._runtime.labware.edit_location(
-                req.labware_id, req.location,
-                reason=req.reason, confirm=True,
-            )
-        except LocationReservedError as exc:
-            raise _location_reserved(exc) from exc
-        except SlotOccupiedError as exc:
-            raise slot_occupied(exc) from exc
-        except LabwareNotFoundError as exc:
-            raise OperationError.of(
-                ErrorCode.LABWARE_NOT_FOUND, message_of(exc), labware_id=req.labware_id,
-            ) from exc
-        except UnknownLocationError as exc:
-            raise OperationError.of(
-                ErrorCode.LOCATION_NOT_FOUND, message_of(exc), location=req.location,
-            ) from exc
-        except ValueError as exc:
-            raise OperationError.validation_error(str(exc)) from exc
-        except RuntimeError as exc:
-            raise OperationError.of(ErrorCode.CONFLICT, str(exc)) from exc
+        await self._runtime.labware.edit_location(
+            req.labware_id, req.location,
+            turned=req.turned, held_by=req.held_by, reason=req.reason, confirm=True,
+        )
         return LabwareMutationResponse(labware_id=req.labware_id)
+
+
+# -- MoveLabware ------------------------------------------------------------
+
+
+class MoveLabwareOperation:
+    """Move labware along the route graph. A refusal moves nothing; a failed hop says where the labware stopped."""
+
+    Request: ClassVar[type[BaseModel]] = MOVE_LABWARE_ROUTE.request
+    Response: ClassVar[type[BaseModel]] = MOVE_LABWARE_ROUTE.response
+    binding: ClassVar[RestBinding] = MOVE_LABWARE_ROUTE.binding
+
+    def __init__(self, runtime: ISystemRuntime):
+        self._runtime = runtime
+
+    async def run(self, req: MoveLabwareRequest) -> MoveLabwareResponse:
+        try:
+            result = await self._runtime.labware.move(
+                req.labware_id, req.location, turned=req.turned, reason=req.reason, confirm=True,
+            )
+        except NoRouteError as exc:
+            raise OperationError.of(ErrorCode.NO_ROUTE, str(exc), location=req.location) from exc
+        except NoJawWidthForThisGrip as exc:
+            raise OperationError.validation_error(str(exc)) from exc
+        return MoveLabwareResponse(labware_id=req.labware_id, path=list(result.path), movers=list(result.movers))
 
 
 # -- EditLabwareBarcode -----------------------------------------------------
@@ -258,21 +191,10 @@ class EditLabwareBarcodeOperation:
         self._runtime = runtime
 
     async def run(self, req: EditLabwareBarcodeRequest) -> LabwareMutationResponse:
-        try:
-            await self._runtime.labware.edit_barcode(
-                req.labware_id, req.new_barcode,
-                reason=req.reason, confirm=True,
-            )
-        except BarcodeInUseError as exc:
-            raise _barcode_in_use(exc) from exc
-        except KeyError as exc:
-            raise OperationError.of(
-                ErrorCode.LABWARE_NOT_FOUND,
-                f"labware id {req.labware_id!r} not found",
-                labware_id=req.labware_id,
-            ) from exc
-        except ValueError as exc:
-            raise OperationError.validation_error(str(exc)) from exc
+        await self._runtime.labware.edit_barcode(
+            req.labware_id, req.new_barcode,
+            reason=req.reason, confirm=True,
+        )
         return LabwareMutationResponse(labware_id=req.labware_id)
 
 
@@ -295,22 +217,9 @@ class SetLabwareCarryOverrideOperation:
             raise OperationError.validation_error(
                 "name at least one field to set, or one to clear",
             )
-        try:
-            patch = await self._runtime.labware.set_carry_override(
-                req.labware_id, req.set, req.clear, reason=req.reason, confirm=True,
-            )
-        except KeyError as exc:
-            raise OperationError.of(
-                ErrorCode.LABWARE_NOT_FOUND,
-                f"labware id {req.labware_id!r} not found",
-                labware_id=req.labware_id,
-            ) from exc
-        except MoveParameterEditRefused as exc:
-            # The facade owns the wording; what the wire adds is the field
-            # names, so a caller fixes the request in one go.
-            raise OperationError.validation_error(
-                str(exc), fields=list(exc.fields),
-            ) from exc
+        patch = await self._runtime.labware.set_carry_override(
+            req.labware_id, req.set, req.clear, reason=req.reason, confirm=True,
+        )
         return CarryOverrideResponse(
             labware_id=req.labware_id, carry_override=patch,
         )
@@ -327,16 +236,9 @@ class ClearLabwareCarryOverrideOperation:
     async def run(
         self, req: ClearLabwareCarryOverrideRequest,
     ) -> CarryOverrideResponse:
-        try:
-            await self._runtime.labware.clear_carry_override(
-                req.labware_id, reason=req.reason, confirm=True,
-            )
-        except KeyError as exc:
-            raise OperationError.of(
-                ErrorCode.LABWARE_NOT_FOUND,
-                f"labware id {req.labware_id!r} not found",
-                labware_id=req.labware_id,
-            ) from exc
+        await self._runtime.labware.clear_carry_override(
+            req.labware_id, reason=req.reason, confirm=True,
+        )
         return CarryOverrideResponse(
             labware_id=req.labware_id, carry_override=MoveParameterPatch(),
         )
@@ -354,27 +256,10 @@ class ResetLabwareLocationOperation:
         self._runtime = runtime
 
     async def run(self, req: ResetLabwareLocationRequest) -> LabwareMutationResponse:
-        try:
-            await self._runtime.labware.reset_location(
-                req.labware_id, req.location,
-                reason=req.reason, confirm=True,
-            )
-        except LocationReservedError as exc:
-            raise _location_reserved(exc) from exc
-        except SlotOccupiedError as exc:
-            raise slot_occupied(exc) from exc
-        except LabwareNotFoundError as exc:
-            raise OperationError.of(
-                ErrorCode.LABWARE_NOT_FOUND, message_of(exc), labware_id=req.labware_id,
-            ) from exc
-        except UnknownLocationError as exc:
-            raise OperationError.of(
-                ErrorCode.LOCATION_NOT_FOUND, message_of(exc), location=req.location,
-            ) from exc
-        except ValueError as exc:
-            raise OperationError.validation_error(str(exc)) from exc
-        except LabwareInUseByThreadError as exc:
-            raise OperationError.of(ErrorCode.CONFLICT, str(exc)) from exc
+        await self._runtime.labware.reset_location(
+            req.labware_id, req.location,
+            turned=req.turned, held_by=req.held_by, reason=req.reason, confirm=True,
+        )
         return LabwareMutationResponse(labware_id=req.labware_id)
 
 
@@ -394,19 +279,9 @@ class RegisterLabwareOperation:
             snap = await self._runtime.labware.register(
                 req.template_name, labware_type=req.labware_type,
                 barcode=req.barcode, location=req.location,
-                reason=req.reason, confirm=True,
+                turned=req.turned, held_by=req.held_by, reason=req.reason, confirm=True,
             )
-        except LocationReservedError as exc:
-            raise _location_reserved(exc) from exc
-        except SlotOccupiedError as exc:
-            raise slot_occupied(exc) from exc
-        except BarcodeInUseError as exc:
-            raise _barcode_in_use(exc) from exc
-        except SpawnIncompatibleError as exc:
-            raise spawn_incompatible(exc) from exc
-        except UnknownLocationError as exc:
-            raise OperationError.of(ErrorCode.LOCATION_NOT_FOUND, message_of(exc), location=exc.location) from exc
-        except KeyError as exc:
+        except (LabwareTemplateNotFoundError, LabwareNotFound) as exc:
             code, missing = (
                 (ErrorCode.LABWARE_TEMPLATE_NOT_FOUND, f"template {req.template_name!r}")
                 if req.template_name is not None
@@ -416,8 +291,6 @@ class RegisterLabwareOperation:
                 code, f"{missing} not found",
                 template_name=req.template_name, labware_type=req.labware_type,
             ) from exc
-        except ValueError as exc:
-            raise OperationError.validation_error(str(exc)) from exc
         return RegisterLabwareResponse(
             labware=LabwareSnapshotModel.from_dc(snap),
             adopted_thread_id=self._thread_carrying(snap.id),
@@ -452,19 +325,10 @@ class SetWellVolumesOperation:
         self._runtime = runtime
 
     async def run(self, req: SetWellVolumesRequest) -> LabwareMutationResponse:
-        try:
-            await self._runtime.labware.set_well_volumes(
-                req.labware_id, dict(req.well_volumes),
-                reason=req.reason, confirm=True,
-            )
-        except KeyError as exc:
-            raise OperationError.of(
-                ErrorCode.LABWARE_NOT_FOUND,
-                f"labware id {req.labware_id!r} not found",
-                labware_id=req.labware_id,
-            ) from exc
-        except ValueError as exc:
-            raise OperationError.validation_error(str(exc)) from exc
+        await self._runtime.labware.set_well_volumes(
+            req.labware_id, dict(req.well_volumes),
+            reason=req.reason, confirm=True,
+        )
         return LabwareMutationResponse(labware_id=req.labware_id)
 
 
@@ -480,14 +344,7 @@ class ResolveContentsOperation:
         self._runtime = runtime
 
     async def run(self, req: ResolveContentsRequest) -> ResolveContentsResponse:
-        try:
-            resolved = await self._runtime.labware.resolve_contents(req.labware_id)
-        except KeyError as exc:
-            raise OperationError.of(
-                ErrorCode.LABWARE_NOT_FOUND,
-                f"labware id {req.labware_id!r} not found",
-                labware_id=req.labware_id,
-            ) from exc
+        resolved = await self._runtime.labware.resolve_contents(req.labware_id)
         return ResolveContentsResponse(
             labware_id=resolved.labware_id,
             labware_name=resolved.labware_name,
@@ -518,18 +375,9 @@ class MarkTipsUsedOperation:
         self._runtime = runtime
 
     async def run(self, req: MarkTipsUsedRequest) -> MarkTipsUsedResponse:
-        try:
-            remaining = await self._runtime.labware.mark_tips_used(
-                req.labware_id, req.positions, reason=req.reason, confirm=True,
-            )
-        except KeyError as exc:
-            raise OperationError.of(
-                ErrorCode.LABWARE_NOT_FOUND,
-                f"labware id {req.labware_id!r} not found",
-                labware_id=req.labware_id,
-            ) from exc
-        except (ValueError, RuntimeError) as exc:
-            raise OperationError.validation_error(str(exc)) from exc
+        remaining = await self._runtime.labware.mark_tips_used(
+            req.labware_id, req.positions, reason=req.reason, confirm=True,
+        )
         return MarkTipsUsedResponse(
             labware_id=req.labware_id, tip_positions_present=remaining,
         )
@@ -547,19 +395,10 @@ class SetTipStateOperation:
         self._runtime = runtime
 
     async def run(self, req: SetTipStateRequest) -> LabwareMutationResponse:
-        try:
-            await self._runtime.labware.set_tip_state(
-                req.labware_id, list(req.tip_positions_present),
-                reason=req.reason, confirm=True,
-            )
-        except KeyError as exc:
-            raise OperationError.of(
-                ErrorCode.LABWARE_NOT_FOUND,
-                f"labware id {req.labware_id!r} not found",
-                labware_id=req.labware_id,
-            ) from exc
-        except ValueError as exc:
-            raise OperationError.validation_error(str(exc)) from exc
+        await self._runtime.labware.set_tip_state(
+            req.labware_id, list(req.tip_positions_present),
+            reason=req.reason, confirm=True,
+        )
         return LabwareMutationResponse(labware_id=req.labware_id)
 
 
@@ -576,16 +415,8 @@ class ConfirmWellVolumesOperation:
             await self._runtime.labware.confirm_well_volumes(
                 req.labware_id, reason=req.reason, confirm=True,
             )
-        except KeyError as exc:
-            raise OperationError.of(
-                ErrorCode.LABWARE_NOT_FOUND,
-                f"labware id {req.labware_id!r} not found",
-                labware_id=req.labware_id,
-            ) from exc
         except ConfirmRefusedError as exc:
             raise confirm_refused(exc, labware_id=req.labware_id) from exc
-        except ValueError as exc:
-            raise OperationError.validation_error(str(exc)) from exc
         return LabwareMutationResponse(labware_id=req.labware_id)
 
 
@@ -602,16 +433,8 @@ class ConfirmTipStateOperation:
             await self._runtime.labware.confirm_tip_state(
                 req.labware_id, reason=req.reason, confirm=True,
             )
-        except KeyError as exc:
-            raise OperationError.of(
-                ErrorCode.LABWARE_NOT_FOUND,
-                f"labware id {req.labware_id!r} not found",
-                labware_id=req.labware_id,
-            ) from exc
         except ConfirmRefusedError as exc:
             raise confirm_refused(exc, labware_id=req.labware_id) from exc
-        except ValueError as exc:
-            raise OperationError.validation_error(str(exc)) from exc
         return LabwareMutationResponse(labware_id=req.labware_id)
 
 
@@ -638,14 +461,7 @@ class GetLabwareJourneyOperation:
         include_moves = req.kinds is None or "move" in req.kinds
         include_actions = req.kinds is None or "action" in req.kinds
 
-        try:
-            snap = await self._runtime.labware.get_by_id(req.labware_id)
-        except KeyError as exc:
-            raise OperationError.of(
-                ErrorCode.LABWARE_NOT_FOUND,
-                f"labware {req.labware_id!r} not found",
-                labware_id=req.labware_id,
-            ) from exc
+        snap = await self._runtime.labware.get_by_id(req.labware_id)
 
         # ops_history records carry labware *name* on
         # ``OperationRecord.affected_labware`` -- orca-core's
@@ -663,13 +479,7 @@ class GetLabwareJourneyOperation:
         action_hits = []
         if include_actions:
             query = OpsHistorySearchQuery(labware_name=labware_name)
-            try:
-                hits = await self._runtime.ops_history.search(query)
-            except Exception as exc:
-                raise OperationError(
-                    code=ErrorCode.INTERNAL_ERROR,
-                    message=f"ops_history.search failed: {exc!r}",
-                ) from exc
+            hits = await self._runtime.ops_history.search(query)
             for eid, record in hits:
                 for op in record.operations:
                     if labware_name not in op.affected_labware:
@@ -716,7 +526,7 @@ class GetLabwareJourneyOperation:
 # -- Operator clear Operations -------------------------------------------
 #
 # All three Operations refuse when an active execution would conflict (raised
-# as ``ActiveExecutionRefusedError`` -> 409 ``conflict`` with extras naming
+# as ``ActiveExecutionRefusedError``, 409 ``active_executions_exist``, with extras naming
 # the offender). Operator passes ``force=True`` to override.
 
 
@@ -733,29 +543,11 @@ class ClearSubmissionLabwareOperation:
     async def run(
         self, req: ClearSubmissionLabwareRequest,
     ) -> ClearSubmissionLabwareResponse:
-        try:
-            result: ClearSubmissionResult = (
-                await self._runtime.labware.clear_submission_labware(
-                    req.submission_id, force=req.force, reason=req.reason, confirm=True,
-                )
+        result: ClearSubmissionResult = (
+            await self._runtime.labware.clear_submission_labware(
+                req.submission_id, force=req.force, reason=req.reason, confirm=True,
             )
-        except ActiveExecutionRefusedError as exc:
-            raise OperationError.of(
-                ErrorCode.ACTIVE_EXECUTIONS_EXIST,
-                str(exc),
-                scope=exc.scope,
-                **(
-                    {"labware_id": exc.labware_id}
-                    if exc.scope == "labware"
-                    else {"submission_id": exc.submission_id}
-                ),
-            ) from exc
-        except KeyError as exc:
-            raise OperationError.of(
-                ErrorCode.SUBMISSION_NOT_FOUND,
-                f"submission {req.submission_id!r} not found",
-                submission_id=req.submission_id,
-            ) from exc
+        )
         return ClearSubmissionLabwareResponse(
             cleared=list(result.cleared),
             preserved_reuse_bound=list(result.preserved_reuse_bound),
@@ -775,38 +567,10 @@ class ReleaseMoverHoldOperation:
     async def run(
         self, req: ReleaseMoverHoldRequest,
     ) -> ReleaseMoverHoldResponse:
-        try:
-            result = await self._runtime.labware.release_mover_hold(
-                req.device_id, req.to_location,
-                force=req.force, reason=req.reason, confirm=True,
-            )
-        except MoverHoldsNothingError as exc:
-            raise OperationError.of(
-                ErrorCode.MOVER_HOLDS_NOTHING,
-                str(exc),
-                mover_name=exc.mover_name,
-            ) from exc
-        except ActiveExecutionRefusedError as exc:
-            raise OperationError.of(
-                ErrorCode.ACTIVE_EXECUTIONS_EXIST,
-                str(exc),
-                scope=exc.scope,
-                labware_id=exc.labware_id,
-            ) from exc
-        except LabwareInUseByThreadError as exc:
-            raise OperationError.of(ErrorCode.CONFLICT, str(exc)) from exc
-        except LocationReservedError as exc:
-            raise _location_reserved(exc) from exc
-        except SlotOccupiedError as exc:
-            raise slot_occupied(exc) from exc
-        except ValueError as exc:
-            raise OperationError.validation_error(str(exc)) from exc
-        except UnknownLocationError as exc:
-            raise OperationError.of(ErrorCode.LOCATION_NOT_FOUND, message_of(exc), location=exc.location) from exc
-        except LabwareNotFoundError as exc:
-            raise OperationError.of(ErrorCode.LABWARE_NOT_FOUND, message_of(exc), labware_id=exc.labware_id) from exc
-        except KeyError as exc:
-            raise OperationError.of(ErrorCode.MOVER_NOT_FOUND, message_of(exc)) from exc
+        result = await self._runtime.labware.release_mover_hold(
+            req.device_id, req.to_location,
+            force=req.force, turned=req.turned, reason=req.reason, confirm=True,
+        )
         return ReleaseMoverHoldResponse(
             mover_name=result.mover_name,
             labware_id=result.labware_id,
@@ -829,54 +593,36 @@ class DischargeLabwareOperation:
     async def run(
         self, req: DischargeLabwareRequest,
     ) -> DischargeLabwareResponse:
-        try:
-            await self._runtime.labware.discharge_labware(
-                req.labware_id, force=req.force, reason=req.reason, confirm=True,
-            )
-        except ActiveExecutionRefusedError as exc:
-            raise OperationError.of(
-                ErrorCode.ACTIVE_EXECUTIONS_EXIST,
-                str(exc),
-                scope=exc.scope,
-                labware_id=exc.labware_id,
-            ) from exc
-        except LabwareNotFoundError as exc:
-            raise OperationError.of(
-                ErrorCode.LABWARE_NOT_FOUND,
-                message_of(exc), labware_id=exc.labware_id,
-            ) from exc
-        except KeyError as exc:
-            raise OperationError.of(
-                ErrorCode.LABWARE_NOT_FOUND,
-                f"labware {req.labware_id!r} not found",
-                labware_id=req.labware_id,
-            ) from exc
+        await self._runtime.labware.discharge_labware(
+            req.labware_id, force=req.force, reason=req.reason, confirm=True,
+        )
         return DischargeLabwareResponse(labware_id=req.labware_id)
 
 
+class IClearsAllLabware(Protocol):
+    """Anything that clears every labware: the runtime holder, or a runtime's labware facade."""
+
+    async def clear_all_labware(
+        self, *, force: bool = False, reason: str | None = None, confirm: bool = False,
+    ) -> list[str]: ...
+
+
 class ClearAllLabwareOperation:
-    """Clear every Location + remove every labware in the runtime."""
+    """Take every plate off the lab, whether or not a runtime is built."""
 
     Request: ClassVar[type[BaseModel]] = CLEAR_ALL_LABWARE_ROUTE.request
     Response: ClassVar[type[BaseModel]] = CLEAR_ALL_LABWARE_ROUTE.response
     binding: ClassVar[RestBinding] = CLEAR_ALL_LABWARE_ROUTE.binding
 
-    def __init__(self, runtime: ISystemRuntime):
-        self._runtime = runtime
+    def __init__(self, labware: IClearsAllLabware):
+        self._labware = labware
 
     async def run(
         self, req: ClearAllLabwareRequest,
     ) -> ClearAllLabwareResponse:
-        try:
-            cleared = await self._runtime.labware.clear_all_labware(
-                force=req.force, reason=req.reason, confirm=True,
-            )
-        except ActiveExecutionRefusedError as exc:
-            raise OperationError.of(
-                ErrorCode.ACTIVE_EXECUTIONS_EXIST,
-                str(exc),
-                scope=exc.scope,
-            ) from exc
+        cleared = await self._labware.clear_all_labware(
+            force=req.force, reason=req.reason, confirm=True,
+        )
         return ClearAllLabwareResponse(cleared=list(cleared))
 
 
@@ -885,6 +631,7 @@ LABWARE_OPERATIONS = (
     GetLabwareByBarcodeOperation,
     ListLabwareOperation,
     EditLabwareLocationOperation,
+    MoveLabwareOperation,
     EditLabwareBarcodeOperation,
     SetLabwareCarryOverrideOperation,
     ClearLabwareCarryOverrideOperation,
@@ -900,5 +647,4 @@ LABWARE_OPERATIONS = (
     ClearSubmissionLabwareOperation,
     ReleaseMoverHoldOperation,
     DischargeLabwareOperation,
-    ClearAllLabwareOperation,
 )

@@ -2,7 +2,7 @@
 
 import orca.orca as orca
 from orca.devices.device_interfaces import ILiquidHandler, IShaker
-from orca.spawn import DISPENSE
+from orca.spawn import DISPENSE, LEAVE_IN_PLACE, REUSE_EXISTING
 from orca.workflow_models.action_context import ActionContext
 from orca.workflow_models.method_context import MethodContext
 from orca.workflow_models.thread_context import ThreadContext
@@ -12,6 +12,7 @@ from orca.workflow_models.workflow_templates import WorkflowTemplate
 from tests.sdk_features.kit import (
     PLATE_SITE,
     TIP_SITE,
+    TIPS_START,
     Lab,
     plate_template,
     tips_template,
@@ -41,7 +42,9 @@ def shake_once(lab: Lab, start: StartArg, end: EndArg, *, name: str = "one_plate
     return workflow
 
 
-def shake_then_take(lab: Lab) -> WorkflowTemplate:
+def shake_then_take(
+    lab: Lab, *, tips_start: StartArg = (TIPS_START, REUSE_EXISTING), tips_end: EndArg = (TIPS_START, LEAVE_IN_PLACE),
+) -> WorkflowTemplate:
     """A plate from the stacker shakes, then gives 5 uL from A1 using one tip from the deck-resident rack."""
     plate = plate_template()
     tips = tips_template()
@@ -70,7 +73,7 @@ def shake_then_take(lab: Lab) -> WorkflowTemplate:
         yield shake_method
         yield take_method
 
-    tips_journey = tips_thread(tips, [take_method])
+    tips_journey = tips_thread(tips, [take_method], start=tips_start, end=tips_end)
 
     @orca.workflow(name="shake_then_take")
     def workflow(wf: WorkflowContext) -> None:

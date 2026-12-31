@@ -12,7 +12,7 @@ class CreateTeachpointsRequest(BaseModel):
     teachpoints: list[dict[str, JsonValue]] = Field(
         description=(
             "Teachpoint rows: position_id, coord_type, coords, orientation, "
-            "access_config_name, gateway, taught_with, by_labware, and device_id, "
+            "access_config_name, gateway, by_labware, and device_id, "
             "which is accepted and ignored so a row read from GET /api/teachpoints "
             "saves as it is. Every row is checked before any is saved: one refused "
             "row refuses the request with 422 `validation_error`, every refused row "

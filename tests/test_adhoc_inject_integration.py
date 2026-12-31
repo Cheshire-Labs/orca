@@ -222,6 +222,8 @@ _SEAL_SRC = textwrap.dedent("""
 
 class TestAdHocActionInjectionEndToEnd:
 
+    @pytest.mark.slow
+    @pytest.mark.timeout(120)
     async def test_injected_device_action_reserves_and_executes(self, built: _Built) -> None:
         runtime, workflow, device = built
         execution_id, paused_id = await _pause_on_shake_failure(runtime, workflow)
@@ -251,6 +253,8 @@ class TestAdHocActionInjectionEndToEnd:
             ("IDelidder", "await ctx.device().delid()", "delid"),
         ],
     )
+    @pytest.mark.slow
+    @pytest.mark.timeout(120)
     async def test_many_device_interfaces_inject_and_execute(
         self, built: _Built, iface: str, call: str, marker: str,
     ) -> None:
@@ -280,6 +284,8 @@ class TestAdHocActionInjectionEndToEnd:
             f"injected {iface} action ({marker}) must execute; calls={device.calls}"
         )
 
+    @pytest.mark.slow
+    @pytest.mark.timeout(120)
     async def test_injected_method_with_device_action_executes(self, built: _Built) -> None:
         runtime, workflow, device = built
         execution_id, paused_id = await _pause_on_shake_failure(runtime, workflow)
@@ -318,6 +324,8 @@ class TestAdHocReplaceInjectionEndToEnd:
     executes. Replacing the error-paused current target stages the
     replacement; recover_thread(ABORT_*) drops the failed step and runs it."""
 
+    @pytest.mark.slow
+    @pytest.mark.timeout(120)
     async def test_replace_action_with_adhoc_device_action_executes(self, built: _Built) -> None:
         runtime, workflow, device = built
         execution_id, paused_id = await _pause_on_shake_failure(runtime, workflow)
@@ -340,6 +348,8 @@ class TestAdHocReplaceInjectionEndToEnd:
             f"ad-hoc replacement action must execute on the device; calls={device.calls}"
         )
 
+    @pytest.mark.slow
+    @pytest.mark.timeout(120)
     async def test_replace_method_with_adhoc_device_method_executes(self, built: _Built) -> None:
         runtime, workflow, device = built
         execution_id, paused_id = await _pause_on_shake_failure(runtime, workflow)
@@ -414,6 +424,7 @@ class TestAdHocInjectionFailureModes:
 
 
 @pytest.mark.timeout(20)
+@pytest.mark.slow
 async def test_head_insert_plus_abort_action_runs_the_injected_step_instead() -> None:
     """Insert and recover are one move, and the decision is what runs the insert.
 

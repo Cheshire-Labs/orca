@@ -44,6 +44,8 @@ async def _run_to_the_end(client: AsyncClient, run_mode: str) -> None:
 
 
 @pytest.mark.asyncio
+@pytest.mark.slow
+@pytest.mark.timeout(120)
 async def test_a_check_run_moves_a_vial_to_a_device_and_on_to_its_end_pad() -> None:
     async with _daemon_on_the_vial_package() as client:
         await _run_to_the_end(client, "CHECK_RUN")
@@ -52,6 +54,8 @@ async def test_a_check_run_moves_a_vial_to_a_device_and_on_to_its_end_pad() -> N
 
 
 @pytest.mark.asyncio
+@pytest.mark.slow
+@pytest.mark.timeout(120)
 async def test_an_action_reads_its_vial_through_ctx_tube() -> None:
     async with _daemon_on_the_vial_package() as client:
         await _run_to_the_end(client, "CHECK_RUN")

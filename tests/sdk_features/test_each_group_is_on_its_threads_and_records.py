@@ -33,7 +33,7 @@ from tests.sdk_features.kit import (
     tips_thread,
 )
 
-pytestmark = [pytest.mark.asyncio, pytest.mark.timeout(180)]
+pytestmark = [pytest.mark.asyncio, pytest.mark.timeout(180), pytest.mark.slow]
 
 GROUPS = [LabwareGroup(id=g, members=(LabwareGroupMember("sample_journey"),)) for g in ("g1", "g2")]
 

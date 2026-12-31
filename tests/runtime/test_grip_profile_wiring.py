@@ -10,6 +10,7 @@ import pytest
 from cheshire_drivers.move_parameters import MoveParameterPatch
 from cheshire_drivers.teachpoints import AccessConfig, CartesianCoordinates, Teachpoint
 
+from orca.resource_models.grip_height import TEACHING_PLATE
 from orca.resource_models.transporter import Transporter
 from orca.runtime.startup import PackageSetupStoreFactory, deployment_registries_over
 from orca.runtime.store_factory import default_package_root
@@ -45,13 +46,13 @@ async def test_a_started_runtime_binds_every_transporter_to_the_stored_profiles(
     """
     system, _ = await _build_simple_system()
     service = GripProfileService(fresh_grip_profiles())
-    await service.set("costar_96", MoveParameterPatch(resource_width=76.0))
+    await service.set(TEACHING_PLATE.labware_type, MoveParameterPatch(resource_width=76.0))
 
     runtime = await memory_runtime(system, grip_profile_service=service)
     await runtime.start()
     try:
         transporter = system.transporters[0]
-        resolved = await transporter.resolve_handling(_teachpoint(), "costar_96")
+        resolved = await transporter.resolve_handling(_teachpoint(), TEACHING_PLATE.labware_type)
     finally:
         await runtime.shutdown(confirm=True)
 
@@ -80,6 +81,6 @@ async def test_a_transporter_outside_a_runtime_still_answers() -> None:
     profiles bound. It resolves without the labware layer rather than failing."""
     transporter = Transporter("unbound")
 
-    resolved = await transporter.resolve_handling(_teachpoint(), "costar_96")
+    resolved = await transporter.resolve_handling(_teachpoint(), TEACHING_PLATE.labware_type)
 
     assert resolved.sources["resource_width"] == "seed"

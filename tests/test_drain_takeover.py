@@ -26,23 +26,23 @@ class TestDrainTakeover:
 
     @pytest.mark.asyncio
     async def test_takeover_waits_for_predicate_then_grants(self) -> None:
-        """A pending-drain hold rejects while occupants remain and is taken
-        over at the next attempt after the predicate flips true -- the flip
-        needs no event, the successor's own attempt re-evaluates it."""
+        """A pending-drain hold rejects while a plate must still leave and is
+        taken over at the next attempt after it has left -- the departure
+        needs no event, the successor's own attempt reads it again."""
         loc = _make_location("dev_a")
         manager = LocationReservationManager(_make_location_registry({"dev_a": loc}))
         holder = _reservation(loc)
         await manager.attempt_reservation("dev_a", holder, thread_id="t1")
         assert holder.granted.is_set()
 
-        state = {"drained": False}
-        holder.mark_pending_drain(lambda _exclude: state["drained"])
+        leaving = [LabwareInstance("leaving_plate", "plate")]
+        holder.mark_pending_drain(lambda: leaving)
 
         blocked = _reservation(loc)
         await manager.attempt_reservation("dev_a", blocked, thread_id="t2")
         assert blocked.rejected.is_set()
 
-        state["drained"] = True
+        leaving.clear()
         winner = _reservation(loc)
         await manager.attempt_reservation("dev_a", winner, thread_id="t2")
         assert winner.granted.is_set()
@@ -51,8 +51,8 @@ class TestDrainTakeover:
     @pytest.mark.asyncio
     async def test_requester_labware_never_blocks_its_own_takeover(self) -> None:
         """A plate staying on the device to own the successor action must
-        not deadlock the drain: the predicate receives the requester's labware
-        id and the requester is granted while a foreign requester is not."""
+        not deadlock the drain: when it is the only plate left it is granted,
+        while a foreign requester is not."""
         loc = _make_location("dev_a")
         manager = LocationReservationManager(_make_location_registry({"dev_a": loc}))
         stayer = LabwareInstance("stayer_plate", "plate")
@@ -60,8 +60,7 @@ class TestDrainTakeover:
 
         holder = _reservation(loc)
         await manager.attempt_reservation("dev_a", holder, thread_id="t1")
-        # Drained iff the only remaining occupant (the stayer) is the requester.
-        holder.mark_pending_drain(lambda exclude: exclude == stayer.id)
+        holder.mark_pending_drain(lambda: [stayer])
 
         rejected = _reservation(loc, foreign)
         await manager.attempt_reservation("dev_a", rejected, thread_id="t2")
@@ -183,8 +182,8 @@ class TestOwnedSiteOccupancyEdges:
     """Cross-acquisition swaps over device-owned SITES must cast blocker edges.
 
     A mutex position's own labware is always None in the flat model (plates
-    sit on child sites), so without owned-site occupancy the detector prunes
-    both waiters as escapable and the swap stalls silently: X's plate on
+    sit on child sites), so the detector reads the plates a departed hold waits for.
+    Without them it prunes both waiters as escapable and the swap stalls silently: X's plate on
     dev_a's site while X requests dev_b, Y's plate on dev_b's site while Y
     requests dev_a, both previous holds pending-drain.
     """
@@ -227,10 +226,6 @@ class TestOwnedSiteOccupancyEdges:
         reg = Mock()
         reg.get_location = Mock(side_effect=lambda name: locations[name])
         reg.locations = list(locations.values())
-        reg.sites_of = Mock(side_effect=lambda mutex_key: [
-            location for location in locations.values()
-            if location.owner_mutex_id == mutex_key
-        ])
         thread_reg = _make_thread_registry({
             "thread_x": _make_mock_thread(plate_x),
             "thread_y": _make_mock_thread(plate_y),
@@ -243,12 +238,12 @@ class TestOwnedSiteOccupancyEdges:
         await coordinator._reservation_manager.attempt_reservation(
             "dev_a", holder_a, thread_id="departed_1"
         )
-        holder_a.mark_pending_drain(lambda _exclude: False)
+        holder_a.mark_pending_drain(lambda: [plate_x])
         holder_b = LocationReservation(dev_b)
         await coordinator._reservation_manager.attempt_reservation(
             "dev_b", holder_b, thread_id="departed_2"
         )
-        holder_b.mark_pending_drain(lambda _exclude: False)
+        holder_b.mark_pending_drain(lambda: [plate_y])
 
         col_x = _make_collection("thread_x", plate_x, site_a, dev_b)
         async with coordinator._lock:
@@ -266,3 +261,118 @@ class TestOwnedSiteOccupancyEdges:
         assert len(flagged) == 1 and flagged <= {"thread_x", "thread_y"}, (
             f"owned-site swap must flag one waiter; flagged={flagged}"
         )
+
+    @pytest.mark.asyncio
+    async def test_only_the_plate_a_departed_hold_waits_for_blocks_the_device(self) -> None:
+        """sample waits for dev_a. Its partner stands there waiting for sample, and so does a plate
+        on its way out that queues for dev_b, which a working thread holds. The partner is not what
+        the departed hold waits for, so sample and its partner are not a deadlock. They are one
+        only when the plate on its way out is stuck too."""
+        from unittest.mock import Mock
+
+        from orca.resource_models.deck_site_location import DeckSiteLocation
+        from orca.system.reservation_manager.reservation_manager import (
+            ThreadReservationCoordinator,
+        )
+        from tests.test_cross_tick_deadlock import (
+            _make_collection,
+            _make_labware,
+            _make_mock_thread,
+            _make_thread_registry,
+            _place_labware,
+        )
+
+        sample, partner, leaving = (_make_labware(name) for name in ("sample", "partner", "leaving"))
+        owner = Mock()
+        owner.name = "dev_a"
+        partner_site = DeckSiteLocation("dev_a/partner", owner, mutex_position_id="dev_a", site_name="partner")
+        leaving_site = DeckSiteLocation("dev_a/leaving", owner, mutex_position_id="dev_a", site_name="leaving")
+        _place_labware(partner_site, partner)
+        _place_labware(leaving_site, leaving)
+        dev_a, dev_b, hotel = (_make_location(name) for name in ("dev_a", "dev_b", "hotel"))
+        coordinator = ThreadReservationCoordinator(
+            _make_location_registry({
+                location.position_id: location for location in (dev_a, dev_b, hotel, partner_site, leaving_site)
+            }),
+            _make_thread_registry({
+                "sample": _make_mock_thread(sample),
+                "partner": _make_mock_thread(partner),
+                "leaving": _make_mock_thread(leaving),
+            }),
+        )
+        departed, working = LocationReservation(dev_a), LocationReservation(dev_b)
+        assert await coordinator.try_reserve_location("departed", "dev_a", departed)
+        assert await coordinator.try_reserve_location("working", "dev_b", working)
+        departed.mark_pending_drain(lambda: [leaving])
+        for request in (
+            _make_collection("sample", sample, hotel, dev_a),
+            _make_collection("leaving", leaving, leaving_site, dev_b),
+        ):
+            await coordinator.submit_reservation_request(request.thread_id, request)
+        await coordinator._on_tick()
+
+        partner_waits = {"partner": [{"sample"}]}
+        waiting = {"sample", "partner", "leaving"}
+        assert coordinator.stuck_with_no_yield(partner_waits, waiting) == {}
+
+        working.release_reservation()
+        assert await coordinator.try_reserve_location("sample", "dev_b", LocationReservation(dev_b))
+        coordinator.note_cannot_yield("leaving")
+        coordinator.note_cannot_yield("sample")
+
+        assert coordinator.stuck_with_no_yield(partner_waits, waiting) == {
+            "sample": {"leaving"}, "leaving": {"sample"}, "partner": {"sample"},
+        }
+
+    @pytest.mark.asyncio
+    async def test_a_plate_the_departed_hold_does_not_wait_for_is_not_told_to_step_aside(self) -> None:
+        """bystander stands on dev_a and wants the hotel slot sample is in. sample wants dev_a, which waits
+        only for a plate that is free to go. Moving bystander or sample aside would free nothing."""
+        from unittest.mock import Mock
+
+        from orca.resource_models.deck_site_location import DeckSiteLocation
+        from orca.system.reservation_manager.reservation_manager import (
+            ThreadReservationCoordinator,
+        )
+        from tests.test_cross_tick_deadlock import (
+            _make_collection,
+            _make_labware,
+            _make_mock_thread,
+            _make_thread_registry,
+            _place_labware,
+        )
+
+        sample, bystander, leaving = (_make_labware(name) for name in ("sample", "bystander", "leaving"))
+        owner = Mock()
+        owner.name = "dev_a"
+        bystander_site = DeckSiteLocation("dev_a/bystander", owner, mutex_position_id="dev_a", site_name="bystander")
+        dev_a, hotel = _make_location("dev_a"), _make_location("hotel")
+        _place_labware(bystander_site, bystander)
+        _place_labware(hotel, sample)
+        coordinator = ThreadReservationCoordinator(
+            _make_location_registry({location.position_id: location for location in (dev_a, hotel, bystander_site)}),
+            _make_thread_registry({
+                "sample": _make_mock_thread(sample),
+                "bystander": _make_mock_thread(bystander),
+                "leaving": _make_mock_thread(leaving),
+            }),
+        )
+        departed = LocationReservation(dev_a)
+        assert await coordinator.try_reserve_location("departed", "dev_a", departed)
+
+        async def ask() -> list[bool]:
+            requests = [
+                _make_collection("sample", sample, hotel, dev_a),
+                _make_collection("bystander", bystander, bystander_site, hotel),
+            ]
+            for request in requests:
+                await coordinator.submit_reservation_request(request.thread_id, request)
+            await coordinator._on_tick()
+            return [request.deadlocked.is_set() for request in requests]
+
+        departed.mark_pending_drain(lambda: [leaving])
+        assert await ask() == [False, False]
+        assert await ask() == [False, False], "a deadlock carried over from the first tick"
+
+        departed.mark_pending_drain(lambda: [leaving, bystander])
+        assert sorted(await ask()) == [False, True]

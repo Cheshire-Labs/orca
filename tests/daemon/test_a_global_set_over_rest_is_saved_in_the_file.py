@@ -11,7 +11,7 @@ import pytest
 import orca.orca as orca
 from httpx import ASGITransport, AsyncClient
 from orca.events.event_bus import EventBus
-from orca.sdk.build import Topology
+from orca.runtime.system_build import Topology
 from orca.runtime.setup_file_stores import GlobalVariableFileStore
 from orca.runtime.setup_files import SetupFileError
 from orca.variables.errors import OptionValue

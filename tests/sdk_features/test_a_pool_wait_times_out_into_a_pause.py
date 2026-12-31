@@ -23,7 +23,7 @@ from tests.sdk_features.kit import (
 from tests.sdk_features.pool_world import PINNED, POOLED, pool_workflow
 from tests.test_helpers import wait_until
 
-pytestmark = [pytest.mark.asyncio, pytest.mark.timeout(120)]
+pytestmark = [pytest.mark.asyncio, pytest.mark.timeout(120), pytest.mark.slow]
 
 
 def _short_pool_wait() -> OrcaConfig:

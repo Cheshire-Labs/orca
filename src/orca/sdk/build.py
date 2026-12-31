@@ -1,7 +1,6 @@
 """High-level system builder for the Python SDK."""
 
-from dataclasses import dataclass, field
-from typing import Iterable, List, Mapping, Sequence, TypeVar
+from typing import Iterable, List, Sequence
 
 from orca.config import OrcaConfig
 from orca.resource_models.labware_placement import IUnsavedPositions
@@ -16,26 +15,24 @@ from orca.resource_models.device_deck_site import DeviceDeckSite
 from orca.resource_models.labware_staging_bridge import LabwareStagingBridge
 from orca.resource_models.devices import Device
 from orca.resource_models.labware import LabwareTemplate
-from orca.resource_models.labware_placeable_interface import ILabwarePlaceable
 from orca.resource_models.location import Location
 from orca.resource_models.site_rack import SiteRack
 from orca.runtime.device_assignment import assign_devices
-from cheshire_drivers.gateway_protocol import AssignedDevice
-from orca.resource_models.resource_pool import ResourcePool
 from orca.resource_models.resources import IResource
 from orca.resource_models.tracking_interpreter import DefaultInterpreter
 from orca.devices.interpreter_resolution import resolve_operation_interpreter
 from orca.resource_models.transporter import Transporter
 from orca.state.ops_store import IOpsHistoryStore
 from orca.runtime.store_factory import IRuntimeStoreFactory
+from orca.runtime.system_build import LocationValue, SystemBuild, Topology
 from orca.variables.variable_store import IVariableService
+from orca.system.orientation_warnings import warn_of_orientation_gaps
 from orca.system.deck_sites import enumerate_deck_sites
 from orca.system.SdkToSystemBuilder import SdkToSystemBuilder
 from orca.resource_models.resource_registry import ResourceRegistry
 from orca.system.system import System
-from orca.system.system_interface import ISystem
+from orca.system.workflow_registration import add_workflow_template
 from orca.system.system_map import SystemMap
-from orca.workflow_models.method_template import MethodTemplate
 from orca.workflow_models.workflow_templates import WorkflowTemplate
 
 
@@ -59,86 +56,10 @@ class TrackedDeviceInterpreterError(RuntimeError):
     """
 
 
-
-# Devices and passive placeables are both valid location values; Device is
-# not an ILabwarePlaceable on its own -- build_system wraps it in a
-# LabwareStagingBridge at runtime. We accept either shape here.
-LocationValue = Device | ILabwarePlaceable | SiteRack
-
-_DeviceT = TypeVar("_DeviceT", bound=LocationValue)
-
-
-@dataclass
-class Topology:
-    """Physical layout of the lab: locations, transporters, and device pools.
-
-    Separating topology from workflow lets one topology serve many workflows
-    (and one workflow run on different topologies, e.g. sim vs hardware).
-
-    Args:
-        locations: Named physical positions that can hold labware. Values are
-            devices (auto-wrapped in a gateway), passive pads, or plate hotels,
-            whose shelves are each a pad at ``<hotel>/shelf_<n>``.
-        transporters: Robotic arms and translators that move labware between
-            locations.
-        pools: Multi-device resource pools (e.g. a bank of 10 shakers treated
-            as one addressable pool). Single-device pools are created
-            automatically from actions that reference a device directly.
-    """
-    locations: Mapping[str, LocationValue]
-    transporters: list[Transporter]
-    pools: list[ResourcePool] = field(default_factory=list)
-
-    def device(self, name: str, expected_type: type[_DeviceT]) -> _DeviceT:
-        """Fetch a location's resource, narrowed to ``expected_type``.
-
-        Lets workflow authors write ``t.device("bravo_96", LiquidHandler)``
-        and get a properly-typed reference for ``@orca.action(device=...)``
-        without losing type information through dict lookups.
-        """
-        if name not in self.locations:
-            available = ", ".join(sorted(self.locations.keys()))
-            raise KeyError(f"No location named {name!r}. Available: {available}")
-        placeable = self.locations[name]
-        if not isinstance(placeable, expected_type):
-            raise TypeError(
-                f"Location {name!r} is {type(placeable).__name__}, "
-                f"expected {expected_type.__name__}"
-            )
-        return placeable
-
-    def pool(self, name: str) -> ResourcePool:
-        """Fetch a multi-device pool by name."""
-        for candidate in self.pools:
-            if candidate.name == name:
-                return candidate
-        available = ", ".join(p.name for p in self.pools)
-        raise KeyError(f"No pool named {name!r}. Available: {available}")
-
-
-@dataclass
-class SystemBuild:
-    """Top-level result of `build_system`.
-
-    `workflow` is the workflow passed to `build_system`, or None. Servers pass
-    none and register each workflow with `add_workflow_template`.
-
-    `topology` is the Topology passed in, so a workflow registered after the
-    build can call `build_workflow(topology)` against the same devices.
-
-    `config` is the settings the system was built with.
-    """
-    system: System
-    workflow: WorkflowTemplate | None
-    event_bus: IEventBus
-    topology: "Topology | None" = None
-    device_assignment: list[AssignedDevice] = field(default_factory=list)
-    config: OrcaConfig = field(default_factory=OrcaConfig)
-
-
 def _attach_setup_files(topology: Topology, stores: IRuntimeStoreFactory) -> None:
     for transporter in topology.transporters:
         transporter.bind_teachpoints(stores.teachpoints(transporter.name))
+        transporter.bind_labware_catalog(stores.labware_catalog())
     for resource in topology.locations.values():
         if isinstance(resource, LiquidHandler):
             resource.bind_deck_layouts(stores.deck_layouts(resource.name))
@@ -213,6 +134,7 @@ async def build_system_over(
     for loc_name, resource in topology.locations.items():
         if isinstance(resource, LiquidHandler):
             await add_gripper_edges(registry, system_map, loc_name, resource)
+    warn_of_orientation_gaps(system_map)
 
     # Register any remaining location resources (system-location pads)
     for location in system_map.locations:
@@ -357,67 +279,6 @@ def _validate_tracked_device_interpreters(resources: Iterable[LocationValue]) ->
                 f"but resolves to DefaultInterpreter; declare "
                 f"operation_interpreter() on the interface."
             )
-
-
-async def add_workflow_template(
-    system: ISystem,
-    workflow: WorkflowTemplate,
-) -> None:
-    """Register a workflow template (and its bundled methods + threads) on a built system.
-
-    Resolves the workflow's bundled thread locations against the system's
-    location registry, then adds the workflow + its bundled methods +
-    bundled threads to the system's template registries. Method and thread
-    names are unique per workflow; workflow names are deployment-global.
-    Raises ``KeyError`` on duplicate template names. Use this when
-    registering a workflow against a long-lived
-    ``SystemRuntime`` after the initial ``build_system`` call (e.g.,
-    after a workflow file is committed via a hosted submission pipeline).
-
-    Also binds the System's labware catalog onto every labware template
-    carried by the workflow's threads AND adds those templates to the
-    system's labware registry. Without these steps, templates inside
-    dynamically-added workflows raise the ``bind_catalog()`` precondition
-    at execution-time materialization, AND operator-facing surfaces
-    (``runtime.labware.register(template_name)``) raise KeyError because
-    ``SdkToSystemBuilder._derive_labwares`` only runs once at build time
-    and sees only the workflows passed to the original ``build_system``.
-    """
-    for thread_template in workflow.thread_templates:
-        thread_template.resolve_locations(system.resolve_journey_location)
-    for thread_template in workflow.bundled_threads:
-        thread_template.resolve_locations(system.resolve_journey_location)
-
-    catalog = system.labware_catalog
-    seen_template_ids: set[int] = set()
-    existing_labware_names = {lt.name for lt in system.labware_templates}
-    for thread_template in (*workflow.thread_templates, *workflow.bundled_threads):
-        labware_template = thread_template.labware_template
-        if id(labware_template) in seen_template_ids:
-            continue
-        await labware_template.bind_catalog(catalog)
-        seen_template_ids.add(id(labware_template))
-        if labware_template.name not in existing_labware_names:
-            system.add_labware_template(labware_template)
-            existing_labware_names.add(labware_template.name)
-
-    system.add_workflow_template(workflow)
-    if workflow.variable_definitions:
-        # Replay the build-time def registration so a workflow added post-build
-        # resolves defaults and validates submitted values like a built one.
-        system.variable_store.register_workflow_definitions(
-            workflow.name, workflow.variable_definitions,
-        )
-    for method_template in workflow.bundled_methods:
-        # Registry keys by (workflow_name, name): same-object re-add is a
-        # no-op, a distinct object under the same name in this workflow
-        # raises MethodTemplateNameCollisionError.
-        if isinstance(method_template, MethodTemplate):
-            system.add_method_template(workflow.name, method_template)
-    # Same order as SdkToSystemBuilder at build time: wf.start/wf.thread first,
-    # then bundled-only threads. A same-object re-add is a no-op.
-    for thread_template in (*workflow.thread_templates, *workflow.bundled_threads):
-        system.add_labware_thread_template(workflow.name, thread_template)
 
 
 def compile_workflow_code(

@@ -28,10 +28,10 @@ by a name-keyed dict join with no translation layer.
 import asyncio
 import logging
 from datetime import datetime, timedelta, timezone
-from typing import Dict, List, Optional, Protocol
+from typing import Dict, List, Optional
 
 from cheshire_drivers.gateway_protocol import HEARTBEAT_INTERVAL_SECONDS, DeviceConnectInfo, DeviceStatusInfo
-from orca.gateway.registry.snapshot import (
+from orca.device_commands.snapshot import (
     DeviceSnapshot,
     _ClientState,
     _RegisteredDeviceState,
@@ -42,53 +42,6 @@ logger = logging.getLogger(__name__)
 # How long a client may go unheard before it is gone: three heartbeat intervals, so one late or lost
 # heartbeat costs nothing. The registry's "offline", the router's takeover and the stale-socket sweep all use it.
 HEARTBEAT_TOLERANCE_SECONDS: float = 3 * HEARTBEAT_INTERVAL_SECONDS
-
-
-class IDeviceConnectionTracker(Protocol):
-    """The roster of devices the connected device bridges advertised."""
-
-    async def register_client(
-        self,
-        client_id: str,
-        site: str,
-        lab: str,
-        workcell: Optional[str],
-        devices: List[DeviceConnectInfo],
-    ) -> None: ...
-
-    async def unregister_client(self, client_id: str) -> None: ...
-
-    async def record_build_error(self, client_id: str, name: str, error: str) -> None: ...
-
-    def build_error(self, name: str) -> Optional[str]: ...
-
-    async def forget_devices(self, client_id: str, names: List[str]) -> List[str]: ...
-
-    async def get_device(self, name: str) -> Optional[DeviceSnapshot]: ...
-
-    async def get_client_for_device(self, name: str) -> Optional[str]: ...
-
-    async def get_device_with_client(
-        self, name: str,
-    ) -> Optional[tuple[DeviceSnapshot, str]]: ...
-
-    async def list_devices_with_clients(self) -> List[tuple[DeviceSnapshot, str]]: ...
-
-    async def list_devices(
-        self,
-        device_type: Optional[str] = None,
-        site: Optional[str] = None,
-        lab: Optional[str] = None,
-        status: Optional[str] = None,
-    ) -> List[DeviceSnapshot]: ...
-
-    async def apply_agent_report(self, client_id: str, name: str, reported: DeviceStatusInfo) -> bool: ...
-
-    def peek_snapshot(self, name: str) -> Optional[DeviceSnapshot]: ...
-
-    async def update_heartbeat(self, client_id: str) -> None: ...
-
-    async def is_device_online(self, name: str) -> bool: ...
 
 
 class DeviceConnectionTracker:

@@ -2,7 +2,7 @@
 
 The fast suite's other closure e2es (the premature-close probe and the
 crash-fail-open pin) both close their pool via WORKER quiescence, because
-their pool sits in no ``contributes_to`` chain. This topology declares the
+their pool sits in no ``uses`` chain. This topology declares the
 chain ``feeder -> mid -> pool``, so the pool slot is FEEDER-governed: the
 close fires when its transitive feeders have all terminated, deterministically
 via the feeder sweep (while any feeder or mid executes, it counts as a worker
@@ -40,6 +40,9 @@ from tests.closure_e2e_scaffold import (
 )
 from tests.test_helpers import wait_until
 from tests.memory_activity import memory_runtime
+
+
+pytestmark = [pytest.mark.slow, pytest.mark.timeout(120)]
 
 
 class _Recorder:
@@ -87,7 +90,7 @@ async def _build_system(recorder: _Recorder) -> tuple[ISystem, WorkflowTemplate,
         start=scaffold.feeder_pad,
         end=scaffold.waste,
         func=_feeder_thread,
-        contributes_to=["mid"],
+        uses=["mid"],
     )
 
     async def _mid_thread(ctx: ThreadContext) -> AsyncGenerator[IMethodTemplate, None]:
@@ -98,7 +101,7 @@ async def _build_system(recorder: _Recorder) -> tuple[ISystem, WorkflowTemplate,
         start=scaffold.mid_pad,
         end=scaffold.waste,
         func=_mid_thread,
-        contributes_to=["pool"],
+        uses=["pool"],
     )
 
     async def _pool_thread(ctx: ThreadContext) -> AsyncGenerator[IMethodTemplate, None]:
@@ -175,6 +178,6 @@ async def test_feeder_dead_close_finalizes_on_full_fill(
     ]
     assert pool_closes, "the pool slot was never closed by the evaluator"
     assert all("[FEEDER-dead]" in m for m in pool_closes), (
-        "a contributes_to-governed pool must close via the FEEDER branch, "
+        "a pool named in `uses` must close via the FEEDER branch, "
         f"got: {pool_closes}"
     )

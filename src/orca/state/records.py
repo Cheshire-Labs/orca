@@ -1,6 +1,9 @@
 import itertools
 from enum import Enum
+from collections.abc import Iterable
 from typing import Annotated, Literal, Union
+
+from typing_extensions import Self
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -297,42 +300,58 @@ class ActionContinuedDetails(BaseModel):
 
 
 class ObservationGapCause(Enum):
-    """Why nobody was watching this labware for a while."""
+    """Why nobody was watching this labware for a while.
 
-    RUNTIME_RESTART = "runtime_restart"
-    DEVICE_RECONNECT = "device_reconnect"
-    ERROR_PAUSE = "error_pause"
-    OPERATOR_CONTRADICTED = "operator_contradicted"
+    Each cause says whether work was lost: a command did something at the device that nobody saw. Only that kind
+    of gap stops work or refuses a confirm. Time passing with nobody watching moves nothing on its own, so the
+    record stays the best value there is.
+    """
+
+    lost_work: bool
+    why: str | None
+    """For a gap that lost work, what happened, said so it reads before ", so ..."."""
+
+    def __new__(cls, value: str, why: str | None) -> Self:
+        member = object.__new__(cls)
+        member._value_ = value
+        member.why = why
+        member.lost_work = why is not None
+        return member
+
+    RUNTIME_RESTART = ("runtime_restart", None)
+    RUNTIME_CRASHED = ("runtime_crashed", "Orca stopped while a run was going and may have cut a command off")
+    """The last server process stopped with a run going."""
+
+    DEVICE_RECONNECT = ("device_reconnect", None)
+    ERROR_PAUSE = ("error_pause", None)
+    OPERATOR_CONTRADICTED = ("operator_contradicted", None)
     """An operator command only made sense if the record was wrong. No longer written: such a tip pick-up is now
     refused before it is sent. Kept so a gap already in the record reads back."""
 
-    MODE_SWITCHED = "mode_switched"
+    MODE_SWITCHED = ("mode_switched", None)
     """The device was switched between sim and live. Sim and live share one record,
     so what it held in one world carries over to the other unconfirmed."""
 
-    OPERATIONS_DROPPED = "operations_dropped"
+    SWITCHED_TO_LIVE = ("switched_to_live", "it was switched to live, and a sim run may have changed the record")
+    """A head was switched from sim to live. A sim run writes the same record, so it may no longer match the real
+    head. Written only while sim and live share one record."""
+
+    OPERATIONS_DROPPED = ("operations_dropped", "a stop, a timeout or a failure cut a command off at the device")
     """A command was cut off at the device, so nobody knows what it did: a stop
     cancelled it, it got no answer, or the device failed it after taking it.
-    One moment rather than a stretch."""
+    One moment rather than a stretch. Agreeing with the record cannot settle it, since the record is wrong by what
+    the command did; only looking and stating does."""
 
 
-GAPS_THAT_LOST_WORK = frozenset({ObservationGapCause.OPERATIONS_DROPPED})
-"""The cause where work really happened and nothing will ever record it.
+def any_lost_work(gaps: Iterable[ObservationGapCause]) -> bool:
+    """Whether any of these gaps is a command that did something nobody saw."""
+    return any(gap.lost_work for gap in gaps)
 
-Agreeing with the fold cannot settle this one. The labware looks exactly as the
-record describes it to anyone glancing at the shelf, and the record is still
-wrong by what the cut-off command did, so a confirm freezes a wrong number and
-marks it checked. Only counting and stating settles it.
 
-A contradicted record is deliberately NOT here. Something was proved wrong at
-one position at one moment, and the pick that proved it is folded, so an
-operator who looks at the labware can find the record right and agree with it.
-That is the same contract every other stale row has.
-
-Named once because three surfaces ask the same question of it: the verb the
-worklist offers, the confirm the facade refuses, and the sentence an operator
-reads.
-"""
+def why_work_was_lost(gaps: Iterable[ObservationGapCause]) -> str:
+    """What lost work, one reason per cause, in a fixed order. Empty when nothing did."""
+    present = set(gaps)
+    return "; ".join(cause.why for cause in ObservationGapCause if cause in present and cause.why is not None)
 
 
 class ObservationGapDetails(BaseModel):
@@ -350,14 +369,21 @@ class ObservationGapDetails(BaseModel):
     cause: ObservationGapCause
 
 
+class Head(Enum):
+    """Which of a liquid handler's heads a tip is on. Each head numbers its own channels from zero."""
+
+    CHANNELS = "channels"
+    HEAD96 = "head96"
+
+
 class HeadObservationGapDetails(BaseModel):
     """The same gap, about a liquid handler's channels rather than a labware."""
     model_config = _FROZEN
     kind: Literal["head_observation_gap"] = "head_observation_gap"
     device_name: str
     cause: ObservationGapCause
-    head: Literal["channels", "head96"] | None = None
-    """The head a cut-off tip command drives. None (a restart or a reconnect) is about the whole device."""
+    head: Head | None = None
+    """The head a cut-off tip command drives. None is about every head: a restart, a reconnect, a vendor method."""
 
 
 class InitialStateDetails(BaseModel):

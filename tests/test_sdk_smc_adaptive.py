@@ -20,9 +20,9 @@ import asyncio
 
 import pytest
 
-from tests.test_helpers import execution_outcome, state_every_liquid_handler_head_empty
+from tests.test_helpers import execution_outcome
 
-from tests.example_builds import build_smc
+from tests.example_builds import package_setup_stores, build_smc
 from tests.thread_recorder import ThreadRecorder
 from orca.workflow_models.labware_group import LabwareGroup, LabwareGroupMember
 from orca.workflow_models.submission import BatchMode
@@ -70,11 +70,10 @@ class TestAdaptiveSubmission:
         smc = await build_smc()
         workflow = smc.workflow
         assert workflow is not None
-        runtime = await memory_runtime(smc.system, event_bus=smc.event_bus)
+        runtime = await memory_runtime(smc.system, event_bus=smc.event_bus, package_setup=package_setup_stores("examples.smc_assay"))
         recorder = ThreadRecorder()
         runtime.register_plugin(recorder)
         await runtime.start()
-        await state_every_liquid_handler_head_empty(runtime)
 
         sub1 = await runtime.submit(
             workflow,
@@ -143,11 +142,10 @@ class TestAdaptiveSubmission:
         smc = await build_smc()
         workflow = smc.workflow
         assert workflow is not None
-        runtime = await memory_runtime(smc.system, event_bus=smc.event_bus)
+        runtime = await memory_runtime(smc.system, event_bus=smc.event_bus, package_setup=package_setup_stores("examples.smc_assay"))
         recorder = ThreadRecorder()
         runtime.register_plugin(recorder)
         await runtime.start()
-        await state_every_liquid_handler_head_empty(runtime)
 
         sub1 = await runtime.submit(
             workflow,

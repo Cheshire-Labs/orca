@@ -18,8 +18,8 @@ from cheshire_drivers.liquid_handler_models import (
     TipPick,
 )
 
-from orca.gateway.controller.command_pipeline import PartialChannelFailureError
-from orca.plugins.liquid_handler_interpreter import LiquidHandlerInterpreter
+from orca.device_commands.pipeline import PartialChannelFailureError
+from orca.devices.liquid_handler_interpreter import LiquidHandlerInterpreter
 from orca.state.command_operations import operations_for_channels, outside_a_run
 from orca.state.mounted import fold_mounted
 from orca.workflow_models.actions.device_call_dispatcher import CommandRecorder

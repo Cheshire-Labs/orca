@@ -7,10 +7,10 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 from pydantic import JsonValue
 
-from orca.gateway import operator_recorder
-from orca.gateway.mode_resolution import system_mode_resolver
-from orca.gateway.operator_commands import OperatorControl
-from orca.gateway.operator_recorder import RuntimeOperatorCommandRecorder
+from orca.runtime.operator import recorder as operator_recorder
+from orca.device_commands.mode_resolution import system_mode_resolver
+from orca.runtime.operator.commands import OperatorControl
+from orca.runtime.operator.recorder import RuntimeOperatorCommandRecorder
 from orca.resource_models.resources import IModeAware
 from orca.modes.device_modes import DeviceMode
 from orca.modes.run_modes import WorkflowRunMode

@@ -6,7 +6,7 @@ import pytest
 from httpx import AsyncClient
 
 from orca.gateway.connection_source import _connection_card_from_snapshot
-from orca.gateway.registry.snapshot import DeviceSnapshot
+from orca.device_commands.snapshot import DeviceSnapshot
 
 from orca.devices.deck_gripper_transporter import DeckGripperTransporter
 from orca.devices.devices import LiquidHandler
@@ -30,7 +30,8 @@ async def test_the_device_list_carries_the_engine_state_of_devices_and_transport
 
     arm = by_name["robot1"]["engine"]
     assert arm["is_busy"] is False
-    assert arm["position_ids"] == []
+    # A transporter lists the positions its route-graph edges reach.
+    assert arm["position_ids"] == ["pad1", "pad2", "shaker1/slot"]
     assert arm["loaded_labware_ids"] == []
     assert arm["held_labware_id"] is None
 

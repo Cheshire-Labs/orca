@@ -56,7 +56,7 @@ from orca.devices.device_interfaces import (
     IWaste,
 )
 from orca.devices.driver_refusal import is_busy_refusal
-from orca.gateway.controller.exceptions import CommandNotSavedError
+from orca.device_commands.exceptions import CommandNotSavedError
 from orca.resource_models.devices import Device
 from orca.resource_models.labware import LabwareInstance
 from orca.resource_models.labware_catalog_protocol import LabwareDefinition
@@ -84,11 +84,12 @@ class PlateWasher(Device[IPlateWasherDriver], IPlateWasher):
     def __init__(
         self,
         name: str,
+        allows_turned: bool = False,
     ) -> None:
         driver = resolve_driver(
             self.KIND, name, IPlateWasherDriver,
         )
-        super().__init__(name, driver)
+        super().__init__(name, driver, allows_turned=allows_turned)
         
     async def run_protocol(self, protocol_filepath: str, params: dict[str, JsonValue]) -> None:
         await self.driver.run_protocol(
@@ -614,7 +615,7 @@ class LiquidHandler(_LiquidHandlerBase):
             name=labware.name,
             catalog_ref=catalog_ref,
             at=target,
-            well_state=await labware.driver_well_state(),
+            well_state=await labware.driver_well_state(await self.effective_mode()),
             definition=await labware.template.described_definition() if labware.template is not None else None,
         )
         await self.engine_commands.keep_world("add_deck_labware", lambda: self.driver.add_deck_labware(request))
@@ -775,11 +776,12 @@ class Delidder(Device[IDelidderDriver], IDelidder):
     def __init__(
         self,
         name: str,
+        allows_turned: bool = False,
     ) -> None:
         driver = resolve_driver(
             self.KIND, name, IDelidderDriver,
         )
-        super().__init__(name, driver)
+        super().__init__(name, driver, allows_turned=allows_turned)
 
     async def delid(self):
         await self.driver.delid(DelidRequest())
@@ -790,11 +792,12 @@ class Waste(Device[IWasteDriver], IWaste):
     def __init__(
         self,
         name: str,
+        allows_turned: bool = False,
     ) -> None:
         driver = resolve_driver(
             self.KIND, name, IWasteDriver,
         )
-        super().__init__(name, driver)
+        super().__init__(name, driver, allows_turned=allows_turned)
 
 
 class Storage(Device[IStorageDriver], IStorage, IPlateSource):
@@ -803,11 +806,12 @@ class Storage(Device[IStorageDriver], IStorage, IPlateSource):
     def __init__(
         self,
         name: str,
+        allows_turned: bool = False,
     ) -> None:
         driver = resolve_driver(
             self.KIND, name, IStorageDriver,
         )
-        super().__init__(name, driver)
+        super().__init__(name, driver, allows_turned=allows_turned)
 
     def dispensing(self) -> AbstractAsyncContextManager[None]:
         return self.lock.held_for("dispense")
@@ -821,11 +825,12 @@ class Reader(Device[IReaderDriver], IReader):
     def __init__(
         self,
         name: str,
+        allows_turned: bool = False,
     ) -> None:
         driver = resolve_driver(
             self.KIND, name, IReaderDriver,
         )
-        super().__init__(name, driver)
+        super().__init__(name, driver, allows_turned=allows_turned)
 
     async def read(self, protocol_filepath: str, output_filepath: str) -> None:
         await self.driver.read(

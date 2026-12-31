@@ -29,6 +29,7 @@ from orca.workflow_models.actions.move_handler import (
     MoveActionCollectionReservationRequest,
     MoveHandler,
 )
+from tests.plate_routes_for_tests import RoutesByPosition
 from orca.system.reservation_manager.reservation_manager import (
     LocationReservationManager,
     ThreadReservationCoordinator,
@@ -227,7 +228,7 @@ async def test_resolve_move_action_short_circuit_skips_a_displaced_move() -> Non
     system_map = Mock()
     starvation = Mock()
     starvation.get_starvation_score.return_value = 0
-    handler = MoveHandler(coordinator, system_map, starvation)
+    handler = MoveHandler(coordinator, system_map, starvation, plate_routes=RoutesByPosition(system_map))
 
     current = Location("current")
     target = Location("target")

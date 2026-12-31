@@ -1,6 +1,10 @@
+import asyncio
+import logging
 from collections.abc import AsyncGenerator, AsyncIterator
 from typing import Callable, List, Optional
 from orca.events.event_channel import EventChannelRegistry
+from orca.resource_models.labware import AnyLabwareTemplate
+from orca.variables.variable_store import IVariableResolver
 from orca.workflow_models.action_template import ActionTemplate
 from orca.workflow_models.labware_threads.i_thread_context import IThreadContext
 from orca.workflow_models.interfaces import IMethod
@@ -12,6 +16,8 @@ from orca.workflow_models.actions.method_action_factory import MethodActionFacto
 from abc import ABC, abstractmethod
 
 MethodFunc = Callable[[MethodContext], AsyncGenerator[ActionTemplate, None]]
+
+logger = logging.getLogger(__name__)
 
 
 class IMethodTemplate(ABC):
@@ -205,6 +211,40 @@ async def iter_action_templates(
         for entry in emitted:
             if isinstance(entry, ActionTemplate):
                 yield entry
+
+
+# A method that waits before its first action is not listed within this long, so its labware is not known.
+_LISTING_TIMEOUT_S = 1.0
+
+
+async def labware_a_method_takes(
+    template: MethodTemplate, variables: IVariableResolver, workflow_name: str,
+) -> list[str] | None:
+    """The labware templates the method's actions take as inputs, by name, in the order they first appear.
+
+    None when it is not known outside a run: the method takes any labware or no labware, or it does not list
+    its actions without a run under it (it emits, waits, reads a variable, or raises).
+    """
+    ctx = MethodContext(
+        action_queue=asyncio.Queue(), assigned_labware={}, variable_store=variables, execution_id="",
+        workflow_name=workflow_name,
+    )
+
+    async def names() -> list[str] | None:
+        found: list[str] = []
+        async for action in iter_action_templates(template, ctx):
+            for taken in action.inputs:
+                if isinstance(taken, AnyLabwareTemplate):
+                    return None
+                if taken.name not in found:
+                    found.append(taken.name)
+        return found or None
+
+    try:
+        return await asyncio.wait_for(names(), _LISTING_TIMEOUT_S)
+    except Exception:
+        logger.debug("the labware method %r takes is not known outside a run", template.name, exc_info=True)
+        return None
 
 
 async def populate_method_actions(

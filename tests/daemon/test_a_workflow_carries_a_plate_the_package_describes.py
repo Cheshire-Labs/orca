@@ -44,6 +44,8 @@ async def _run_to_the_end(client: AsyncClient) -> None:
 
 
 @pytest.mark.asyncio
+@pytest.mark.slow
+@pytest.mark.timeout(120)
 async def test_a_check_run_moves_a_described_plate_to_a_shaker_and_on_to_its_end_pad() -> None:
     async with _daemon_on_the_described_plate_package() as client:
         await _run_to_the_end(client)
@@ -52,6 +54,8 @@ async def test_a_check_run_moves_a_described_plate_to_a_shaker_and_on_to_its_end
 
 
 @pytest.mark.asyncio
+@pytest.mark.slow
+@pytest.mark.timeout(120)
 async def test_an_action_reads_a_well_of_the_described_plate() -> None:
     async with _daemon_on_the_described_plate_package() as client:
         await _run_to_the_end(client)

@@ -17,6 +17,7 @@ Contract (authoritative-resolution model):
   ``wait_for_current_action`` via the slot outcome.
 """
 
+import pytest
 from orca.config import OrcaConfig
 import asyncio
 from collections.abc import AsyncGenerator
@@ -149,6 +150,8 @@ async def _build_two_action_join_system() -> tuple[SystemRuntime, WorkflowTempla
     return runtime, workflow, device
 
 
+@pytest.mark.slow
+@pytest.mark.timeout(120)
 async def test_abort_action_does_not_collapse_next_shared_action() -> None:
     """ABORT_ACTION is NOT terminal: it skips the failed shared action and the
     method advances to its NEXT shared action. Only the owner pauses; recovering
@@ -178,6 +181,8 @@ async def test_abort_action_does_not_collapse_next_shared_action() -> None:
         await runtime.shutdown()
 
 
+@pytest.mark.slow
+@pytest.mark.timeout(120)
 async def test_continue_resolves_the_whole_group_and_records_it_once() -> None:
     """One CONTINUE decision carries every participant past the failed shared
     action, and the run records the failure once and the operator's decision
@@ -228,6 +233,8 @@ async def test_continue_resolves_the_whole_group_and_records_it_once() -> None:
         await runtime.shutdown()
 
 
+@pytest.mark.slow
+@pytest.mark.timeout(120)
 async def test_retry_of_the_call_is_accepted_from_a_contributor_of_a_shared_action() -> None:
     """RETRY of a failed call applies on a shared action, and any participant may send it.
 

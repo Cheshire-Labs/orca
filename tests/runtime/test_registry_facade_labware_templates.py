@@ -1,6 +1,7 @@
 """A labware template row names the template class and the catalog key."""
 
 from orca.modes.run_modes import OUT_OF_RUN_BASE
+from orca.modes.sim_pacing import DefaultSimSpeedup
 from orca.runtime.startup import build_device_gateway
 from unittest.mock import MagicMock
 
@@ -18,7 +19,7 @@ def _facade_with(templates: list[PlateTemplate]) -> RegistryFacade:
         list_reservations_fn=lambda eid: [],
         cancel_reservation_fn=lambda eid, rid: None,
         connections=NullDeviceConnectionSource(),
-        faults=build_device_gateway(ServerEvents(), None).controller,
+        faults=build_device_gateway(ServerEvents(), DefaultSimSpeedup(None)).controller,
         base_mode=lambda: OUT_OF_RUN_BASE,
     )
 

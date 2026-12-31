@@ -26,8 +26,8 @@ from orca.modes.run_modes import WorkflowRunMode, current_execution_id
 
 from orca.gateway.controller.controller import DeviceController, _PendingCommand
 from orca.gateway.controller.disconnect_grace import DisconnectGrace
-from orca.gateway.controller.exceptions import CommandTimeoutError, DeviceOfflineError
-from orca.gateway.registry.snapshot import DeviceSnapshot
+from orca.device_commands.exceptions import CommandTimeoutError, DeviceOfflineError
+from orca.device_commands.snapshot import DeviceSnapshot
 from tests.test_helpers import wait_until
 from unittest.mock import MagicMock
 from tests.gateway_parts import gateway_parts, new_controller

@@ -21,6 +21,7 @@ from typing import Any, Literal, Union
 
 from typing_extensions import Self, TypeGuard
 
+from cheshire_drivers.plate_side import PlateSide
 from cheshire_drivers.gateway_protocol import EffectiveMode
 from cheshire_drivers.liquid_handler_models import DeckLayoutConfig
 from cheshire_drivers.move_parameters import MoveParameterField, MoveParameterPatch
@@ -34,7 +35,7 @@ from orca.runtime.move_parameter_models import (
     LabwareGripProfile as GripProfileDTO,
     TransporterMoveDefaults as MoveDefaultsDTO,
 )
-from orca.runtime.teachpoint_wire import coord_type_for, typed_to_wire
+from orca.runtime.teachpoint_wire import GRIPPER_AT_DESCRIPTION, SITE_DESCRIPTION, coord_type_for, typed_to_wire
 from cheshire_drivers.driver_introspection import MethodInfo
 from pydantic import (
     BaseModel,
@@ -268,8 +269,8 @@ class ReservationSnapshotDTO(_BaseDTO):
     # Wire-shape change from prior str typing that masked None as
     # the literal "unknown".
     thread_id: str | None
-    # Populated by the cross-execution ``GET /api/reservations`` route. The
-    # per-execution route leaves it null: the URL already pins the scope.
+    # The run whose thread holds it. Null for a hold no run's thread owns,
+    # such as a position an operator's move claims.
     execution_id: str | None = None
     # What the hold is for, and what kind of hold it is: a person being asked
     # to place that labware, or that labware on its way here. Neither, and it
@@ -298,6 +299,14 @@ class MethodTemplateDTO(_BaseDTO):
     workflow_name: str
     name: str
     failure_policy: FailurePolicy
+    labware: list[str] | None = Field(
+        default=None,
+        description=(
+            "The labware templates the method's actions take as inputs, by name: what a run of the method on its "
+            "own names in `labware_start` and `labware_end`. Null when the method takes no labware or any labware, or "
+            "when it is not known outside a run (the method emits, waits or reads a variable)."
+        ),
+    )
 
 
 class ThreadTemplateDTO(_BaseDTO):
@@ -306,7 +315,9 @@ class ThreadTemplateDTO(_BaseDTO):
     name: str
     labware_template_name: str
     start_position_id: str
+    start_position_ids: list[str]
     end_position_ids: list[str]
+    ends_back_to_start: bool
     labware_type: str
     placed_before_run: bool
     starts_reuse_existing: bool
@@ -416,11 +427,12 @@ class TeachpointDTO(BaseModel):
     access_config_name: str | None
     gateway: str | None
     orientation: str | None
-    taught_with: str | None = None
     by_labware: dict[str, MoveParameterPatch] = Field(default_factory=dict)
+    gripper_at: PlateSide | None = Field(default=None, description=GRIPPER_AT_DESCRIPTION)
+    site: str | None = Field(default=None, description=SITE_DESCRIPTION)
 
     @classmethod
-    def from_value(cls, device_id: str, value: Teachpoint) -> Self:
+    def from_value(cls, device_id: str, value: Teachpoint, *, waypoint: bool) -> Self:
         return cls(
             device_id=device_id,
             position_id=value.position_id,
@@ -429,8 +441,9 @@ class TeachpointDTO(BaseModel):
             access_config_name=value.access_config_name,
             gateway=value.gateway,
             orientation=value.orientation,
-            taught_with=value.taught_with,
             by_labware=dict(value.by_labware),
+            gripper_at=None if waypoint else value.gripper_at,
+            site=value.site,
         )
 
     @field_serializer("by_labware")
@@ -506,13 +519,15 @@ class MoverDTO(_BaseDTO):
 
     Every plate-mover, the liquid handler's own gripper included, which the
     transporter list leaves out. ``current_labware_id`` is what that gripper is
-    holding right now.
+    holding right now. ``position_ids`` are the positions the route graph has it
+    carrying to or from, so a move offered from this list is one the route graph can make.
     """
     name: str
     type_name: str
     is_busy: bool
     gripper_position_id: str
     current_labware_id: str | None
+    position_ids: tuple[str, ...]
     under_external_control: bool = False
     external_control_hold: str | None = None
     """Mirror of ``DeviceSnapshot.external_control_hold``: why an operator is

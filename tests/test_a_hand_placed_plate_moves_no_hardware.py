@@ -18,6 +18,7 @@ else. The refusal that stops the engine touching a device an operator has taken
 covers it either way.
 """
 
+from cheshire_drivers.plate_side import PlateSide
 from orca.config import OrcaConfig
 import asyncio
 from collections.abc import AsyncGenerator
@@ -57,6 +58,7 @@ from tests.test_helpers import (
 from tests.setup_package import teachpoint_file
 from tests.labware_catalog import bundled_labware_catalog
 from tests.memory_activity import memory_labware_service
+from orca.resource_models.arm_paths import ReachPath
 
 SITE = "dev1/site-1"
 
@@ -69,10 +71,10 @@ class _ArmThatJamsOnOnePlace(Transporter):
             ))
         self.jam_at: str | None = None
 
-    async def place(self, location: Location) -> None:
+    async def place(self, location: Location, through: PlateSide | None = None, *, path: ReachPath) -> None:
         if self.jam_at == location.position_id:
             raise RuntimeError("Simulated place failure: arm jammed")
-        await super().place(location)
+        await super().place(location, through, path=path)
 
 
 class _DeviceThatCountsItsHooks(UniversalMockDevice):
@@ -146,6 +148,7 @@ async def _build() -> tuple[
 
 
 @pytest.mark.timeout(60)
+@pytest.mark.slow
 async def test_a_plate_the_operator_carried_fires_no_device_hook() -> None:
     runtime, workflow, arm, device = await _build()
     arm.jam_at = SITE

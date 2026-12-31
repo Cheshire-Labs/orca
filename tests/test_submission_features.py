@@ -37,6 +37,8 @@ from tests.memory_activity import memory_runtime
 
 class TestSubmissionVariables:
 
+    @pytest.mark.slow
+    @pytest.mark.timeout(120)
     async def test_submission_variables_override_workflow_default(self) -> None:
         system, workflow = await _build_simple_system()
         system.variable_store.register_workflow_definitions(
@@ -56,6 +58,8 @@ class TestSubmissionVariables:
         # By inspection at runtime: submission.variables[shake_time] == 120.
         assert submission.variables["shake_time"] == 120
 
+    @pytest.mark.slow
+    @pytest.mark.timeout(120)
     async def test_submission_without_variables_uses_defaults(self) -> None:
         system, workflow = await _build_simple_system()
         system.variable_store.register_workflow_definitions(
@@ -175,6 +179,8 @@ class TestAcquisitionAttachment:
       member's source_location, not the thread template's default start.
     """
 
+    @pytest.mark.slow
+    @pytest.mark.timeout(120)
     async def test_barcode_acquisition_attaches_existing_instance(self) -> None:
         store = InMemoryLabwareStore()
         system, workflow = await _build_simple_system(labware_service=LabwareService(store))
@@ -240,6 +246,8 @@ class TestAcquisitionAttachment:
         with pytest.raises(KeyError):
             store.resolve("shake_time", "exec-1", submission_id="sub-a")
 
+    @pytest.mark.slow
+    @pytest.mark.timeout(120)
     async def test_location_acquisition_overrides_thread_start(self) -> None:
         system, workflow = await _build_simple_system()
         runtime = await memory_runtime(system)

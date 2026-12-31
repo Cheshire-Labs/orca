@@ -18,6 +18,7 @@ from typing import Generic, TypeVar
 from pydantic import JsonValue, ValidationError
 
 from orca.config import OrcaConfig
+from orca.operator_error import ErrorCode, FaultError, InvalidRequestError
 
 Entry = TypeVar("Entry")
 _Result = TypeVar("_Result")
@@ -25,13 +26,19 @@ _Result = TypeVar("_Result")
 
 def is_plain_file_name(name: str) -> bool:
     """A name that stays inside its folder when used as `<name>.json`."""
-    return bool(name) and Path(name).name == name and name not in {".", ".."}
+    return bool(name) and "\0" not in name and Path(name).name == name and name not in {".", ".."}
+
+
+class SetupNameRefusedError(InvalidRequestError, ValueError):
+    """A name that would leave its folder as `<name>.json`."""
+
+    code = ErrorCode.VALIDATION_ERROR
 
 
 def file_in(directory: Path, name: str, what: str) -> Path:
     """`<directory>/<name>.json`, refusing a name that would leave the folder."""
     if not is_plain_file_name(name):
-        raise ValueError(f"{what} {name!r} cannot be a file name")
+        raise SetupNameRefusedError(f"{what} {name!r} cannot be a file name")
     return directory / f"{name}.json"
 
 
@@ -70,13 +77,18 @@ def replace_file(path: Path, text: str) -> None:
         raise
 
 
-class SetupFileError(Exception):
+class SetupFileError(FaultError):
     """A setup file that cannot be read as what it claims to hold."""
+
+    code = ErrorCode.SETUP_FILE_INVALID
 
     def __init__(self, path: Path, reason: str) -> None:
         super().__init__(f"{path}: {reason}")
         self.path = path
         self.reason = reason
+
+    def extras(self) -> dict[str, JsonValue]:
+        return {"path": str(self.path), "reason": self.reason}
 
 
 def read_system_config(path: Path) -> OrcaConfig:
@@ -93,6 +105,10 @@ def read_system_config(path: Path) -> OrcaConfig:
 
 class SetupEntryExistsError(ValueError):
     """An add whose key the file already has."""
+
+
+class SetupEntryMissingError(KeyError):
+    """An update whose key the file does not have."""
 
 
 class SetupFile(Generic[Entry]):

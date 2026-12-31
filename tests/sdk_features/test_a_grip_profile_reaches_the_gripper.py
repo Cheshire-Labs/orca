@@ -7,7 +7,7 @@ from tests.sdk_features.device_world import shake_once
 from tests.sdk_features.kit import PLATE_TYPE, build_world, close_world, new_lab
 from tests.sdk_features.settings_world import at, handling, registries, run_once
 
-pytestmark = [pytest.mark.asyncio, pytest.mark.timeout(120)]
+pytestmark = [pytest.mark.asyncio, pytest.mark.timeout(120), pytest.mark.slow]
 
 
 async def test_the_pick_uses_the_profile_when_there_is_one_and_the_default_when_not() -> None:

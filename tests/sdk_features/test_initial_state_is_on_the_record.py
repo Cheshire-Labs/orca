@@ -25,7 +25,7 @@ from tests.sdk_features.kit import (
     wait_for_the_end,
 )
 
-pytestmark = [pytest.mark.asyncio, pytest.mark.timeout(120)]
+pytestmark = [pytest.mark.asyncio, pytest.mark.timeout(120), pytest.mark.slow]
 
 
 async def test_the_declared_volumes_are_on_the_record_before_the_first_command() -> None:

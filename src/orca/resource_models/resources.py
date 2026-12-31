@@ -8,8 +8,8 @@ from cheshire_drivers.command_responses import EmptyCommandResponse
 from cheshire_drivers.command_table import COMMANDS
 from cheshire_drivers.command_timings import collect_command_timings
 
-from orca.gateway.controller.command_pipeline import IDeviceCommandRunner
-from orca.runtime.recoverable_timeout import time_limit, within_the_time_limit
+from orca.device_commands.pipeline import IDeviceCommandRunner
+from orca.device_commands.time_limit import time_limit, within_the_time_limit
 from orca.modes.device_modes import DeviceMode, IDeviceModes
 from orca.resource_models.tracked_lock import TrackedLock
 from orca.modes.run_modes import BaseMode, WorkflowRunMode, out_of_run

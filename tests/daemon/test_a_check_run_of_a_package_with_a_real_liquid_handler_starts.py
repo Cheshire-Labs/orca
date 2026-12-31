@@ -30,6 +30,9 @@ _REAL_SETUPS: dict[str, dict[str, JsonValue]] = {
 }
 
 
+pytestmark = [pytest.mark.slow, pytest.mark.timeout(120)]
+
+
 @asynccontextmanager
 async def _daemon(root: Path) -> AsyncIterator[AsyncClient]:
     async with started_daemon(create_app(package_root=root)) as client:

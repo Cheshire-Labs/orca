@@ -80,6 +80,8 @@ orca shutdown
 
 `orca topology mount` builds `topology.py` and every workflow in `workflows/`. To pick up an edited file, run `orca runtime reload`. Every `orca run` needs `--run-mode`. `CHECK_RUN` runs every device in simulation and needs nothing else running. `orca --help` lists the other commands.
 
+If a workflow runs a vendor method (`run_protocol`) on a liquid handler that is set to live, Orca needs to know its head is empty. State it with `orca device set-mounted-tips <device>` once you have taken any tips off. If you do not, the run pauses just before the method is sent; state the head and retry. A clean restart, a reconnect or a switch to sim does not stop it again. A failed vendor method does, and so do a restart after Orca stopped with a run going and a switch to live. `CHECK_RUN` and `SIM` never stop for it, unless the record says tips are on the head.
+
 `--run-mode SIM` and `--run-mode LIVE` send every device command through an [orca-client](https://github.com/Cheshire-Labs/orca-client), so one must be running and connected first. Without one the run is refused with `devices_not_ready`. Install orca-client into its own virtual environment, write a `config.json` whose `platform.url` is the daemon's address (`ws://127.0.0.1:8765/ws/devices` after `orca start --port 8765`), and start it in a second shell:
 
 ```bash

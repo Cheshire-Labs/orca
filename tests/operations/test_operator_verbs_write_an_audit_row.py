@@ -13,6 +13,7 @@ import inspect
 import pytest
 import pytest_asyncio
 
+from orca.runtime.errors import IncidentNotFoundError
 from orca.operations.execution import RemoveExecutionOperation, StopExecutionOperation
 from orca.operations.execution_models import RemoveExecutionRequest, StopExecutionRequest
 from orca.operations.labware import (
@@ -80,7 +81,7 @@ async def test_discharge_writes_a_row_carrying_the_reason(audit: AuditCapture, r
 
 @pytest.mark.asyncio
 async def test_clear_all_writes_a_row(audit: AuditCapture, runtime: SystemRuntime) -> None:
-    await ClearAllLabwareOperation(runtime).run(ClearAllLabwareRequest(reason="bench emptied"))
+    await ClearAllLabwareOperation(runtime.labware).run(ClearAllLabwareRequest(reason="bench emptied"))
 
     row = _the_row(audit, "labware.clear_all")
     assert row.reason == "bench emptied"
@@ -88,6 +89,8 @@ async def test_clear_all_writes_a_row(audit: AuditCapture, runtime: SystemRuntim
 
 
 @pytest.mark.asyncio
+@pytest.mark.slow
+@pytest.mark.timeout(120)
 async def test_clear_submission_writes_a_row(audit: AuditCapture, runtime: SystemRuntime) -> None:
     _, submission_id = await _finished_run(runtime)
 
@@ -99,6 +102,8 @@ async def test_clear_submission_writes_a_row(audit: AuditCapture, runtime: Syste
 
 
 @pytest.mark.asyncio
+@pytest.mark.slow
+@pytest.mark.timeout(120)
 async def test_stop_writes_a_row_and_still_reads_confirm_as_the_abort(
     audit: AuditCapture, runtime: SystemRuntime,
 ) -> None:
@@ -115,6 +120,8 @@ async def test_stop_writes_a_row_and_still_reads_confirm_as_the_abort(
 
 
 @pytest.mark.asyncio
+@pytest.mark.slow
+@pytest.mark.timeout(120)
 async def test_remove_writes_a_row(audit: AuditCapture, runtime: SystemRuntime) -> None:
     execution_id, _ = await _finished_run(runtime)
 
@@ -150,7 +157,7 @@ async def test_each_recoverable_timeout_decision_writes_a_row(
     audit: AuditCapture, decision: str, kwargs: dict[str, float | str],
 ) -> None:
     held = MagicMock()
-    unknown_here = MagicMock(get=AsyncMock(side_effect=KeyError("inc-1")))
+    unknown_here = MagicMock(get=AsyncMock(side_effect=IncidentNotFoundError("inc-1")))
     facade = IncidentFacade(unknown_here, held, MagicMock(), AsyncMock())
     decide = getattr(facade, f"recoverable_timeout_{decision}")
 

@@ -9,7 +9,7 @@ from cheshire_drivers.driver_lookup import driver_interfaces, sim_driver_interfa
 
 from orca.devices.devices import LiquidHandlerProtocol
 from orca.driver_management.device_factory_protocol import DeviceDriver
-from orca.gateway.gateway_backed_driver import GatewayBackedDriver
+from orca.device_commands.gateway_backed_driver import GatewayBackedDriver
 from orca.runtime.server_events import ServerEvents
 from orca.runtime.startup import build_check_run_devices
 from tests.real_device_path import the_real_device_path

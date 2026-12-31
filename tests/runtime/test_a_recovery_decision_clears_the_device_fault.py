@@ -22,11 +22,11 @@ import pytest
 
 from orca.gateway.controller.controller import DeviceController
 from tests.gateway_parts import gateway_parts
-from orca.gateway.controller.exceptions import (
+from orca.device_commands.exceptions import (
     CommandExecutionError,
     DeviceFaultedError,
 )
-from orca.gateway.device_fault import DeviceFault, DeviceFaultOutcome
+from orca.device_commands.device_fault import DeviceFault, DeviceFaultOutcome
 from orca.runtime.facades.threads import ThreadFacade
 from orca.runtime.system_runtime import SystemRuntime, _fault_named_by_pause
 from orca.workflow_models.status_enums import RecoveryDecision

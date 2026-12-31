@@ -11,10 +11,8 @@ RECOVERABLE_TIMEOUT incident, pauses the execution, and parks the dispatch on an
 ``asyncio.Event`` until an operator decision arrives via ``extend`` / ``abort``
 / ``mark_complete`` (reached from the daemon REST routes, the CLI, or a hosted REST surface).
 
-The coordinator reaches the dispatcher through the
-``recoverable_timeout_coordinator`` ContextVar, seeded per execution thread next
-to ``current_run_mode``. When unset (unit tests, direct dispatch with no
-runtime) the dispatcher runs the call with no timeout -- the prior behavior.
+A device call reaches the coordinator through the ``recoverable_timeout_coordinator`` ContextVar in
+``orca.device_commands.time_limit``, seeded per execution thread. When it is unset, the call runs with no timeout.
 
 Cancelling the held call on abort/mark_complete stops orca awaiting it; for a
 REMOTE driver the physical command keeps running until the wire-cancel contract
@@ -25,23 +23,15 @@ import asyncio
 import contextlib
 import time
 import uuid
-from contextvars import ContextVar
+from collections.abc import Sequence
 from dataclasses import dataclass
 from enum import Enum
 from typing import Any, Awaitable, Callable, Optional, Protocol, TypeVar
 
+
+from orca.operator_error import ErrorCode, NotFoundError
 from orca.resource_models.device_error import CommandTimeoutAbortedError
 from orca.runtime.incident_store import RecoverableTimeoutContext, SystemIncident
-from orca.modes.run_modes import current_execution_id
-from orca.modes.sim_pacing import current_sim_pacer
-from orca.system.reservation_manager.errors import IRecoverableTimeoutCoordinator
-
-
-# Bound for a workflow device command whose driver advertises no per-command
-# duration (no ``@command_timing``). Single source for both the engine's
-# recoverable-timeout fallback and the gateway clock's ad-hoc fallback so a
-# command without metadata is bounded identically on either path.
-DEFAULT_COMMAND_TIMEOUT_SECONDS: float = 600.0
 
 _T = TypeVar("_T")
 
@@ -52,8 +42,14 @@ class RecoverableDecisionKind(Enum):
     MARK_COMPLETE = "mark_complete"
 
 
-class RecoverableTimeoutNotHeldError(KeyError):
+class RecoverableTimeoutNotHeldError(NotFoundError, KeyError):
     """No held dispatch matches the given incident id (already resolved, or never timed out)."""
+
+    code = ErrorCode.HELD_COMMAND_NOT_FOUND
+
+    def __init__(self, incident_id: str, message: str) -> None:
+        self.incident_id = incident_id
+        super().__init__(message, incident_id=self.incident_id)
 
 
 @dataclass
@@ -118,6 +114,21 @@ class RecoverableTimeoutCoordinator:
     def __init__(self, host: IRecoverableTimeoutHost) -> None:
         self._host = host
         self._held: dict[str, _HeldDispatch] = {}
+
+    def close_those_nothing_holds(self, open_timeouts: Sequence[SystemIncident]) -> list[str]:
+        """Acknowledge each run's timeout this coordinator does not hold, and return their ids.
+
+        No decision can reach them. A command no run holds is settled from its incident, so it stays open.
+        """
+        closed = [
+            incident.id for incident in open_timeouts
+            if isinstance(incident.detail, RecoverableTimeoutContext)
+            and incident.detail.unheld is None
+            and incident.id not in self._held
+        ]
+        for incident_id in closed:
+            self._host.acknowledge_incident(incident_id)
+        return closed
 
     async def run_with_timeout(
         self,
@@ -234,6 +245,9 @@ class RecoverableTimeoutCoordinator:
             await held.event.wait()
         finally:
             self._held.pop(incident.id, None)
+            # Cancelled with no decision: nothing holds the command now, so no decision can reach the incident.
+            if held.kind is None:
+                self._host.acknowledge_incident(incident.id)
         return held
 
     def _resolve(
@@ -242,7 +256,7 @@ class RecoverableTimeoutCoordinator:
         held = self._held.get(incident_id)
         if held is None:
             raise RecoverableTimeoutNotHeldError(
-                f"no held command for recoverable-timeout incident {incident_id!r}"
+                incident_id, f"no held command found for recoverable-timeout incident {incident_id!r}",
             )
         held.kind = kind
         self._host.acknowledge_incident(incident_id)
@@ -277,60 +291,3 @@ class RecoverableTimeoutCoordinator:
         held.operator = operator
         held.reason = reason
         held.event.set()
-
-
-recoverable_timeout_coordinator: ContextVar[
-    Optional[IRecoverableTimeoutCoordinator]
-] = ContextVar("recoverable_timeout_coordinator", default=None)
-
-
-def time_limit(max_seconds: float | None, typical_seconds: float | None, requested_seconds: float | None) -> float | None:
-    """How long one command may take: its declared maximum, or longer when the request asks for more.
-
-    A command with no declared maximum gets `DEFAULT_COMMAND_TIMEOUT_SECONDS`. A non-positive maximum is driver
-    metadata gone wrong and means no limit, rather than a limit that fires at once. A request that names its own
-    duration, such as a 3 hour shake, is given that duration and the command's typical time on top, or the default
-    when it declares no typical time.
-    """
-    if max_seconds is None:
-        limit = DEFAULT_COMMAND_TIMEOUT_SECONDS
-    elif max_seconds <= 0:
-        return None
-    else:
-        limit = max_seconds
-    if requested_seconds is not None:
-        margin = DEFAULT_COMMAND_TIMEOUT_SECONDS if typical_seconds is None else typical_seconds
-        limit = max(limit, requested_seconds + margin)
-    return limit
-
-
-_inside_a_bounded_call: ContextVar[bool] = ContextVar("inside_a_bounded_call", default=False)
-
-
-async def within_the_time_limit(
-    device_name: str, command: str, limit: float | None, call: Callable[[], Awaitable[_T]],
-) -> _T:
-    """A run thread's device call, under the run's recoverable timeout.
-
-    Outside a run thread, or inside a call already bounded, the call runs as it is: one timer per command.
-    """
-    coordinator = recoverable_timeout_coordinator.get()
-    execution_id = current_execution_id.get()
-    if coordinator is None or execution_id is None or limit is None or _inside_a_bounded_call.get():
-        return await call()
-    # A sim paces inside the call, so a run slowed below real time spends more wall time than the command's limit.
-    pacer = current_sim_pacer.get()
-    if pacer is not None and pacer.speedup is not None and pacer.speedup < 1.0:
-        limit /= pacer.speedup
-
-    async def bounded() -> _T:
-        token = _inside_a_bounded_call.set(True)
-        try:
-            return await call()
-        finally:
-            _inside_a_bounded_call.reset(token)
-
-    result: _T = await coordinator.run_with_timeout(
-        execution_id=execution_id, device_id=device_name, command=command, max_seconds=limit, coro_factory=bounded,
-    )
-    return result

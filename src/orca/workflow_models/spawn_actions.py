@@ -55,18 +55,21 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from typing import Protocol
 
+
 from orca.devices.device_interfaces import IPlateSource
-from orca.gateway.controller.exceptions import CommandNotSavedError, CommandOutcomeUnknownError, DeviceError
+from orca.device_commands.exceptions import CommandNotSavedError, CommandOutcomeUnknownError, DeviceError
 from orca.resource_models.error_policy_overrides import PausesUnderAnyPolicyError
 from orca.resource_models.device_error import DeviceBusyError, PlateDispenseError
 from orca.resource_models.labware import LabwareInstance
 from orca.resource_models.labware_location_service import ArrivalMechanism, ILabwareLocationService
-from orca.resource_models.labware_placement import Arrival, LabwarePlacer, Relocation
+from orca.resource_models.labware_placement import (
+    Arrival, LabwarePlacer, OrientationStatement, Relocation, stated_orientation,
+)
 from orca.state.placement import PlacementState
 from orca.resource_models.labware_staging_bridge import LabwareStagingBridge
 from orca.resource_models.location import Location
 from orca.modes.run_modes import WorkflowRunMode
-from orca.system.reservation_manager.location_reservation import LocationReservation
+from orca.system.reservation_manager.location_reservation import LocationReservation, ReservationPriority
 from orca.workflow_models.labware_threads.labware_thread import (
     LabwareThreadInstance,
 )
@@ -91,7 +94,8 @@ class PlacementReservationAcquirer(Protocol):
         ...
 
     async def try_acquire_placement_reservation(
-        self, thread_id: str, labware: LabwareInstance, location: Location
+        self, thread_id: str, labware: LabwareInstance, location: Location,
+        *, priority: ReservationPriority,
     ) -> LocationReservation | None:
         """One attempt, None when somebody else holds it. For a wait whose real
         subject is a person, so it cannot sit inside a blocking acquire."""
@@ -506,7 +510,7 @@ class ManualPlaceSpawn(SpawnAction):
         if self._reservation_acquirer is None:
             return None
         return await self._reservation_acquirer.try_acquire_placement_reservation(
-            thread.id, thread.labware, self._location,
+            thread.id, thread.labware, self._location, priority=ReservationPriority.AWAITING_OPERATOR,
         )
 
 
@@ -538,7 +542,11 @@ class RelocateByHandSpawn(ManualPlaceSpawn):
         await _reserve_run_release(
             self._location, thread.labware, thread, self._reservation_acquirer,
             lambda: _retry_while_busy(
-                lambda: self._placer.relocate(thread.labware, self._source, self._location, Relocation.STATED),
+                # The sim plays the person, who said nothing about which way round the plate is.
+                lambda: self._placer.relocate(
+                    thread.labware, self._source, self._location, Relocation.STATED,
+                    orientation=stated_orientation(thread.labware, self._location, OrientationStatement()),
+                ),
                 self._location, thread.labware, "RelocateByHandSpawn", wait,
             ),
             wait,

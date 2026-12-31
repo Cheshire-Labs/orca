@@ -9,7 +9,7 @@ from orca.resource_models.labware import AnyLabwareTemplate, CanContinueFn, Labw
 from orca.resource_models.labware_placement import Arrival
 from orca.modes.run_modes import WorkflowRunMode
 from orca.resource_models.resource_pool import ResourcePool
-from orca.resource_models.sharing import GroupSharing
+from orca.resource_models.sharing import GroupSharing, SubmissionBatching
 from orca.runtime.labware_service import LabwareService
 from orca.runtime.labware_store import InMemoryLabwareStore
 from orca.runtime.status_models import ThreadSnapshot
@@ -124,12 +124,13 @@ async def build_pairing_world(
     index_can_continue: CanContinueFn | None = None,
     index_is_a_resident: bool = False,
     index_is_shared_by_every_group: bool = False,
+    index_is_shared_by_every_submission: bool = False,
     index_thread_last: Callable[[ThreadContext], None] | None = None,
     between_tags: Callable[[], Awaitable[object]] | None = None,
     station_sites: int = 3,
     adapter_owns_the_index_step: bool = False,
     adapter_is_shared_by_every_group: bool = False,
-    index_stays_at_waste: bool = False,
+    index_stays_at: str | None = None,
 ) -> PairingWorld:
     """Each sample thread names its index plate: ``index_for_sample[sample barcode]`` is the index barcode.
 
@@ -146,6 +147,7 @@ async def build_pairing_world(
     index = PlateTemplate(
         "index", labware_type=_LABWARE_TYPE, can_continue_fn=index_can_continue,
         group_sharing=GroupSharing.SHARED_ACROSS_GROUPS if index_is_shared_by_every_group else GroupSharing.PER_GROUP,
+        submission_batching=SubmissionBatching.BATCHABLE if index_is_shared_by_every_submission else SubmissionBatching.ISOLATED,
     )
     adapter = PlateTemplate(
         "adapter", labware_type=_LABWARE_TYPE,
@@ -202,7 +204,7 @@ async def build_pairing_world(
         start=system_map.get_location("sample_pad"),
         end=system_map.get_location("waste"),
         func=_sample_thread,
-        contributes_to=["adapter"] if adapter_owns_the_index_step
+        uses=["adapter"] if adapter_owns_the_index_step
         else ["index", "adapter"] if with_adapter else ["index"],
     )
 
@@ -222,7 +224,7 @@ async def build_pairing_world(
         else system_map.get_location("index_pad"),
         end=(system_map.get_location("index_pad"), LEAVE_IN_PLACE) if index_is_a_resident or index_serves_one_tag_then_goes_home
         # A plate left on the system at its end can be named by a later group; SIM takes a removed one away.
-        else (system_map.get_location("waste"), LEAVE_IN_PLACE) if index_stays_at_waste
+        else (system_map.get_location(index_stays_at), LEAVE_IN_PLACE) if index_stays_at is not None
         else system_map.get_location("waste"),
         func=_index_thread,
     )
@@ -245,7 +247,7 @@ async def build_pairing_world(
             start=system_map.get_location("adapter_pad"),
             end=system_map.get_location("waste"),
             func=_adapter_thread,
-            contributes_to=["index"] if adapter_owns_the_index_step else [],
+            uses=["index"] if adapter_owns_the_index_step else [],
         )
         workflow.add_thread(adapter_thread)
         workflow.register_auto_spawn(adapter_thread)

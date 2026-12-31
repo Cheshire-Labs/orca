@@ -17,9 +17,11 @@ class PlatePad(IResource, IInitializable, ILabwarePlaceable):
         name: str,
         driver: NullPlatePadDriver | None = None,
         supports_deadlock_resolution: bool = True,
+        allows_turned: bool = True,
     ) -> None:
         self._name = name
         self._supports_deadlock_resolution = supports_deadlock_resolution
+        self._allows_turned = allows_turned
         if driver is None:
             driver = NullPlatePadDriver(name)
         self._driver = driver
@@ -48,6 +50,10 @@ class PlatePad(IResource, IInitializable, ILabwarePlaceable):
     @property
     def supports_deadlock_resolution(self) -> bool:
         return self._supports_deadlock_resolution
+
+    @property
+    def allows_turned(self) -> bool:
+        return self._allows_turned
 
     def initialize_labware(self, labware: LabwareInstance) -> None:
         self._occupancy.arrive(labware)

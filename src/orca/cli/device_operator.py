@@ -10,6 +10,7 @@ from pydantic import BaseModel, JsonValue, ValidationError
 
 from orca.cli import output
 from orca.cli.backend import get_client
+from orca.cli.plate_side import plate_side_option
 from orca.operations.operator_device_models import (
     ASPIRATE,
     BATCH_EXECUTE,
@@ -122,13 +123,23 @@ def register_teachpoint_verbs(app: typer.Typer) -> None:
         name: str = typer.Argument(..., help="The transporter."),
         position_id: str = typer.Argument(...),
         coord_type: str = typer.Option("cartesian", "--coord-type", help="cartesian or joint."),
-        orientation: str | None = typer.Option(None, "--orientation", help="left or right; cartesian needs one."),
+        orientation: str | None = typer.Option(
+            None, "--orientation", help="The elbow side, left or right; cartesian needs one, joint may state one.",
+        ),
         access_config: str | None = typer.Option(None, "--access-config"),
         gateway: str | None = typer.Option(None, "--gateway", help="The teachpoint this one is reached through."),
+        gripper_at: str | None = typer.Option(
+            None, "--gripper-at",
+            help="The plate side the gripper is on when a plate sits the site's reference way: ROW_A, ROW_LAST, "
+                 "COLUMN_1 or COLUMN_LAST. COLUMN_1 when left out. A waypoint refuses it.",
+        ),
+        site: str | None = typer.Option(None, "--site", help="The position this teachpoint reaches, when not its name."),
         reason: str | None = typer.Option(None, "--reason", help="Why, for the audit trail."),
     ) -> None:
         """Save where the arm stands as a teachpoint. On a device set to sim this saves the simulator's position."""
         _send(SAVE_CURRENT_POSITION, {
             "device_id": name, "position_id": position_id, "coord_type": coord_type,
-            "orientation": orientation, "access_config_name": access_config, "gateway": gateway, "reason": reason,
+            "orientation": orientation, "access_config_name": access_config, "gateway": gateway,
+            "gripper_at": None if gripper_at is None else plate_side_option(gripper_at).value, "site": site,
+            "reason": reason,
         })

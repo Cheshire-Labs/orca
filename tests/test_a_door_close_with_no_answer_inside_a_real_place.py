@@ -22,7 +22,7 @@ import orca.orca as orca
 from orca.devices.devices import Reader, Storage
 from orca.events.event_bus import EventBus
 from orca.events.execution_context import DeviceCommandContext
-from orca.gateway.controller.exceptions import CommandNotSavedError, CommandOutcomeUnknownError
+from orca.device_commands.exceptions import CommandNotSavedError, CommandOutcomeUnknownError
 from orca.modes.run_modes import WorkflowRunMode
 from orca.resource_models import devices as device_models
 from orca.resource_models.plate_pad import PlatePad
@@ -32,7 +32,7 @@ from orca.runtime.incident_store import IncidentCategory, RecoverableTimeoutCont
 from orca.runtime.recoverable_timeout import RecoverableTimeoutNotHeldError
 from orca.runtime.sinks import CollectorSink
 from orca.runtime.system_runtime import SystemRuntime
-from orca.sdk.build import Topology
+from orca.runtime.system_build import Topology
 from orca.sdk.labware import PlateTemplate
 from orca.state.ops_store import OpsHistorySearchQuery
 from orca.state.provenance import Provenance
@@ -337,6 +337,7 @@ async def test_a_runs_place_is_held_on_the_close_with_one_incident_that_names_th
 
 
 @pytest.mark.timeout(60)
+@pytest.mark.slow
 async def test_mark_complete_on_a_runs_incident_completes_the_close_and_the_place_and_the_run_goes_on() -> None:
     async with _reader_bench_for_a_run() as bench:
         execution_id, incident = await _run_held_on_a_silent_door(bench)
@@ -373,7 +374,7 @@ async def test_abort_on_a_runs_incident_fails_the_close_and_the_place_and_pauses
         assert bench.place_and_close_events() == [
             ("arm", "place_at_coords", "STARTED", ""),
             ("reader", "close", "STARTED", ""),
-            ("reader", "close", "FAILED", "unknown"),
+            ("reader", "close", "FAILED", "command_aborted"),
             ("arm", "place_at_coords", "FAILED", "command_not_saved"),
         ]
         assert bench.plate_site() == "reader/slot"

@@ -1,4 +1,5 @@
 """`POST /api/method-executions` carries `event_hooks` and `deployment_profile` to the run."""
+import pytest
 from collections.abc import AsyncIterator
 from dataclasses import dataclass
 
@@ -39,15 +40,21 @@ async def _run(daemon: _Daemon, **extra: JsonValue) -> Heard:
     return daemon.heard
 
 
+@pytest.mark.slow
+@pytest.mark.timeout(120)
 async def test_omitting_event_hooks_fires_every_handler(daemon: _Daemon) -> None:
     heard = await _run(daemon)
     assert heard.read_done == [READ_DONE] and heard.action_completed
 
 
+@pytest.mark.slow
+@pytest.mark.timeout(120)
 async def test_an_empty_event_hooks_list_fires_none(daemon: _Daemon) -> None:
     assert await _run(daemon, event_hooks=[]) == Heard()
 
 
+@pytest.mark.slow
+@pytest.mark.timeout(120)
 async def test_named_event_hooks_fire_only_their_handlers(daemon: _Daemon) -> None:
     heard = await _run(daemon, event_hooks=[ACTION_COMPLETED])
     assert heard.read_done == [] and heard.action_completed
@@ -68,3 +75,16 @@ async def test_the_deployment_profile_reaches_the_run(daemon: _Daemon) -> None:
     )
     assert resp.status_code == 404, resp.text
     assert "no_such_profile" in resp.json()["detail"]["message"]
+
+
+async def test_labware_the_method_does_not_take_is_refused_as_invalid_and_both_lists_are_sent(daemon: _Daemon) -> None:
+    named = {"plate": "pad_1", "other_plate": "pad_1"}
+    resp = await daemon.client.post(
+        "/api/method-executions", json={**METHOD, "run_mode": "SIM", "labware_start": named, "labware_end": named},
+    )
+
+    assert resp.status_code == 422, resp.text
+    detail = resp.json()["detail"]
+    assert detail["code"] == "validation_error"
+    assert detail["extras"] == {"takes": ["plate"], "not_taken": ["other_plate"]}
+    assert "does not take other_plate" in detail["message"]

@@ -1,26 +1,23 @@
 """The one error shape both servers send: `{"detail": {"code", "message", "extras"}}`, for every error.
 
-`install_error_handlers` gives an app that shape for what escapes a route: an `OperationError`, a refused
-confirmation, a setup file Orca cannot read, a device advertising fewer interfaces than expected, a request that does not validate, an unknown route or method,
-and anything unhandled.
+`install_error_handlers` gives an app that shape for what escapes a route: an `OperationError`, an error written
+for an operator, a request that does not validate, an unknown route or method, and anything unhandled.
 """
 
 import logging
+import math
 from collections.abc import Mapping
 
 from fastapi import FastAPI, Request
 from fastapi.encoders import jsonable_encoder
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel, ConfigDict, JsonValue
+from pydantic import JsonValue
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
-from orca.operations._interface_mismatch import interface_mismatch
-from orca.operations.error_codes import ErrorCode
+from orca.operations.error_mapping import operator_answer
+from orca.operator_error import INTERNAL_MESSAGE, ErrorCode, ErrorEnvelope, OperatorError
 from orca.operations.protocol import OperationError
-from orca.runtime.danger import ConfirmationRequired
-from orca.runtime.errors import TopologyCollisionError
-from orca.runtime.setup_files import SetupFileError
 
 logger = logging.getLogger(__name__)
 
@@ -36,16 +33,6 @@ _CODE_OF_STATUS: dict[int, ErrorCode] = {
 }
 
 
-class ErrorEnvelope(BaseModel):
-    """What `detail` holds in every error response."""
-
-    model_config = ConfigDict(frozen=True, extra="forbid")
-
-    code: str
-    message: str
-    extras: dict[str, JsonValue] | None = None
-
-
 def code_of_status(http_status: int) -> ErrorCode:
     """The code for an error that carries only an HTTP status. The response keeps that status."""
     return _CODE_OF_STATUS.get(http_status, ErrorCode.HTTP_ERROR)
@@ -55,11 +42,25 @@ def envelope_of(exc: OperationError) -> ErrorEnvelope:
     return ErrorEnvelope(code=exc.surface_code(), message=exc.message, extras=exc.extras or None)
 
 
+_NOT_FINITE = {math.inf: "Infinity", -math.inf: "-Infinity"}
+
+
+def _sendable(value: JsonValue) -> JsonValue:
+    # JSON has no NaN or infinity, so an echoed value that holds one is sent as its name.
+    if isinstance(value, float) and not math.isfinite(value):
+        return _NOT_FINITE.get(value, "NaN")
+    if isinstance(value, list):
+        return [_sendable(item) for item in value]
+    if isinstance(value, dict):
+        return {key: _sendable(item) for key, item in value.items()}
+    return value
+
+
 def error_response(
     envelope: ErrorEnvelope, http_status: int, headers: Mapping[str, str] | None = None,
 ) -> JSONResponse:
     return JSONResponse(
-        status_code=http_status, content={"detail": envelope.model_dump(mode="json")}, headers=headers,
+        status_code=http_status, content={"detail": _sendable(envelope.model_dump(mode="json"))}, headers=headers,
     )
 
 
@@ -83,9 +84,9 @@ def _envelope_of_http_detail(http_status: int, detail: JsonValue) -> ErrorEnvelo
     return ErrorEnvelope(code=code_of_status(http_status), message=message)
 
 
-async def _device_interface_mismatch(request: Request, exc: Exception) -> JSONResponse:
-    assert isinstance(exc, TopologyCollisionError)
-    return await _operation_error(request, interface_mismatch(exc))
+async def _operator_error(request: Request, exc: Exception) -> JSONResponse:
+    assert isinstance(exc, OperatorError)
+    return await _operation_error(request, operator_answer(exc))
 
 
 async def _http_exception(request: Request, exc: Exception) -> JSONResponse:
@@ -113,46 +114,11 @@ async def _request_validation(request: Request, exc: Exception) -> JSONResponse:
     return error_response(ErrorEnvelope(code=code, message=message, extras={"errors": errors}), code.http_status)
 
 
-async def _setup_file_error(request: Request, exc: Exception) -> JSONResponse:
-    """A setup file Orca cannot read answers with its path, never a bare 500."""
-    assert isinstance(exc, SetupFileError)
-    logger.error("Setup file refused on %s %s: %s", request.method, request.url.path, exc)
-    return error_response(
-        ErrorEnvelope(
-            code=ErrorCode.SETUP_FILE_INVALID, message=str(exc), extras={"path": str(exc.path), "reason": exc.reason},
-        ),
-        ErrorCode.SETUP_FILE_INVALID.http_status,
-    )
-
-
-async def _confirmation_required(request: Request, exc: Exception) -> JSONResponse:
-    """The prompt a caller shows before it resends with `confirm`."""
-    assert isinstance(exc, ConfirmationRequired)
-    descriptor = exc.descriptor
-    extras: dict[str, JsonValue] = jsonable_encoder({
-        "action_name": exc.action_name,
-        "danger_level": descriptor.danger_level.name,
-        "prompt": descriptor.message,
-        "requires_reason": descriptor.requires_reason,
-        "parameters": [
-            {
-                "name": p.name, "type_name": p.type_name, "required": p.required,
-                "default": p.default, "description": p.description,
-            }
-            for p in descriptor.parameters
-        ],
-        "call_args": exc.call_args,
-    })
-    code = ErrorCode.CONFIRMATION_REQUIRED
-    logger.warning("%s %s -> %s (%d): %s", request.method, request.url.path, code, code.http_status, exc)
-    return error_response(ErrorEnvelope(code=code, message=str(exc), extras=extras), code.http_status)
-
-
 async def _unhandled(request: Request, exc: Exception) -> JSONResponse:
     """Logs the traceback; never sends it."""
     logger.error("Unhandled exception on %s %s", request.method, request.url.path, exc_info=exc)
     code = ErrorCode.INTERNAL_ERROR
-    return error_response(ErrorEnvelope(code=code, message="internal server error"), code.http_status)
+    return error_response(ErrorEnvelope(code=code, message=INTERNAL_MESSAGE), code.http_status)
 
 
 def install_error_handlers(app: FastAPI) -> None:
@@ -163,7 +129,5 @@ def install_error_handlers(app: FastAPI) -> None:
     app.add_exception_handler(404, _http_exception)
     app.add_exception_handler(405, _http_exception)
     app.add_exception_handler(RequestValidationError, _request_validation)
-    app.add_exception_handler(SetupFileError, _setup_file_error)
-    app.add_exception_handler(TopologyCollisionError, _device_interface_mismatch)
-    app.add_exception_handler(ConfirmationRequired, _confirmation_required)
+    app.add_exception_handler(OperatorError, _operator_error)
     app.add_exception_handler(Exception, _unhandled)

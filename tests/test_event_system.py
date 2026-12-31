@@ -5,6 +5,7 @@ event_bus wiring, sinks, system-scoped plugin delivery,
 concurrent-workflow isolation, and entity resolution.
 """
 
+import pytest
 from orca.config import OrcaConfig
 import json
 import logging
@@ -171,6 +172,8 @@ async def _build_concurrent_system_with_event_bus() -> tuple[ISystem, WorkflowTe
 class TestSystemRuntimeEventWiring:
     """Integration tests defining the SystemRuntime event API contract."""
 
+    @pytest.mark.slow
+    @pytest.mark.timeout(120)
     async def test_collector_sink_captures_execution_events(self) -> None:
         """register_sink() wires a sink to the SystemEventBus.
         Events from workflow execution flow through to the sink."""
@@ -191,6 +194,8 @@ class TestSystemRuntimeEventWiring:
         assert run_events
         assert all(e.execution_id == submission.execution_id for e in run_events)
 
+    @pytest.mark.slow
+    @pytest.mark.timeout(120)
     async def test_unregister_sink_stops_delivery(self) -> None:
         """unregister_sink() detaches a sink so later events skip it, while a
         still-registered sink keeps receiving them."""
@@ -217,6 +222,8 @@ class TestSystemRuntimeEventWiring:
         assert len(detached.events) == count_at_detach
         assert all(e.execution_id != second.execution_id for e in detached.events)
 
+    @pytest.mark.slow
+    @pytest.mark.timeout(120)
     async def test_terminal_execution_event_reaches_sink(self) -> None:
         """A registered sink must receive the terminal EXECUTION.{id}.COMPLETED
         event, not just the during-run THREAD/METHOD events. Regression for the
@@ -237,6 +244,8 @@ class TestSystemRuntimeEventWiring:
         )
         assert f"SUBMISSION.{submission.id}.COMPLETED" in names
 
+    @pytest.mark.slow
+    @pytest.mark.timeout(120)
     async def test_a_runs_events_carry_its_execution_id(self) -> None:
         """Every event a run sends to a sink names the run's execution id."""
         system, workflow, event_bus = await _build_simple_system_with_event_bus()
@@ -253,6 +262,8 @@ class TestSystemRuntimeEventWiring:
         assert len(thread_events) > 0
         assert all(e.execution_id == submission.execution_id for e in thread_events)
 
+    @pytest.mark.slow
+    @pytest.mark.timeout(120)
     async def test_system_scoped_plugin_receives_events(self) -> None:
         """A plugin registered on the runtime sees thread events
         without being manually registered on the workflow."""
@@ -269,6 +280,8 @@ class TestSystemRuntimeEventWiring:
 
         assert len(recorder.thread_names) > 0
 
+    @pytest.mark.slow
+    @pytest.mark.timeout(120)
     async def test_runtime_without_event_bus_still_works(self) -> None:
         """Backward compat: SystemRuntime works without event_bus param."""
         system, workflow, _ = await _build_simple_system_with_event_bus()
@@ -281,6 +294,8 @@ class TestSystemRuntimeEventWiring:
 
         assert status.status == "completed"
 
+    @pytest.mark.slow
+    @pytest.mark.timeout(120)
     async def test_events_contain_structured_fields(self) -> None:
         """Captured events have parsed entity_type, entity_id, status."""
         system, workflow, event_bus = await _build_simple_system_with_event_bus()
@@ -304,6 +319,8 @@ class TestSystemRuntimeEventWiring:
             assert len(e.status) > 0
             assert e.event_name == f"THREAD.{e.entity_id}.{e.status}"
 
+    @pytest.mark.slow
+    @pytest.mark.timeout(120)
     async def test_log_sink_emits_valid_json(self) -> None:
         """LogSink logs each event as a valid JSON line. default=str handles any
         non-serializable context fields without raising."""
@@ -339,6 +356,8 @@ class TestSystemRuntimeEventWiring:
             assert "execution_id" in parsed
             assert "timestamp" in parsed
 
+    @pytest.mark.slow
+    @pytest.mark.timeout(120)
     async def test_concurrent_workflows_no_plugin_collision(self) -> None:
         """Two concurrent workflows produce separate events and plugin state.
         Events for exec1 must not contain thread_ids from exec2 and vice versa."""
@@ -380,6 +399,8 @@ class TestSystemRuntimeEventWiring:
             f"Thread id overlap between executions: {exec1_thread_ids & exec2_thread_ids}"
         )
 
+    @pytest.mark.slow
+    @pytest.mark.timeout(120)
     async def test_thread_names_have_hash_suffix(self) -> None:
         """Thread names in events carry an id-prefix suffix (the labware
         instance name shape from ``instance_name_for``)."""

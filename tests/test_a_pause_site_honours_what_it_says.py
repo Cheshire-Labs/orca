@@ -51,7 +51,7 @@ def test_every_pause_site_says_what_it_honours() -> None:
 
 def test_every_site_honours_a_way_out_and_all_but_an_unhandled_error_a_way_to_try_again() -> None:
     """No site may strand a thread with nothing an operator can send it. After an unhandled error the step that
-    failed is unknown, so ending the thread is the only choice there. At CO_LABWARE_LOST the labware will not come,
+    failed is unknown, so ending the thread is the only choice there. At CO_LABWARE_LOST the action can never start,
     so trying again cannot end; skipping the action is the way on."""
     retries = {RecoveryDecision.RETRY, RecoveryDecision.RETRY_ACTION}
     for site, recovery in HONOURED_DECISIONS.items():

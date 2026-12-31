@@ -28,6 +28,8 @@ from tests.test_helpers import (
     create_test_labware_instance,
     create_test_transporter,
 )
+from orca.workflow_models.actions.move_action import ThreadMoveStatusPublisher
+from tests.test_helpers import thread_move_owner
 
 
 def _status_manager() -> Mock:
@@ -60,8 +62,8 @@ async def _build_move(
     reservation.set_location(target)
     move.set_reservation(reservation)
     executing = ExecutableMoveAction(
-        status_manager=_status_manager(),
-        context=_thread_context(),
+        status_publisher=ThreadMoveStatusPublisher(_status_manager(), _thread_context()),
+        owner=thread_move_owner(_thread_context()),
         action=move,
         labware_location_service=labware_location_service,
         command_pipeline=make_command_pipeline(labware_location_service),

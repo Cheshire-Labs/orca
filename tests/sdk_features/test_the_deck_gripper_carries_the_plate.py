@@ -27,7 +27,7 @@ from tests.sdk_features.kit import (
 
 HANDLERS_GRIPPER = "lh/gripper"
 
-pytestmark = [pytest.mark.asyncio, pytest.mark.timeout(120)]
+pytestmark = [pytest.mark.asyncio, pytest.mark.timeout(120), pytest.mark.slow]
 
 
 async def test_the_plate_is_in_the_handlers_gripper_until_the_deck_move_places_it() -> None:

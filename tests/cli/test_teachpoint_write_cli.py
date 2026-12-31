@@ -6,6 +6,7 @@ The wire shape is pinned by ``test_teachpoint_write_clients``.
 """
 
 import json
+from cheshire_drivers.plate_side import PlateSide
 from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -52,12 +53,9 @@ class _FakeClient:
         access_config_name: str | None, gateway: str | None,
         orientation: str | None, update_access_config: bool,
         update_gateway: bool, update_orientation: bool,
-        taught_with: str | None = None, update_taught_with: bool = False,
-        *, reason: str | None = None,
+        *, gripper_at: PlateSide | None = None, site: str | None = None, reason: str | None = None,
     ) -> TeachpointDTO:
         self.updated = {
-            "taught_with": taught_with,
-            "update_taught_with": update_taught_with,
             "device_id": device_id, "position_id": position_id,
             "coords": coords, "access_config_name": access_config_name,
             "gateway": gateway, "orientation": orientation,

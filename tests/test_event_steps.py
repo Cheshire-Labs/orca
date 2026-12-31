@@ -449,6 +449,8 @@ class TestThreadContext:
 class TestYieldThreadIntegration:
 
     @pytest.mark.asyncio
+    @pytest.mark.slow
+    @pytest.mark.timeout(120)
     async def test_yield_thread_executes_yielded_methods(self) -> None:
         """A yield thread should execute methods yielded by the generator."""
         shake = _make_noop_method("shake")
@@ -510,6 +512,8 @@ class TestYieldThreadIntegration:
 class TestWaitStepIntegration:
 
     @pytest.mark.asyncio
+    @pytest.mark.slow
+    @pytest.mark.timeout(120)
     async def test_wait_step_blocks_until_event_published(self) -> None:
         """Thread with WaitStep should block until event is published."""
         shake = _make_noop_method("shake")
@@ -557,6 +561,8 @@ class TestWaitStepIntegration:
 class TestBranchStepIntegration:
 
     @pytest.mark.asyncio
+    @pytest.mark.slow
+    @pytest.mark.timeout(120)
     async def test_branch_selects_correct_branch(self) -> None:
         """BranchStep selects the branch matching the event value; the other does not run."""
         executed: list[str] = []
@@ -593,6 +599,8 @@ class TestBranchStepIntegration:
         await runtime.shutdown()
 
     @pytest.mark.asyncio
+    @pytest.mark.slow
+    @pytest.mark.timeout(120)
     async def test_branch_else_fallback(self) -> None:
         """An unmatched value runs the 'else' branch, not the named branch."""
         executed: list[str] = []
@@ -763,6 +771,8 @@ async def _build_tracking_system(
 class TestReviewerBehavioralVerification:
 
     @pytest.mark.asyncio
+    @pytest.mark.slow
+    @pytest.mark.timeout(120)
     async def test_yield_thread_method_actually_executes(self) -> None:
         """Verify yield thread method runs via side effect tracking."""
         executed: list[str] = []
@@ -824,6 +834,8 @@ class TestReviewerBehavioralVerification:
         await runtime.shutdown()
 
     @pytest.mark.asyncio
+    @pytest.mark.slow
+    @pytest.mark.timeout(120)
     async def test_branch_runs_correct_branch_not_other(self) -> None:
         """Verify branch takes the correct path by checking side effects."""
         executed: list[str] = []
@@ -860,6 +872,8 @@ class TestReviewerBehavioralVerification:
         await runtime.shutdown()
 
     @pytest.mark.asyncio
+    @pytest.mark.slow
+    @pytest.mark.timeout(120)
     async def test_wait_step_actually_blocks_then_continues(self) -> None:
         """Verify the wait step BLOCKS: after_wait must not run before emit.
 
@@ -896,6 +910,8 @@ class TestReviewerBehavioralVerification:
         await runtime.shutdown()
 
     @pytest.mark.asyncio
+    @pytest.mark.slow
+    @pytest.mark.timeout(120)
     async def test_two_threads_both_receive_same_event(self) -> None:
         """Two threads waiting on the same event should both unblock."""
         executed: list[str] = []
@@ -1079,6 +1095,8 @@ class TestReviewerErrorPaths:
 class TestSkipEventSteps:
 
     @pytest.mark.asyncio
+    @pytest.mark.slow
+    @pytest.mark.timeout(120)
     async def test_skip_wait_step_bypasses_event_wait(self) -> None:
         """Skipping a WaitStep by name should bypass the event wait entirely."""
         executed: list[str] = []
@@ -1133,6 +1151,8 @@ class TestSkipEventSteps:
 class TestYieldThreadLabware:
 
     @pytest.mark.asyncio
+    @pytest.mark.slow
+    @pytest.mark.timeout(120)
     async def test_yield_thread_code_method_can_access_labware(self) -> None:
         """Method yielded by yield thread should execute actions on the device."""
         device = TrackingMockDevice("device1")

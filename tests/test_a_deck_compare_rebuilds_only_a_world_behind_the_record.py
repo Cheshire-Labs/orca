@@ -21,16 +21,17 @@ from pydantic import JsonValue
 import orca.orca as orca
 from orca.devices.devices import LiquidHandler
 from orca.events.event_bus import EventBus
-from orca.gateway.controller.exceptions import CommandExecutionError
-from orca.gateway.operator_commands import OperatorDeviceCommands
+from orca.device_commands.exceptions import CommandExecutionError
+from orca.runtime.operator.commands import OperatorDeviceCommands
 from orca.modes.device_modes import DeviceMode
 from orca.modes.run_modes import OUT_OF_RUN_BASE, WorkflowRunMode, current_run_mode, mode_scope
 from orca.operations.device import InitializeDeviceOperation, ReconcileDeckOperation
 from orca.operations.device_models import InitializeDeviceRequest, ReconcileDeckRequest
+from orca.operations.error_mapping import error_label
 from orca.runtime.runtime_interface import ISystemRuntime
 from orca.sdk.build import Topology
 from orca.sdk.labware import PlateTemplate
-from orca.system.system_interface import DeckConflictReason
+from orca.system.deck_reconcile import DeckConflictReason
 from tests.device_modes import set_to
 from tests.memory_activity import memory_ops_store, memory_runtime
 from tests.real_device_path import real_device_path, the_real_device_path
@@ -105,7 +106,7 @@ class _Bench:
     async def read_by_hand(self, mode: WorkflowRunMode) -> None:
         """An operator's get_deck_state, a normal command, which rebuilds a marked world first."""
         with mode_scope(mode):
-            await OperatorDeviceCommands(the_real_device_path().gateway, lambda: self.runtime).run_named(
+            await OperatorDeviceCommands(the_real_device_path().gateway, lambda: self.runtime, error_label).run_named(
                 LH, "get_deck_state", {},
             )
 
@@ -163,7 +164,7 @@ async def _bench(deck: _Deck) -> AsyncIterator[_Bench]:
         site = build.system.system_map.resolve_placement_location(f"{LH}/{deck.plate_site}")
         for mode in (SIM, CHECK_RUN):
             with mode_scope(mode):
-                await build.system.project_labware_on_lh_decks(instance, site)
+                await build.system.deck_reconcile.project_labware_on_lh_decks(instance, site)
         bench = _Bench(runtime, lh, driver, registered.id, instance.name, deck)
         for mode in WorkflowRunMode:
             assert instance.name in await bench.held_by(mode), f"the {mode} world does not hold the plate"
@@ -247,7 +248,7 @@ async def test_a_reconcile_or_lifecycle_command_in_live_leaves_the_sim_world_onl
 
 
 def _operator_commands(bench: _Bench) -> OperatorDeviceCommands:
-    return OperatorDeviceCommands(the_real_device_path().gateway, lambda: bench.runtime)
+    return OperatorDeviceCommands(the_real_device_path().gateway, lambda: bench.runtime, error_label)
 
 
 async def _initialize_by_route(bench: _Bench) -> None:

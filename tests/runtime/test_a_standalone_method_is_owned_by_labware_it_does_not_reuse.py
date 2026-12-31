@@ -18,6 +18,8 @@ from tests.test_helpers import run_to_quiescence
 pytestmark = pytest.mark.positions_bound_by_the_build
 
 
+@pytest.mark.slow
+@pytest.mark.timeout(120)
 async def test_the_reused_labware_named_first_does_not_own_the_method() -> None:
     build = await _build_resident_system()
     runtime = await memory_runtime(build.system, event_bus=build.event_bus)

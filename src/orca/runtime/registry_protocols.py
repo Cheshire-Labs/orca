@@ -3,7 +3,7 @@
 from collections.abc import Iterable
 from typing import Protocol
 
-from orca.gateway.device_fault import DeviceFault
+from orca.device_commands.device_fault import DeviceFault
 from orca.runtime.status_models import (
     ConnectionCard,
     DeviceRegistryEntry,

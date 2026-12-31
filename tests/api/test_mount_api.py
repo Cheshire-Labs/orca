@@ -11,11 +11,11 @@ from httpx import Response
 from pydantic import BaseModel
 
 from orca.api import OperationEntry, WebSocketRefusal, mount_api
-from orca.gateway.controller.exceptions import CommandExecutionError, DeviceOfflineError
+from orca.device_commands.exceptions import CommandExecutionError, DeviceOfflineError
 from orca.cli.client import OrcaClient
 from orca.operations.binding import FileAnswer, RestBinding, Route
 from orca.operations.catalog_models import NoContent
-from orca.operations.error_codes import ErrorCode
+from orca.operator_error import ErrorCode, InvalidRequestError
 from orca.operations.protocol import OperationError
 from orca.operations.blocker_models import BlockersPayload, payload_of
 from orca.resource_models.device_error import DeviceUnderExternalControlError
@@ -291,3 +291,46 @@ def test_a_route_declared_outside_the_api_prefix_is_mounted_and_called_at_its_ba
     route = Route(_Req, _Resp, _OutsideTheApiPrefix.binding)
     answer = _ClientOverTheTestApp(test_client)._call(route, _Req(name="a"))
     assert answer == _Resp(name="a", reason=None)
+
+
+class _DeviceReq(BaseModel):
+    device_id: str
+
+
+class _RefusesForADevice:
+    Request: ClassVar[type[BaseModel]] = _DeviceReq
+    Response: ClassVar[type[BaseModel]] = _Resp
+    binding: ClassVar[RestBinding] = RestBinding(method="POST", path="/devices/{device_id}/refuse", tag="t")
+
+    def __init__(self, error: Exception) -> None:
+        self._error = error
+
+    async def run(self, req: _DeviceReq, /) -> _Resp:
+        raise self._error
+
+
+class _DeviceRefusalCatalog:
+    def __init__(self, error: Exception) -> None:
+        self._error = error
+
+    def entries(self) -> Sequence[OperationEntry[_Context]]:
+        return (OperationEntry(_RefusesForADevice, lambda _: _RefusesForADevice(self._error)),)
+
+
+def _post_for_device(error: Exception) -> Response:
+    router = APIRouter()
+    mount_api(router, _DeviceRefusalCatalog(error), lambda _: _Context(), _Auth())
+    app = FastAPI()
+    app.include_router(router)
+    return TestClient(app, headers={"x-key": "k"}).post("/api/devices/arm_1/refuse", json={})
+
+
+def test_an_operator_error_on_a_device_route_names_the_device_the_request_named() -> None:
+    response = _post_for_device(InvalidRequestError("no such grip"))
+    assert response.status_code == 422
+    assert response.json()["detail"]["extras"] == {"device_id": "arm_1"}
+
+
+def test_an_operator_error_that_names_its_own_device_keeps_it() -> None:
+    response = _post_for_device(InvalidRequestError("wrong arm", device_id="arm_2"))
+    assert response.json()["detail"]["extras"] == {"device_id": "arm_2"}

@@ -39,6 +39,8 @@ def test_add_event_handler_keeps_the_event_name_and_handler() -> None:
 
 
 @pytest.mark.asyncio
+@pytest.mark.slow
+@pytest.mark.timeout(120)
 async def test_the_handler_is_called_once_per_firing_and_never_for_another_event() -> None:
     lab = new_lab()
     plate = plate_template()

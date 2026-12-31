@@ -30,7 +30,7 @@ from tests.sdk_features.kit import (
     wait_for_the_end,
 )
 
-pytestmark = [pytest.mark.asyncio, pytest.mark.timeout(120)]
+pytestmark = [pytest.mark.asyncio, pytest.mark.timeout(120), pytest.mark.slow]
 
 SIM = WorkflowRunMode.SIM
 

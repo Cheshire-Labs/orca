@@ -9,6 +9,7 @@ ever wanting the engine.
 
 from typing import Annotated, Literal
 from typing_extensions import Self
+from cheshire_drivers.plate_side import PlateSide
 from cheshire_drivers.move_parameters import MoveParameterField, MoveParameterPatch
 from pydantic import (
     BaseModel,
@@ -18,6 +19,7 @@ from pydantic import (
     field_serializer,
     model_validator,
 )
+from orca.state.orientation_wire import wire_orientation
 from orca.state.placement import PlacementState
 from orca.state.records import OperationDetails
 from orca.state.provenance import Provenance, Source
@@ -39,14 +41,25 @@ class LabwareSnapshotModel(BaseModel):
     current_location: str | None = None
     placement: PlacementState | None = None
     """EXPECTED means `current_location` is where it is HEADED, not where it is."""
+    turned: bool | None = None
+    """Whether it sits at `current_location` half a turn from the position's reference way. None when it is nowhere
+    or in a mover's gripper."""
+    held_by: PlateSide | None = None
+    """The plate side a mover's gripper holds it by: ROW_A, ROW_LAST, COLUMN_1 or COLUMN_LAST. None at a site."""
     carry_override: MoveParameterPatch = MoveParameterPatch()
     contents_provenance: Provenance = Provenance.UNKNOWN
     """How well the record knows what this labware holds. Serialises lowercase:
     `stale` is the one worth acting on, `unknown` means nothing has ever said
     rather than that it is empty."""
+    used_by_execution_id: str | None = Field(
+        default=None,
+        description="The run that took this labware; null when no run has. "
+                    "Labware that serves every run (tips, reagents) is never marked.",
+    )
 
     @classmethod
     def from_dc(cls, snap: LabwareSnapshot) -> Self:
+        turned, held_by = wire_orientation(snap.orientation)
         return cls(
             id=snap.id, name=snap.name,
             template_name=snap.template_name,
@@ -54,8 +67,11 @@ class LabwareSnapshotModel(BaseModel):
             barcode=snap.barcode,
             current_location=snap.current_location,
             placement=snap.placement,
+            turned=turned,
+            held_by=held_by,
             carry_override=snap.carry_override,
             contents_provenance=snap.contents_provenance,
+            used_by_execution_id=snap.used_by_execution_id,
         )
 
     @field_serializer("carry_override")
@@ -94,12 +110,39 @@ class EditLabwareLocationRequest(BaseModel):
     )
     labware_id: str
     location: str
+    turned: bool | None = None
+    """For a site: whether the labware sits there half a turn from the site's reference way. Left out, it is not
+    turned, wherever the record had it. A gripper position refuses it."""
+    held_by: PlateSide | None = None
+    """For a mover's gripper position: the plate side the gripper holds. Left out, it is COLUMN_1. A site refuses
+    it."""
     reason: str = Field(
         ...,
         min_length=1,
         description="Required audit reason. Empty / whitespace-only "
                     "is rejected with 422 at body-parse time.",
     )
+
+
+class MoveLabwareRequest(BaseModel):
+    """Move labware to ``location`` along the route graph, each hop by the mover that serves it."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid", str_strip_whitespace=True)
+    labware_id: str
+    location: str
+    turned: bool | None = None
+    """Whether the labware must land there half a turn from the position's reference way. Left out, it lands either
+    way the position allows."""
+    reason: str | None = None
+
+
+class MoveLabwareResponse(BaseModel):
+    """The positions the labware passed through, start first, and the mover of each hop."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+    labware_id: str
+    path: list[str]
+    movers: list[str]
 
 
 class LabwareMutationResponse(BaseModel):
@@ -146,6 +189,12 @@ class ResetLabwareLocationRequest(BaseModel):
     )
     labware_id: str
     location: str
+    turned: bool | None = None
+    """For a site: whether the labware sits there half a turn from the site's reference way. Left out, it is not
+    turned, wherever the record had it. A gripper position refuses it."""
+    held_by: PlateSide | None = None
+    """For a mover's gripper position: the plate side the gripper holds. Left out, it is COLUMN_1. A site refuses
+    it."""
     reason: str = Field(
         ...,
         min_length=1,
@@ -170,6 +219,12 @@ class RegisterLabwareRequest(BaseModel):
     """Where it physically is: any deck site, device site, storage position or
     mover gripper the topology knows. Omitted, the labware exists but sits
     nowhere."""
+    turned: bool | None = None
+    """For a site: whether the labware sits there half a turn from the site's reference way. Left out, it is not
+    turned, wherever the record had it. A gripper position refuses it."""
+    held_by: PlateSide | None = None
+    """For a mover's gripper position: the plate side the gripper holds. Left out, it is COLUMN_1. A site refuses
+    it."""
     reason: str | None = None
 
     @model_validator(mode="after")
@@ -421,6 +476,9 @@ class ReleaseMoverHoldRequest(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
     device_id: str
     to_location: str | None = None
+    turned: bool | None = None
+    """Whether the labware sits at ``to_location`` half a turn from the site's reference way. Left out, it is not
+    turned."""
     force: bool = False
     reason: str
 
@@ -506,6 +564,17 @@ EDIT_LABWARE_LOCATION_ROUTE = Route(
     LabwareMutationResponse,
     RestBinding(
         method="POST", path="/labware-instances/{labware_id}/edit-location", tag=RouteTag.LABWARE,
+        carries_blockers=True,
+        drives_device=True,
+    ),
+)
+
+
+MOVE_LABWARE_ROUTE = Route(
+    MoveLabwareRequest,
+    MoveLabwareResponse,
+    RestBinding(
+        method="POST", path="/labware-instances/{labware_id}/move", tag=RouteTag.LABWARE,
         carries_blockers=True,
         drives_device=True,
     ),

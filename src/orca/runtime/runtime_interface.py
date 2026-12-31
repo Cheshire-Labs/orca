@@ -27,7 +27,7 @@ from orca.runtime.facades.device_modes import IDeviceModeFacade, ModeSwitch
 from orca.plugins.base import OrcaPlugin
 from orca.runtime.execution import Execution, StopOutcome
 from orca.runtime.execution_record import ExecutionRecord
-from orca.runtime.runtime_state import RuntimeState
+from orca.runtime.runtime_state import LastStop, RuntimeState
 from orca.modes.sim_pacing import SimPacer
 from orca.resource_models.store_interfaces import (
     IAccessConfigStore,
@@ -42,6 +42,7 @@ from orca.runtime.blockers import Blocker
 from orca.runtime.status_models import (
     ExecutionDetail,
     ExecutionStatus,
+    ReservationSnapshot,
     PendingManualStepRecord,
     PluginSnapshot,
     WorkflowRunMode,
@@ -100,7 +101,7 @@ class ISystemRuntime(Protocol):
     # -- Lifecycle --
     @property
     def state(self) -> RuntimeState: ...
-    async def start(self, *, after_reload: bool = False) -> None: ...
+    async def start(self, *, last_stop: LastStop = LastStop.RESTART) -> None: ...
     async def shutdown(self, *, confirm: bool = False) -> None: ...
 
     # -- What is stopping the run --
@@ -150,6 +151,9 @@ class ISystemRuntime(Protocol):
         """What an operator's simulated command waits at: the active run's speed-up, else this server's default."""
         ...
     def iter_executions(self) -> Iterator[Execution]: ...
+    def reservations_of_no_run(self) -> list[ReservationSnapshot]:
+        """The active reservations no run's thread holds, such as the positions an operator's move claims."""
+        ...
 
     async def stop_execution(
         self, execution_id: str, *, confirm: bool = False,

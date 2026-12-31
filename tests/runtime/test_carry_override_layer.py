@@ -10,6 +10,7 @@ import pytest
 from cheshire_drivers.move_parameters import MoveParameterPatch
 from cheshire_drivers.teachpoints import AccessConfig, CartesianCoordinates, Teachpoint
 
+from orca.resource_models.grip_height import TEACHING_PLATE
 from orca.resource_models.labware import LabwareInstance
 from orca.runtime.labware_service import LabwareService
 from orca.runtime.labware_store import InMemoryLabwareStore
@@ -48,12 +49,12 @@ class TestItWinsOverEveryOtherLayer:
         assert resolved.sources["speed"] == "carry"
 
     def test_it_beats_the_labware_type_profile(self) -> None:
-        """The type says how a costar_96 is held; this says how THIS one is."""
+        """The type says how a Costar 96 is held; this says how THIS one is."""
         resolved = resolve_move_parameters(
             MoveParameterPatch(),
             _teachpoint(),
             MoveParameterPatch(resource_height=10.0),
-            "costar_96",
+            TEACHING_PLATE.labware_type,
             MoveParameterPatch(resource_height=30.0),
         )
 
@@ -72,13 +73,13 @@ class TestItWinsOverEveryOtherLayer:
         """Even the exception measured for this type here loses to a statement
         about the one object being moved right now."""
         teachpoint = _teachpoint()
-        teachpoint.by_labware["deep_well"] = MoveParameterPatch(clearance=45.0)
+        teachpoint.by_labware[TEACHING_PLATE.labware_type] = MoveParameterPatch(clearance=45.0)
 
         resolved = resolve_move_parameters(
             MoveParameterPatch(),
             teachpoint,
             None,
-            "deep_well",
+            TEACHING_PLATE.labware_type,
             MoveParameterPatch(clearance=60.0),
         )
 

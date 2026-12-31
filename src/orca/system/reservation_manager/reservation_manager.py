@@ -2,6 +2,7 @@
 import asyncio
 import logging
 from typing import Callable, Dict, Iterable, List, Set
+from orca.system.reservation_manager.errors import ReservationNotFoundError
 from orca.resource_models.location import ILabwareLocationObserver, Location
 from orca.system.reservation_manager.location_reservation import (
     LocationReservation,
@@ -76,7 +77,9 @@ class LocationReservationManager(IReservationManager, IAvailabilityManager, ILab
             mutex_key = self._location_reg.get_location(position_id).owner_mutex_id
             if mutex_key is not None:
                 self._maybe_takeover_drained(mutex_key, requesting_labware_id)
-            if self.can_reserve(
+            held = self._reservations.get(position_id)
+            already_mine = held is not None and thread_id is not None and held.thread_id == thread_id
+            if (already_mine or not request.plates_in_the_way()) and self.can_reserve(
                 position_id, thread_id,
                 requesting_labware_id=requesting_labware_id,
                 requesting_priority=request.priority,
@@ -329,7 +332,6 @@ class ThreadReservationCoordinator(IThreadReservationCoordinator, IAvailabilityM
             thread_registry,
             self._starvation_registry,
             reservation_at=self._reservation_manager.get_reservation_at,
-            owned_sites_of=self._owned_sites_of_mutex,
             exclusion_siblings_of=exclusion_siblings_of,
             hand_over=self._reservation_manager.promise,
             promised_to=self._reservation_manager.promised_to,
@@ -341,10 +343,6 @@ class ThreadReservationCoordinator(IThreadReservationCoordinator, IAvailabilityM
         self._release_event = asyncio.Event()
         self._release_generations: Dict[str, int] = {}
         self._reservation_manager.set_on_release_callback(self._on_release)
-
-    def _owned_sites_of_mutex(self, position_id: str) -> List[Location]:
-        """Child sites of a device-mutex position, for detector occupancy edges."""
-        return self._location_reg.sites_of(position_id)
 
     def _on_release(self, position_id: str) -> None:
         """Fired synchronously when the reservation on ``position_id`` is released.
@@ -493,6 +491,11 @@ class ThreadReservationCoordinator(IThreadReservationCoordinator, IAvailabilityM
     def note_cannot_yield(self, thread_id: str) -> None:
         self._deadlock_detector.note_cannot_yield(thread_id)
 
+    def stuck_with_no_yield(
+        self, peer_waits: Dict[str, List[Set[str]]], waiting: Set[str],
+    ) -> Dict[str, Set[str]]:
+        return self._deadlock_detector.stuck_with_no_yield(peer_waits, waiting)
+
     def get_reserved_position_ids(self, exclude_thread_id: str | None = None) -> set[str]:
         """Return position_ids with active reservations, optionally excluding one thread."""
         reserved: set[str] = set()
@@ -510,7 +513,7 @@ class ThreadReservationCoordinator(IThreadReservationCoordinator, IAvailabilityM
         (which fires the owner's release callback and wakes any threads
         waiting on that location). The coordinator does not validate which
         execution owns the thread -- that is a higher-layer concern. Raises
-        KeyError if no active reservation has this id.
+        ReservationNotFoundError if no active reservation has this id.
         """
         reservation = None
         for r in self._reservation_manager.reservations.values():
@@ -518,12 +521,12 @@ class ThreadReservationCoordinator(IThreadReservationCoordinator, IAvailabilityM
                 reservation = r
                 break
         if reservation is None:
-            raise KeyError(f"Reservation '{reservation_id}' not found")
+            raise ReservationNotFoundError(reservation_id, f"Reservation '{reservation_id}' not found")
         thread_id = reservation.thread_id
         position_id = self._reservation_manager.release_reservation_by_id(reservation_id)
         if position_id is None:
             # Lost to a concurrent release between the scan and the release.
-            raise KeyError(f"Reservation '{reservation_id}' was released concurrently")
+            raise ReservationNotFoundError(reservation_id, f"Reservation '{reservation_id}' was released concurrently")
         orca_logger.info(
             f"Cancelled reservation {reservation_id} for {position_id} "
             f"(thread {thread_id})"

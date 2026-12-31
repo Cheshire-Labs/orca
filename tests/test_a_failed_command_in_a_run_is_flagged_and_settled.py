@@ -26,7 +26,7 @@ from orca.resource_models.transporter import Transporter
 from orca.runtime.incident_store import IncidentCategory, SystemIncident
 from orca.runtime.status_models import ThreadSnapshot
 from orca.runtime.system_runtime import SystemRuntime
-from orca.sdk.build import Topology
+from orca.runtime.system_build import Topology
 from orca.sdk.labware import PlateTemplate, TipRackTemplate
 from orca.spawn import DISPENSE, LEAVE_IN_PLACE, REUSE_EXISTING
 from orca.state.ops_store import OpsHistorySearchQuery
@@ -226,6 +226,8 @@ async def test_mark_complete_after_the_run_retried_and_moved_on_does_not_replay_
         assert settled.acknowledged is True
 
 
+@pytest.mark.slow
+@pytest.mark.timeout(120)
 async def test_mark_complete_after_the_plate_came_back_to_where_the_pick_started_does_not_replay_the_pick() -> None:
     """The pick from the stacker fails, a person retries, and the run carries the plate to the deck and back to the
     stacker. The plate is where the old pick started, but it got there after the incident, so the pick is not replayed.

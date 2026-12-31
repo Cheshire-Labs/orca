@@ -14,7 +14,7 @@ interleaving is driven by hand and the outcome is deterministic:
   terminate until we release it (and only after the joining submission is parked
   mid-injection).
 - The joining submission parks inside its injection window (either the
-  ``build_entry_threads_for`` await = W1, or the ``_resolve_acquisitions`` await =
+  ``build_entry_threads_for`` await = W1, or the ``resolve_acquisitions`` await =
   W2), so the feeder terminal lands squarely inside the vulnerable window.
 
 Without the fix the shared slot closes during the window (asserted directly via
@@ -154,7 +154,7 @@ async def _build_gated_lineage_system(
         start=start_pad,
         end=waste,
         func=_sample_thread,
-        contributes_to=["reservoir"],
+        uses=["reservoir"],
     )
 
     async def _reservoir_thread(ctx: ThreadContext) -> AsyncGenerator[IMethodTemplate, None]:
@@ -261,7 +261,7 @@ async def _drive_race(
 
     ``park_window`` selects which injection await the joining submission parks on:
     ``"build"`` (W1, ``build_entry_threads_for``) or ``"resolve"`` (W2,
-    ``_resolve_acquisitions``). In both cases the existing feeder is driven to
+    ``resolve_acquisitions``). In both cases the existing feeder is driven to
     terminal while the join is parked, then the shared slot is asserted still open,
     then the window is released and exactly one receiver is asserted.
     """
@@ -289,8 +289,8 @@ async def _drive_race(
 
         runtime._system.build_entry_threads_for = gated_build  # type: ignore[method-assign]
     else:
-        original_resolve = runtime._resolve_acquisitions
-        # Every submit calls _resolve_acquisitions; gate only the SECOND call
+        original_resolve = runtime._admission.resolve_acquisitions
+        # Every submit calls resolve_acquisitions; gate only the SECOND call
         # (the joining submission's) so the first submission still boots.
         resolve_calls = {"n": 0}
 
@@ -303,7 +303,7 @@ async def _drive_race(
                 await release_window.wait()
             return await original_resolve(workflow_template, groups)
 
-        setattr(runtime, "_resolve_acquisitions", gated_resolve)
+        setattr(runtime._admission, "resolve_acquisitions", gated_resolve)
 
     sub1 = await runtime.submit(
         workflow, groups=[_sample_group()],
@@ -370,7 +370,7 @@ async def test_join_existing_survives_feeder_terminal_in_build_window() -> None:
 @pytest.mark.asyncio
 @pytest.mark.timeout(120)
 async def test_join_existing_survives_feeder_terminal_in_resolve_window() -> None:
-    """W2: feeder terminates while the join is parked in ``_resolve_acquisitions``.
+    """W2: feeder terminates while the join is parked in ``resolve_acquisitions``.
 
     This window precedes the join decision on unfixed code, so a guard placed only
     around ``build_entry_threads_for`` would miss it. The test pins that the fix

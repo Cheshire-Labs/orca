@@ -1,6 +1,10 @@
 import asyncio
 import logging
-from typing import AbstractSet, Callable, List, Optional
+from typing import AbstractSet, Awaitable, Callable, List, Mapping, Optional
+
+from cheshire_drivers.plate_side import PlateOrientation
+from orca.system.reservation_manager.errors import ReservationNotFoundError
+from orca.resource_models.jaw_widths import EVERY_GRIP_HAS_A_WIDTH, JawWidths
 from orca.resource_models.labware import LabwareInstance
 from orca.resource_models.location import Location
 from orca.config import ReservationConfig
@@ -18,12 +22,21 @@ from orca.system.reservation_manager.location_reservation import (
 from orca.system.reservation_manager.deadlock_manager import DeadlockStarvationRegistry
 from orca.system.reservation_manager.deadlock_recovery import DeadlockRecoveryStrategy
 from orca.workflow_models.actions.path_scoring import PathScoringStrategy, PathScoringWeights
+from orca.system.plate_routes import ArmReach, IPlateRoutes, PlateRoute, PlateRoutes, Reach, no_regrip_pad_on_the_way
 from orca.system.system_map import SystemMap
 from orca.workflow_models.actions.location_action import LocationAction
 
 
 from orca.workflow_models.actions.move_action import MoveAction
 orca_logger = logging.getLogger("orca")
+
+
+def _the_reference_way(_labware: LabwareInstance) -> PlateOrientation:
+    return PlateOrientation()
+
+
+async def _every_grip_has_a_width(_labware: LabwareInstance) -> JawWidths:
+    return EVERY_GRIP_HAS_A_WIDTH
 
 
 class MoveActionCollectionReservationRequest(IReservationCollection):
@@ -256,9 +269,19 @@ class MoveHandler:
                 system_map: SystemMap,
                 starvation_registry: DeadlockStarvationRegistry,
                 reservation_config: ReservationConfig | None = None,
-                scoring_weights: Optional[PathScoringWeights] = None) -> None:
+                scoring_weights: Optional[PathScoringWeights] = None,
+                plate_routes: IPlateRoutes | None = None,
+                orientation_of: Callable[[LabwareInstance], PlateOrientation] | None = None,
+                jaw_widths_of: Callable[[LabwareInstance], Awaitable[JawWidths]] | None = None) -> None:
         self._thread_reservation_coordinator = thread_reservation_coordinator
         self._system_map = system_map
+        self._routes: IPlateRoutes = plate_routes if plate_routes is not None else PlateRoutes(system_map)
+        # With no reader every plate plans as sitting the reference way, which is right for a lab with no second grip.
+        self._orientation_of = orientation_of if orientation_of is not None else _the_reference_way
+        # With no reader every grip has a jaw width, which is right for a lab with no teachpoint on a row side.
+        self._jaw_widths_of = jaw_widths_of if jaw_widths_of is not None else _every_grip_has_a_width
+        # Read again by each planning entry point, so the sync route searches under it see this labware's widths.
+        self._jaw_widths: dict[str, JawWidths] = {}
         self._starvation_registry = starvation_registry
         self._reservation_config = reservation_config or ReservationConfig()
         self._path_scorer = PathScoringStrategy(system_map, scoring_weights)
@@ -306,7 +329,7 @@ class MoveHandler:
                 continue
             try:
                 self._thread_reservation_coordinator.cancel_reservation_by_id(stale.id)
-            except KeyError:
+            except ReservationNotFoundError:
                 pass
         if holds:
             self._corridor_holds[thread_id] = holds
@@ -327,7 +350,7 @@ class MoveHandler:
         for reservation in held:
             try:
                 self._thread_reservation_coordinator.cancel_reservation_by_id(reservation.id)
-            except KeyError:
+            except ReservationNotFoundError:
                 pass
         self._corridor_holds.pop(thread_id, None)
 
@@ -348,12 +371,7 @@ class MoveHandler:
     def has_route(self, source: Location, target: Location) -> bool:
         """True when a move could be planned between the two positions: some mover path joins them and
         passes the deck transit ban. A gripper or an unknown position has none."""
-        if not (self._system_map.has_node(source.position_id) and self._system_map.has_node(target.position_id)):
-            return False
-        if not self._system_map.has_any_route(source.position_id, target.position_id):
-            return False
-        admissible, _ = self._admissible_paths(source, [target])
-        return bool(admissible)
+        return bool(self._system_map.shortest_admissible_paths(source.position_id, target.position_id))
 
     def _admissible_paths(self, source: Location, targets: list[Location]) -> tuple[List[List[str]], int]:
         """Shortest paths from ``source`` to any target that pass the deck transit ban (a deck site is
@@ -365,22 +383,68 @@ class MoveHandler:
         ]
         return [path for path in found if self._system_map.is_path_admissible(path)], len(found)
 
+    def _routes_to(self, labware: LabwareInstance, source: Location, targets: list[Location]) -> List[PlateRoute]:
+        """The best routes from ``source`` to any target for a plate turned the way this one is.
+
+        Raises ``NoRouteError`` when there is none, and says which of three things stopped it: no path by position,
+        every path crossing another device's deck, or which way round the plate is.
+        """
+        by_position, candidate_count = self._admissible_paths(source, targets)
+        orientation = self._orientation_of(labware)
+        found = [
+            route
+            for target in targets
+            for route in self._routes.routes(
+                orientation, source.position_id, target.position_id, widths=self._jaw_widths[labware.id],
+                has_sides=labware.has_sides,
+            )
+        ]
+        if found:
+            return found
+        names = ", ".join(target.name for target in targets)
+        if candidate_count and not by_position:
+            raise NoRouteError(
+                f"No routes found from {source.name} to {names}: "
+                f"{candidate_count} candidate path(s) rejected by the deck "
+                f"transit ban (a deck site is never a corridor between "
+                f"other devices)."
+            )
+        if not by_position:
+            raise NoRouteError(f"No routes found from {source.name} to {names}")
+        raise NoRouteError(no_regrip_pad_on_the_way(
+            labware.name, f"on {source.name}", orientation,
+            [(target.name, target.allows_turned) for target in targets],
+        ))
+
+    async def parking_pads_for(self, labware: LabwareInstance, source: Location) -> List[str]:
+        """The parking pads this plate can be moved to and set down on from ``source``."""
+        await self._read_jaw_widths(labware)
+        return list(dict.fromkeys(path[-1] for path in self._parking_paths(labware, source.position_id)))
+
+    def _parking_paths(self, labware: LabwareInstance, source_position_id: str) -> dict[tuple[str, ...], ArmReach]:
+        """Each path to a parking pad the plate can follow, with how its first move reaches."""
+        orientation = self._orientation_of(labware)
+        followable: dict[tuple[str, ...], ArmReach] = {}
+        for path in self._system_map.get_shortest_paths_to_deadlock_resolution(source_position_id):
+            reach = self._routes.reach_along(
+                orientation, path, widths=self._jaw_widths[labware.id], has_sides=labware.has_sides,
+            )
+            if reach is not None:
+                followable[tuple(path)] = reach
+        return followable
+
+    async def _read_jaw_widths(self, labware: LabwareInstance) -> None:
+        self._jaw_widths[labware.id] = await self._jaw_widths_of(labware)
+
     async def resolve_move_action(self, thread_id: str, labware: LabwareInstance, current_location: Location, targets: list[Location], assigned_action: LocationAction | None = None, previous_location: Optional[Location] = None, escape_on_arrival: bool = True, abandon_when: Callable[[], bool] | None = None) -> MoveAction:
         self._sweep_stale_corridor_holds(thread_id, current_location)
+        await self._read_jaw_widths(labware)
         # Interchangeable candidates: paths to EVERY target
         # feed one collection; the reservation grant picks the free one.
-        all_paths, candidate_count = self._admissible_paths(current_location, targets)
-
-        if not all_paths:
-            names = ", ".join(t.name for t in targets)
-            if candidate_count:
-                raise NoRouteError(
-                    f"No routes found from {current_location.name} to {names}: "
-                    f"{candidate_count} candidate path(s) rejected by the deck "
-                    f"transit ban (a deck site is never a corridor between "
-                    f"other devices)."
-                )
-            raise NoRouteError(f"No routes found from {current_location.name} to {names}")
+        reaches = {
+            route.positions: route.moves[0] for route in self._routes_to(labware, current_location, targets)
+        }
+        all_paths = [list(positions) for positions in reaches]
 
         # Score and sort paths to prioritize better options
         starvation_score = self._starvation_registry.get_starvation_score(thread_id)
@@ -396,7 +460,7 @@ class MoveHandler:
         sorted_paths = [sp.path for sp in scored_paths]
 
         # Create move actions for ALL paths - reservation system picks first available
-        potential_moves = self._get_potential_move_actions(labware, sorted_paths)
+        potential_moves = self._get_potential_move_actions(labware, sorted_paths, reaches)
 
         # A live corridor hold is consumed by crowning its position first;
         # any other crown would orphan the hold (nothing releases it later).
@@ -459,29 +523,27 @@ class MoveHandler:
         )
 
     async def try_acquire_placement_reservation(
-        self, thread_id: str, labware: LabwareInstance, location: Location
+        self, thread_id: str, labware: LabwareInstance, location: Location,
+        *, priority: ReservationPriority,
     ) -> LocationReservation | None:
         """One attempt at the same claim, or None when somebody else holds it.
 
-        For a spawn that cannot sit inside a blocking acquire because the thing
-        it is really waiting for is a person: a LIVE manual place holds this
-        claim so the engine cannot promise the slot to another thread while an
-        operator is being asked to fill it, and re-tries it on the same tick it
-        checks whether the labware arrived. Blocking would make an operator who
-        placed the plate wait out a timeout that has nothing left to wait for.
-
-        Held at ``AWAITING_OPERATOR``, the bottom tier: the plate this claim
-        is holding the spot for does not exist yet, so a thread carrying a
-        real plate that needs this location takes it and this claim is
-        displaced. The caller sees the displacement and asks again.
+        For a claim that must never wait. A LIVE manual place holds one at
+        ``AWAITING_OPERATOR``, the bottom tier, while it asks a person to fill
+        the spot: the plate does not exist yet, so a thread carrying a real
+        plate takes the spot, the claim is displaced, and the caller asks again.
+        An operator's routed move holds one at ``ORDINARY`` on every position
+        of its path: its plate exists and is moving, so nothing displaces it,
+        and a spot it cannot have is refused rather than waited for.
         """
-        request = LocationReservation(
-            location, labware, priority=ReservationPriority.AWAITING_OPERATOR,
-        )
+        request = LocationReservation(location, labware, priority=priority)
         granted = await self._thread_reservation_coordinator.try_reserve_location(
             thread_id, location.position_id, request
         )
         return request if granted else None
+
+    def reservation_at(self, position_id: str) -> LocationReservation | None:
+        return self._thread_reservation_coordinator.get_reservation_at(position_id)
 
     async def hold_the_source(
         self, thread_id: str, labware: LabwareInstance, source: Location,
@@ -548,6 +610,7 @@ class MoveHandler:
         self._thread_reservation_coordinator.note_cannot_yield(thread_id)
 
     async def handle_deadlock(self, thread_id: str, move_action: MoveAction, previous_location: Optional[Location] = None, abandon_when: Callable[[], bool] | None = None) -> MoveAction:
+        await self._read_jaw_widths(move_action.labware)
         potential_moves = self._build_parking_move_collection(
             thread_id, move_action, previous_location
         )
@@ -578,27 +641,33 @@ class MoveHandler:
         patience runs out the plate offers to clear the deck. Real targets
         stay ahead of these in the collection and win whenever they free; a
         pad grant is not an escape (the thread re-resolves from the pad).
+
+        A plate whose every next hop is another site of the device it stands
+        on is not vacated: the re-resolve from the pad would carry it straight
+        back onto this device, once for every pad. A cycle through that plate
+        is the deadlock detector's, and a wedge with none is the stall
+        detector's.
         """
         source = potential_moves[0].source
         if source.owner_mutex_id is None:
             return []
         if self._system_map.is_deadlock_resolution_location(source.position_id):
             return []
-        paths = self._system_map.get_shortest_paths_to_deadlock_resolution(
-            source.position_id
-        )
+        if all(move.target.owner_mutex_id == source.owner_mutex_id for move in potential_moves):
+            return []
+        reaches = self._parking_paths(potential_moves[0].labware, source.position_id)
         # Episode cooldown (same anti-oscillation rule as deadlock parking):
         # a pad this episode already vacated to is not offered again.
         visited = self._recovery_strategy.get_cooldown(thread_id)
         paths = [
-            p for p in paths
-            if self._park_completes(p) and p[1] not in visited and p[-1] not in visited
+            list(p) for p in reaches
+            if self._park_completes(list(p)) and p[1] not in visited and p[-1] not in visited
         ]
         if not paths:
             return []
         taken_hops = {m.target.position_id for m in potential_moves}
         vacates = self._get_potential_move_actions(
-            potential_moves[0].labware, paths
+            potential_moves[0].labware, paths, reaches
         )
         vacates = [m for m in vacates if m.target.position_id not in taken_hops]
         if vacates:
@@ -656,13 +725,8 @@ class MoveHandler:
         move_action: MoveAction,
         previous_location: Optional[Location] = None,
     ) -> List[MoveAction]:
-        all_deadlock_paths = [
-            path
-            for path in self._system_map.get_shortest_paths_to_deadlock_resolution(
-                move_action.source.position_id
-            )
-            if self._park_completes(path)
-        ]
+        reaches = self._parking_paths(move_action.labware, move_action.source.position_id)
+        all_deadlock_paths = [list(path) for path in reaches if self._park_completes(list(path))]
 
         if not all_deadlock_paths:
             raise RuntimeError(f"Thread {thread_id} - No parking pads available for deadlock resolution")
@@ -703,7 +767,7 @@ class MoveHandler:
             f"{starvation_score}, best score: {scored[0].total_score:.2f})"
         )
 
-        return self._get_potential_move_actions(move_action.labware, ordered)
+        return self._get_potential_move_actions(move_action.labware, ordered, reaches)
 
 
     async def _resolve_reservation_from_move_action_collection(
@@ -724,6 +788,7 @@ class MoveHandler:
         handle_deadlock, growing the stack one frame per event and blowing the
         recursion limit under heavy concurrent contention.
         """
+        await self._read_jaw_widths(potential_moves[0].labware)
         timeout = self._reservation_config.move_reservation_timeout
         retry_interval = self._reservation_config.retry_interval
         start_time = asyncio.get_event_loop().time()
@@ -803,7 +868,9 @@ class MoveHandler:
                     f"This should never happen."
                 )
    
-    def _get_potential_move_actions(self, labware: LabwareInstance, potential_paths: List[List[str]]) -> List[MoveAction]:
+    def _get_potential_move_actions(
+        self, labware: LabwareInstance, potential_paths: List[List[str]], reaches: Mapping[tuple[str, ...], Reach],
+    ) -> List[MoveAction]:
         # One move per FIRST HOP: two moves on one hop means two reservations for
         # one location in a collection, where the loser's release frees the winner.
         # One move per FIRST HOP (duplicate hops double-book one location); a
@@ -811,16 +878,20 @@ class MoveHandler:
         hop_order: List[str] = []
         seats_by_hop: dict[str, List[str]] = {}
         terminals_by_hop: dict[str, List[str]] = {}
+        reach_by_hop: dict[str, Reach] = {}
         for path in potential_paths:
             hop = path[1]
+            reach = reaches[tuple(path)]
             run = self._system_map.boarding_onward_positions(path)
             seats, terminals = (run[:-1], [run[-1]]) if run else ([], [])
             if hop not in seats_by_hop:
                 hop_order.append(hop)
                 seats_by_hop[hop] = seats
                 terminals_by_hop[hop] = list(terminals)
+                reach_by_hop[hop] = reach
                 continue
-            if seats == seats_by_hop[hop]:
+            # A terminal joins a hop only when the plate would board the same way for it.
+            if seats == seats_by_hop[hop] and reach == reach_by_hop[hop]:
                 for terminal in terminals:
                     if terminal not in terminals_by_hop[hop]:
                         terminals_by_hop[hop].append(terminal)
@@ -834,6 +905,7 @@ class MoveHandler:
                 labware, source_location, target, transporter,
                 [self._system_map.get_location(p) for p in seats_by_hop[hop]],
                 [self._system_map.get_location(p) for p in terminals_by_hop[hop]],
+                reach_by_hop[hop],
             )
             potential_actions.append(action)
         return potential_actions

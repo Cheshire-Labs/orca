@@ -13,6 +13,9 @@ from tests.daemon.started_daemon import started_daemon
 _TERMINAL = frozenset({"completed", "partial_completed", "failed", "aborted"})
 
 
+pytestmark = [pytest.mark.slow, pytest.mark.timeout(120)]
+
+
 @pytest.mark.asyncio
 async def test_a_thread_picks_its_second_method_from_what_the_first_methods_action_found() -> None:
     package.FOUND.clear()

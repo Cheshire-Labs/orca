@@ -1,0 +1,7 @@
+{
+  "arm": {
+    "gripper_length": 162.0,
+    "gripper_z_offset": 0.0,
+    "closed_gripper_position": 75.5
+  }
+}

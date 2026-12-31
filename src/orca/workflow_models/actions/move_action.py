@@ -1,26 +1,32 @@
 from abc import ABC, abstractmethod
-import asyncio
 import logging
 import uuid
+from dataclasses import dataclass
 from typing import List, Protocol, Sequence
-from orca.resource_models.device_error import DeviceUnderExternalControlError
+from cheshire_drivers.plate_side import PlateSide
+from orca.resource_models.device_error import DeviceStateDivergenceError, DeviceUnderExternalControlError
 from orca.resource_models.external_control import device_under_external_control
 from orca.resource_models.labware import LabwareInstance
+from orca.resource_models.arm_paths import ReachPath
 from orca.resource_models.command_effects import (
     Sender,
     SiteEvent,
     SiteNotice,
     SystemCommandPipeline,
+    path_of_a_reach,
+    paths_of_a_carry,
     pick_with_the_arm,
     place_with_the_arm,
-    reach_params,
+    refuse_a_carry_the_arm_cannot_make,
+    reach_record,
 )
 from orca.resource_models.labware_location_service import ILabwareLocationService
 from orca.state.placement import PlacementState
 from orca.resource_models.location import Location
 from orca.events.execution_context import MoveActionExecutionContext, ThreadExecutionContext
-from orca.gateway.controller.exceptions import CommandNotSavedError, MoveNotSavedError
+from orca.device_commands.exceptions import CommandNotSavedError, MoveNotSavedError
 from orca.resource_models.transporter_base import TransporterBase
+from orca.system.plate_routes import ArmReach, PutDown, Reach
 from orca.system.reservation_manager.location_reservation import (
     LocationReservation,
     ReservationPriority,
@@ -82,6 +88,62 @@ class IHoldsTheSourceSlot(Protocol):
         ...
 
 
+class IPositionClaims(IHoldsTheSourceSlot, Protocol):
+    """Claims a position in one attempt, never waiting for it."""
+
+    def reservation_at(self, position_id: str) -> LocationReservation | None:
+        """The reservation holding ``position_id`` now, whoever holds it, or None."""
+        ...
+
+    async def try_acquire_placement_reservation(
+        self, thread_id: str, labware: LabwareInstance, location: Location,
+        *, priority: ReservationPriority,
+    ) -> LocationReservation | None:
+        ...
+
+
+class IMoveStatusPublisher(Protocol):
+    """Where a move's status changes are announced: under its thread, or as an operator's move."""
+
+    def publish(self, action_id: str, status: ActionStatus) -> None:
+        ...
+
+
+class ThreadMoveStatusPublisher(IMoveStatusPublisher):
+    """Publishes a thread's move as an ACTION of that thread."""
+
+    def __init__(self, status_manager: StatusManager, context: ThreadExecutionContext) -> None:
+        self._status_manager = status_manager
+        self._context = context
+
+    def publish(self, action_id: str, status: ActionStatus) -> None:
+        context = MoveActionExecutionContext(
+            execution_id=self._context.execution_id,
+            workflow_name=self._context.workflow_name,
+            thread_id=self._context.thread_id,
+            thread_name=self._context.thread_name,
+            template_name=self._context.template_name,
+            group_id=self._context.group_id,
+            action_id=action_id,
+            action_status=status.name.upper(),
+        )
+        self._status_manager.set_status("ACTION", action_id, status.name, context)
+
+
+@dataclass(frozen=True)
+class MoveOwner:
+    """Who a move runs for.
+
+    ``holder_id`` holds its reservations. ``execution_id`` is the run its records
+    are saved under, None for an operator's move. ``held_movers`` names the movers
+    the owner has under external control itself, which therefore do not refuse it.
+    """
+
+    holder_id: str
+    execution_id: str | None
+    held_movers: frozenset[str] = frozenset()
+
+
 class IMoveAction(ABC):
     @property
     @abstractmethod
@@ -106,6 +168,12 @@ class IMoveAction(ABC):
     @property
     @abstractmethod
     def transporter(self) -> TransporterBase:
+        pass
+
+    @property
+    @abstractmethod
+    def reach(self) -> Reach | None:
+        """The gripper sides the planner chose for this move, or None for a move made with no plan."""
         pass
 
     @property
@@ -140,23 +208,23 @@ class IMoveAction(ABC):
 
 class ExecutableMoveAction(IMoveAction):
     def __init__(self,
-                 status_manager: StatusManager,
-                 context: ThreadExecutionContext,
+                 status_publisher: IMoveStatusPublisher,
+                 owner: MoveOwner,
                  action: IMoveAction,
                  labware_location_service: ILabwareLocationService,
                  command_pipeline: SystemCommandPipeline,
                  slot_holder: IHoldsTheSourceSlot,
                  pause_checkpoint: IPauseCheckpoint | None = None) -> None:
         super().__init__()
-        self._status_manager = status_manager
+        self._status_publisher = status_publisher
         self._action = action
-        self._context = context
+        self._owner = owner
         self._slot_holder = slot_holder
         self._pause_checkpoint = pause_checkpoint
         self._labware_location_service = labware_location_service
         self._pipeline = command_pipeline
         self._state_machine = ActionStateMachine()
-        self._publish_status(self._state_machine.current)
+        self._status_publisher.publish(self._action.id, self._state_machine.current)
         # CREATED is transitional for moves: the wrapper immediately fires
         # MOVE_RESERVATION_AWAITED so AWAITING_MOVE_RESERVATION is the steady
         # state observers see. This mirrors the pre-2A property-setter
@@ -176,21 +244,7 @@ class ExecutableMoveAction(IMoveAction):
         # at the time of the next ``_fire`` would be derived from a state
         # that hasn't been published yet.
         new_status = self._state_machine.transition(event)
-        self._publish_status(new_status)
-
-    def _publish_status(self, status: ActionStatus) -> None:
-        id = self._action.id
-        context = MoveActionExecutionContext(
-                                 execution_id=self._context.execution_id,
-                                 workflow_name=self._context.workflow_name,
-                                 thread_id=self._context.thread_id,
-                                 thread_name=self._context.thread_name,
-                                 template_name=self._context.template_name,
-                                 group_id=self._context.group_id,
-                                 action_id=id,
-                                 action_status=status.name.upper(),
-                             )
-        self._status_manager.set_status("ACTION", id, status.name, context)
+        self._status_publisher.publish(self._action.id, new_status)
 
     def _jaws_hold_our_labware(self) -> bool:
         """True when this move's plate is already in the mover's jaws.
@@ -321,7 +375,7 @@ class ExecutableMoveAction(IMoveAction):
         if self._jaws_hold_our_labware() or self._move_is_already_done():
             return
         self._refuse_before_anything_moves(source_too=True)
-        await mover.refuse_unless_it_can_hold(self._action.labware, self._action.source.position_id)
+        await self._refuse_a_carry_the_arm_cannot_make()
         await mover.make_room_at(self._action.source)
         await mover.make_room_at(self._action.target)
 
@@ -361,8 +415,9 @@ class ExecutableMoveAction(IMoveAction):
             blocked = device_under_external_control(location)
             if blocked is not None:
                 raise DeviceUnderExternalControlError(blocked.name)
-        if self._action.transporter.under_external_control:
-            raise DeviceUnderExternalControlError(self._action.transporter.name)
+        mover = self._action.transporter
+        if mover.under_external_control and mover.name not in self._owner.held_movers:
+            raise DeviceUnderExternalControlError(mover.name)
 
     async def _hold_the_slot_the_plate_is_still_in(self) -> LocationReservation | None:
         """Take the source for the length of the actuation, when the plate has
@@ -372,7 +427,25 @@ class ExecutableMoveAction(IMoveAction):
         if self._action.transporter.pick_moves_the_plate:
             return None
         return await self._slot_holder.hold_the_source(
-            self._context.thread_id, self._action.labware, self._action.source,
+            self._owner.holder_id, self._action.labware, self._action.source,
+        )
+
+    def _sides(self, already_picked: bool) -> tuple[PlateSide | None, PlateSide | None]:
+        """The gripper sides this move picks and places through; None leaves the choice to the mover."""
+        reach = self._action.reach
+        pick_through = reach.pick_through if isinstance(reach, ArmReach) else None
+        # A plate found in the jaws was picked some other way, unless the move was planned from the jaws.
+        picked_some_other_way = already_picked and isinstance(reach, ArmReach)
+        place_through = None if reach is None or picked_some_other_way else reach.place_through
+        return pick_through, place_through
+
+    async def _refuse_a_carry_the_arm_cannot_make(self) -> None:
+        """The arm cannot grip the labware at either end, or cannot set it down at the target the way it would land."""
+        mover = self._action.transporter
+        pick_through, place_through = self._sides(already_picked=False)
+        await refuse_a_carry_the_arm_cannot_make(
+            self._pipeline, mover, self._action.source, self._action.target, self._action.labware,
+            pick_through, place_through,
         )
 
     async def _actuate(self) -> None:
@@ -393,9 +466,25 @@ class ExecutableMoveAction(IMoveAction):
                 f"then retry; the place is not sent again."
             )
         self._refuse_before_anything_moves(source_too=not already_picked)
+        reach = self._action.reach
+        if isinstance(reach, PutDown) and not already_picked:
+            raise DeviceStateDivergenceError(
+                f"this move sets {self._action.labware.name} down from the jaws, but the jaws do not hold it. "
+                f"Say where it is, then retry.",
+                device_name=mover.name,
+            )
+        pick_through, place_through = self._sides(already_picked)
 
         if not already_picked:
-            await mover.refuse_unless_it_can_hold(self._action.labware, self._action.source.position_id)
+            await self._refuse_a_carry_the_arm_cannot_make()
+            # Both paths are asked before a site is prepared, so a path that cannot be had moves nothing.
+            paths = await paths_of_a_carry(
+                self._pipeline, mover, self._action.source, self._action.target, self._action.labware,
+                pick_through, place_through,
+            )
+            pick_path, place_path = paths.pick, paths.place
+            if pick_path is None or place_path is None:
+                raise RuntimeError(f"{mover.name} returned no path for one end of its move")
             self._fire(ActionEvent.MOVE_PREPARING)
             await self._action.source.prepare_for_pick(self._action.labware, mover)
             await self._action.target.prepare_for_place(self._action.labware, mover)
@@ -404,27 +493,31 @@ class ExecutableMoveAction(IMoveAction):
             try:
                 await pick_with_the_arm(
                     self._pipeline, mover, self._action.source, self._action.labware,
-                    self._sender(mover, "pick_at_coords", self._action.source),
+                    self._sender(mover, "pick_at_coords", self._action.source, pick_path), pick_path, pick_through,
                 )
             except CommandNotSavedError as not_saved:
                 raise MoveNotSavedError(str(not_saved)) from not_saved
+        else:
+            place_path = await path_of_a_reach(
+                self._pipeline, mover, self._action.target, self._action.labware, False, place_through,
+            )
         self._fire(ActionEvent.MOVE_PLACING)
         # A plate this action found already in the jaws was not put there by it, so a failed place leaves it there.
         picked_from = None if already_picked else self._action.source
         try:
             await place_with_the_arm(
                 self._pipeline, mover, self._action.target, self._action.labware, picked_from,
-                self._sender(mover, "place_at_coords", self._action.target),
+                self._sender(mover, "place_at_coords", self._action.target, place_path), place_path, place_through,
             )
         except CommandNotSavedError as not_saved:
             # The arm let go at the target; the record of it, or the target's own notice, is still owed.
             self._action.set_target_still_to_be_told(True)
             raise MoveNotSavedError(str(not_saved)) from not_saved
 
-    def _sender(self, mover: TransporterBase, command: str, site: Location) -> Sender:
+    def _sender(self, mover: TransporterBase, command: str, site: Location, path: ReachPath) -> Sender:
         return Sender(
-            record=self._pipeline.record_by_name(mover.name, command, reach_params(site.position_id)), checks=(),
-            execution_id=self._context.execution_id, events=None,
+            record=self._pipeline.record_by_name(mover.name, command, reach_record(site.position_id, path)), checks=(),
+            execution_id=self._owner.execution_id, events=None,
         )
 
     async def execute(self) -> None:
@@ -460,6 +553,10 @@ class ExecutableMoveAction(IMoveAction):
         return self._action.transporter
 
     @property
+    def reach(self) -> Reach | None:
+        return self._action.reach
+
+    @property
     def release_reservation_on_place(self) -> bool:
         return self._action.release_reservation_on_place
 
@@ -482,18 +579,23 @@ class ExecutableMoveAction(IMoveAction):
 
 
 class MoveAction(IMoveAction):
+    """One planned move. ``reach`` is the gripper sides the planner chose for it; a move made with none goes
+    through the mover's first teachpoint at each end."""
+
     def __init__(self,
                  labware: LabwareInstance,
                  source: Location,
                  target: Location,
                  transporter: TransporterBase,
                  onward_seats: Sequence[Location] = (),
-                 terminal_candidates: Sequence[Location] = ()):
+                 terminal_candidates: Sequence[Location] = (),
+                 reach: Reach | None = None):
         self._id = str(uuid.uuid4())
         self._labware = labware
         self._source = source
         self._target = target
         self._transporter = transporter
+        self._reach = reach
         self._release_reservation_on_place = True
         # The one reservation that is a plate arriving somewhere. The seats
         # and resting candidates below are options this route may not take.
@@ -555,6 +657,10 @@ class MoveAction(IMoveAction):
     @property
     def terminal_reservations(self) -> List[LocationReservation]:
         return list(self._terminal_reservations)
+
+    @property
+    def reach(self) -> Reach | None:
+        return self._reach
 
     @property
     def has_corridor_run(self) -> bool:
@@ -624,8 +730,8 @@ class MoveAction(IMoveAction):
 
     def executable(
         self,
-        status_manager: StatusManager,
-        context: ThreadExecutionContext,
+        status_publisher: IMoveStatusPublisher,
+        owner: MoveOwner,
         labware_location_service: ILabwareLocationService,
         command_pipeline: SystemCommandPipeline,
         slot_holder: IHoldsTheSourceSlot,
@@ -635,6 +741,6 @@ class MoveAction(IMoveAction):
         MoveAction (data) -> ExecutableMoveAction (execution-context bound).
         No AssignedMoveAction stage -- moves carry no labware-assignment slots."""
         return ExecutableMoveAction(
-            status_manager, context, self, labware_location_service, command_pipeline,
+            status_publisher, owner, self, labware_location_service, command_pipeline,
             slot_holder, pause_checkpoint=pause_checkpoint,
         )

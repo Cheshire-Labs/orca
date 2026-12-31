@@ -13,7 +13,7 @@ def registry_entry(
         "name": name,
         "topology_card": {
             "name": name, "declared_kind": type_name.lower(), "declared_interfaces": [],
-            "mounting_locations": list(position_ids), "declared_interfaces_are_class_defaults": False,
+            "mounting_locations": list(position_ids), "declared_interfaces_are_class_defaults": False, "allows_turned": False,
         },
         "connection_card": None,
         "is_client_connected": False,

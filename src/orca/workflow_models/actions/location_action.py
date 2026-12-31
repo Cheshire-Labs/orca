@@ -265,22 +265,17 @@ class LocationAction(ILabwareLocationObserver, ABC):
         ``set_residency_check``; without one, nothing counts as resident and
         this is the strict "our outputs have all left" test.
         """
-        return self._non_resident_outputs_removed(None)
+        return not self._outputs_still_leaving()
 
-    def _non_resident_outputs_removed(self, exclude_labware_id: str | None = None) -> bool:
-        """Drain predicate: resident labware (reused reagents,
+    def _outputs_still_leaving(self) -> List[LabwareInstance]:
+        """What the drain waits for. Resident labware (reused reagents,
         immovable, join-waiting stayers) never leaves, so it must not hold the
-        release open. ``exclude_labware_id`` is the acquisition REQUESTER's own
-        labware: it never blocks its own takeover -- granting the successor is
-        exactly the handoff that lets a staying-for-next-action plate proceed."""
+        release open."""
         check = self._residency_check
-        present = [
+        return [
             labware for labware in self.get_present_output_labware()
-            if labware.id != exclude_labware_id
+            if check is None or not check(labware.id)
         ]
-        if check is None:
-            return len(present) == 0
-        return all(check(labware.id) for labware in present)
 
     def release_when_drained(self, residency_check: ResidencyCheck | None) -> None:
         """The device mutex releases only when no non-resident
@@ -294,10 +289,10 @@ class LocationAction(ILabwareLocationObserver, ABC):
         action is complete and its placed-refresh gate is no longer relevant."""
         self.set_residency_check(residency_check)
         self._detach_observers()
-        if self._non_resident_outputs_removed(None):
+        if not self._outputs_still_leaving():
             self.reservation.release_reservation()
             return
-        self.reservation.mark_pending_drain(self._non_resident_outputs_removed)
+        self.reservation.mark_pending_drain(self._outputs_still_leaving)
 
     @property
     def all_labware_is_present(self) -> asyncio.Event:

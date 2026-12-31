@@ -41,6 +41,9 @@ _REAL_CALLBACK = ExecutingWorkflow._make_auto_spawn_callback
 _failures_left = [0]
 
 
+pytestmark = [pytest.mark.slow, pytest.mark.timeout(120)]
+
+
 def _a_spawn_that_fails_once(self: ExecutingWorkflow) -> AutoSpawnCallback:
     real = _REAL_CALLBACK(self)
     assert real is not None

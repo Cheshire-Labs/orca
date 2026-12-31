@@ -6,6 +6,7 @@ from typing import TypedDict
 
 from typing_extensions import Unpack
 
+from orca.modes.sim_pacing import DefaultSimSpeedup
 from orca.runtime.event_saves import EventSaves
 from orca.config import OrcaConfig
 from orca.runtime.global_variable_service import IGlobalVariableService
@@ -42,10 +43,9 @@ from orca.runtime.startup import (
     STALL_CHECK_INTERVAL_SECONDS,
     STALL_REQUIRED_STABLE_TICKS,
     ActivityServices,
-    DeviceConnections,
-    RuntimeSettings,
     build_runtime,
 )
+from orca.runtime.server_parts import DeviceConnections, RuntimeSettings
 from orca.runtime.store_factory import IRuntimeStoreFactory, default_package_root
 from orca.runtime.unsaved_record import IUnsavedRecordReporter, UnsavedRecordReporter
 from orca.runtime.startup import PackageSetupStoreFactory
@@ -64,7 +64,7 @@ class RuntimeOptions(TypedDict, total=False):
     event_bus: IEventBus | None
     stall_check_interval: float | None
     stall_required_stable_ticks: int
-    default_sim_speedup: float | None
+    default_sim_speedup: DefaultSimSpeedup
 
 
 class _SetupWith:
@@ -195,11 +195,16 @@ async def memory_runtime(
     gateway_registry: IGatewayRegistry | None = None,
     connection_source: IDeviceConnectionSource | None = None,
     gateway: DeviceGateway | None = None,
+    package_setup: IRuntimeStoreFactory | None = None,
     **options: Unpack[RuntimeOptions],
 ) -> SystemRuntime:
-    """A SystemRuntime built by `build_runtime`, not started; each service not passed is a fresh in-memory one."""
+    """A SystemRuntime built by `build_runtime`, not started; each service not passed is a fresh in-memory one.
+
+    ``package_setup`` is the setup files of the package ``system`` was built from; without it, the working folder's.
+    """
     injected = await memory_daemon_system(
         system,
+        package_setup=package_setup,
         incident_service=incident_service,
         execution_record_service=execution_record_service,
         access_config_service=access_config_service,
@@ -249,6 +254,7 @@ async def memory_daemon_system(
     gateway_registry: IGatewayRegistry | None = None,
     connection_source: IDeviceConnectionSource | None = None,
     gateway: DeviceGateway | None = None,
+    package_setup: IRuntimeStoreFactory | None = None,
     **options: Unpack[RuntimeOptions],
 ) -> InjectedSystem:
     """A runtime, not started, with the setup and activity stores it was built over, for `create_app(injected=...)`."""
@@ -269,7 +275,7 @@ async def memory_daemon_system(
         events=EphemeralEventStore(),
     )
     setup = _SetupWith(
-        PackageSetupStoreFactory(default_package_root(), default_client=BUILTIN_CLIENT),
+        package_setup or PackageSetupStoreFactory(default_package_root(), default_client=BUILTIN_CLIENT),
         access_config_service=access_config_service,
         move_defaults_service=move_defaults_service,
         grip_profile_service=grip_profile_service,
@@ -285,7 +291,7 @@ async def memory_daemon_system(
         connections=connections,
         event_bus=options.get("event_bus") or EventBus(),
         settings=RuntimeSettings(
-            default_sim_speedup=options.get("default_sim_speedup"),
+            default_sim_speedup=options.get("default_sim_speedup") or DefaultSimSpeedup(None),
             start_timeout=START_TIMEOUT_SECONDS,
             stall_check_interval=options.get("stall_check_interval", STALL_CHECK_INTERVAL_SECONDS),
             stall_required_stable_ticks=options.get("stall_required_stable_ticks", STALL_REQUIRED_STABLE_TICKS),

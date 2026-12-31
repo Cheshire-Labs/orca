@@ -21,8 +21,8 @@ from orca.modes.run_modes import WorkflowRunMode
 import pytest
 
 from tests.gateway._operator_command import run_operator_command
-from orca.gateway.operator_commands import ENGINE_ONLY_WORLD_COMMANDS, EngineOnlyCommandError
-from orca.gateway.registry.snapshot import DeviceSnapshot
+from orca.runtime.operator.commands import ENGINE_ONLY_WORLD_COMMANDS, EngineOnlyCommandError
+from orca.device_commands.snapshot import DeviceSnapshot
 from tests.gateway.mode_doubles import unseeded_await
 from tests.gateway_parts import gateway_with
 

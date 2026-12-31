@@ -19,7 +19,7 @@ import pytest
 
 from tests.test_helpers import execution_outcome
 
-from tests.example_builds import build_plr
+from tests.example_builds import package_setup_stores, build_plr
 from tests.thread_recorder import ThreadRecorder
 from orca.modes.run_modes import WorkflowRunMode, current_run_mode
 from tests.memory_activity import close_memory_activity, memory_runtime
@@ -34,7 +34,7 @@ class PlrRunResult:
 
 async def _run_plr_with_a_recorder() -> PlrRunResult:
     plr = await build_plr()
-    runtime = await memory_runtime(plr.system, event_bus=plr.event_bus)
+    runtime = await memory_runtime(plr.system, event_bus=plr.event_bus, package_setup=package_setup_stores("examples.pylabrobot_example"))
     recorder = ThreadRecorder()
     runtime.register_plugin(recorder)
 
@@ -206,7 +206,7 @@ class TestPlrCommandRecording:
         the_real_device_path().simulate_with("liquid_handler", recorder)
         plr = await build_plr()
 
-        runtime = await memory_runtime(plr.system, event_bus=plr.event_bus)
+        runtime = await memory_runtime(plr.system, event_bus=plr.event_bus, package_setup=package_setup_stores("examples.pylabrobot_example"))
         await runtime.start()
         # `runtime.start()` does not walk LiquidHandler decks; the lazy
         # seam fires on first execution entry. Seed `current_run_mode`
@@ -216,7 +216,7 @@ class TestPlrCommandRecording:
         # the bring-up walk off; this test's explicit `recorder.initialize()`
         # still controls the timing of the first driver init.
         current_run_mode.set(WorkflowRunMode.CHECK_RUN)
-        await runtime.system.ensure_runtime_initialized()
+        await runtime.system.device_bring_up.ensure_runtime_initialized()
         await recorder.initialize()
         submission = await runtime.submit(plr.workflow, mode=WorkflowRunMode.CHECK_RUN)
         await execution_outcome(runtime, submission, timeout=300.0)

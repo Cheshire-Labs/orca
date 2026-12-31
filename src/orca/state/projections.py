@@ -21,6 +21,7 @@ from orca.state.records import (
     Dispense96Details,
     InitialStateDetails,
     ObservationGapCause,
+    any_lost_work,
     ObservationGapDetails,
     OperationRecord,
     SetTipStateDetails,
@@ -387,18 +388,6 @@ def contents_provenance(
     return Provenance.STALE
 
 
-# Listed rather than derived: a cause missing from this set is refused, and
-# refusing costs a person a count while admitting one wrongly can drive a head
-# at a position the record calls empty.
-_GAPS_A_HAND_COULD_HAVE_FILLED = frozenset({
-    ObservationGapCause.RUNTIME_RESTART,
-    ObservationGapCause.DEVICE_RECONNECT,
-    ObservationGapCause.ERROR_PAUSE,
-    ObservationGapCause.OPERATOR_CONTRADICTED,
-    ObservationGapCause.MODE_SWITCHED,
-})
-
-
 def went_unobserved(
     ops: list[OperationRecord], labware_name: str,
 ) -> bool:
@@ -418,7 +407,7 @@ def went_unobserved(
     if not has_contents_baseline(ops, labware_name):
         return False
     standing = unsettled_gaps(ops, labware_name)
-    return bool(standing) and standing <= _GAPS_A_HAND_COULD_HAVE_FILLED
+    return bool(standing) and not any_lost_work(standing)
 
 
 def latest_driver_report(

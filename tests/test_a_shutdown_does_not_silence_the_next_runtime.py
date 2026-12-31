@@ -11,7 +11,7 @@ a runtime's own listener and clear a slot it no longer owns.
 """
 
 from tests.gateway_parts import gateway_parts
-from orca.gateway.device_fault import DeviceFault
+from orca.device_commands.device_fault import DeviceFault
 
 
 class FakeRuntime:

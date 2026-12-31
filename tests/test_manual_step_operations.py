@@ -1,6 +1,6 @@
 """Operation-level tests for the manual-step surface.
 
-`ConfirmManualStepOperation` maps the runtime's KeyError to a not-found
+`ConfirmManualStepOperation` answers the runtime's ManualStepNotFoundError as a not-found
 OperationError carrying step_id + execution_id in extras;
 `ListPendingManualStepsOperation` projects PendingManualStepRecord into
 the wire DTO and only raises not-found when a specific (unknown) execution
@@ -12,7 +12,8 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
-from orca.operations.protocol import OperationError
+from tests.operation_answers import answered
+from orca.runtime.errors import ExecutionNotFoundError, ManualStepNotFoundError
 from orca.operations.manual_step import (
     ConfirmManualStepOperation,
     ListPendingManualStepsOperation,
@@ -44,7 +45,7 @@ class _FakeRuntime:
         self, execution_id: str | None = None,
     ) -> list[PendingManualStepRecord]:
         if self._list_raises:
-            raise KeyError(execution_id)
+            raise ExecutionNotFoundError(str(execution_id))
         if execution_id is None:
             return self._records
         return [r for r in self._records if r.execution_id == execution_id]
@@ -55,7 +56,7 @@ class _FakeRuntime:
     ) -> None:
         assert confirm, "the facade is @dangerous and refuses without confirm"
         if self._confirm_raises:
-            raise KeyError(step_id)
+            raise ManualStepNotFoundError(execution_id, step_id)
         self.confirmed = (execution_id, step_id)
 
     def to_mock(self) -> ISystemRuntime:
@@ -95,7 +96,7 @@ class TestConfirmManualStepOperation:
     async def test_not_found_maps_to_not_found_error(self) -> None:
         runtime = _FakeRuntime(confirm_raises=True)
         op = ConfirmManualStepOperation(runtime=runtime.to_mock())
-        with pytest.raises(OperationError) as excinfo:
+        with answered() as excinfo:
             await op.run(
                 ConfirmManualStepRequest(
                     execution_id="exec-a", step_id="manual_step-zzzz",
@@ -126,6 +127,6 @@ class TestListPendingManualStepsOperation:
     async def test_unknown_execution_maps_to_not_found(self) -> None:
         runtime = _FakeRuntime(list_raises=True)
         op = ListPendingManualStepsOperation(runtime=runtime.to_mock())
-        with pytest.raises(OperationError) as excinfo:
+        with answered() as excinfo:
             await op.run(ListPendingManualStepsRequest(execution_id="nope"))
         assert excinfo.value.http_status == 404

@@ -19,7 +19,7 @@ import pytest
 from orca.runtime.store_factory import IRuntimeStoreFactory
 from cheshire_drivers.device_setup import BUILTIN_CLIENT
 from orca.runtime.startup import PackageSetupStoreFactory
-from orca.sdk.build import Topology
+from orca.runtime.system_build import Topology
 from orca.sdk.package import build_system
 from orca.variables import (
     IVariableResolver,

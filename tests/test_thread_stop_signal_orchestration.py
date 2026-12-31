@@ -55,7 +55,7 @@ def _bare_thread_in_running_state() -> ExecutingLabwareThread:
     et._move_action = None
     et._capacity_precheck_callback = None
     et._work_finished_hook = None
-    et._completed_methods = []
+    et._methods_done_with = []
     et._assigned_method = None
     et._bound_to_bring_labware_to = None
     et._thread_incident_declarer = None

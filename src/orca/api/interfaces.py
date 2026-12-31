@@ -7,7 +7,8 @@ from typing import Generic, Protocol, TypeVar
 from fastapi import WebSocket
 from fastapi.params import Depends
 
-from orca.gateway.device_command_runner import IDeviceCommandRunner
+from orca.runtime.operator.runner import IOperatorDeviceCommands
+from orca.modes.sim_pacing import DefaultSimSpeedup
 from orca.operations.wire_models import TopologySourceResponse
 from orca.operations.binding import BoundOperation, RunnableOperation
 from orca.operations.audit import IAuditLog
@@ -58,12 +59,16 @@ class IApiContext(Protocol):
 
     def event_log(self) -> IEventLog: ...
 
-    def device_commands(self) -> IDeviceCommandRunner:
+    def device_commands(self) -> IOperatorDeviceCommands:
         """The one path an operator's device command takes on this server."""
         ...
 
     def runtime_holder(self) -> IRuntimeHolder:
         """What builds, rebuilds and unloads this server's runtime."""
+        ...
+
+    def default_sim_speedup(self) -> DefaultSimSpeedup:
+        """This server's default sim speed-up: the one object its gateway and every runtime it builds read."""
         ...
 
     async def package_revision(self) -> str | None:

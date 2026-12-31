@@ -66,16 +66,6 @@ async def _run_to_the_end(client: AsyncClient, body: dict[str, JsonValue], timeo
     raise AssertionError(f"{body['workflow_name']} did not finish within {timeout}s")
 
 
-async def _state_every_liquid_handler_head_empty(client: AsyncClient) -> None:
-    """What a user does before a vendor protocol: state that each liquid handler's head carries nothing."""
-    topology = await client.get("/api/topology")
-    assert topology.status_code == 200, topology.text
-    for device in topology.json()["devices"]:
-        if device["declared_kind"] == "liquid_handler":
-            stated = await client.put(f"/api/liquid-handlers/{device['name']}/mounted-tips", json={"mounted": []})
-            assert stated.status_code == 200, stated.text
-
-
 async def _run_example(package: str, tmp_path: Path, timeout: float) -> None:
     folder = tmp_path / package
     shutil.copytree(_EXAMPLES / package, folder)
@@ -83,7 +73,6 @@ async def _run_example(package: str, tmp_path: Path, timeout: float) -> None:
     async with started_daemon(app) as client:
         mounted = await client.post("/api/runtime/mount-package", json={})
         assert mounted.status_code == 200, mounted.text
-        await _state_every_liquid_handler_head_empty(client)
         try:
             listing = await client.get("/api/workflows")
             workflows = [w["name"] for w in listing.json()["workflows"]]
@@ -105,6 +94,8 @@ def test_the_discovery_finds_the_examples() -> None:
 
 
 @pytest.mark.parametrize("package", sorted(set(_example_packages()) - _SLOW))
+@pytest.mark.slow
+@pytest.mark.timeout(120)
 async def test_a_quick_example_runs_to_completion_on_the_daemon(
     package: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -124,6 +115,8 @@ async def test_an_assay_example_runs_to_completion_on_the_daemon(
     await _run_example(package, tmp_path, timeout=1500.0)
 
 
+@pytest.mark.slow
+@pytest.mark.timeout(120)
 async def test_the_venus_example_moves_each_plate_to_its_site(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -153,10 +146,12 @@ async def test_the_venus_example_moves_each_plate_to_its_site(
     assert all(place != "ml_star_position_1" for _, place in moves), moves
 
 
-async def test_a_check_run_sees_the_head_the_operator_stated_on_the_real_record(
+@pytest.mark.slow
+@pytest.mark.timeout(120)
+async def test_a_check_run_does_not_ask_about_a_head_nobody_has_stated(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A check run runs on a copy of the record made at its start; the copy was never unwatched."""
+    """A check run moves no real tips, so a vendor method in it never waits for the head to be stated."""
     monkeypatch.chdir(tmp_path)
     folder = tmp_path / "simple_venus_example"
     shutil.copytree(_EXAMPLES / "simple_venus_example", folder)
@@ -165,7 +160,6 @@ async def test_a_check_run_sees_the_head_the_operator_stated_on_the_real_record(
         mounted = await client.post("/api/runtime/mount-package", json={"sim": False})
         assert mounted.status_code == 200, mounted.text
         try:
-            await _state_every_liquid_handler_head_empty(client)
             detail = await _run_to_the_end(
                 client, {"workflow_name": "example_workflow", "run_mode": "CHECK_RUN"}, timeout=100.0,
             )

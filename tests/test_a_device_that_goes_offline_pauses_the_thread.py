@@ -29,7 +29,7 @@ from orca.resource_models.transporter import Transporter
 from orca.runtime.execution_record import ExecutionState
 from orca.runtime.status_models import ThreadSnapshot
 from orca.runtime.system_runtime import SystemRuntime
-from orca.sdk.build import Topology
+from orca.runtime.system_build import Topology
 from orca.sdk.labware import PlateTemplate, TipRackTemplate
 from orca.spawn import DISPENSE, LEAVE_IN_PLACE, REUSE_EXISTING
 from orca.workflow_models.action_context import ActionContext
@@ -225,7 +225,7 @@ async def _bench(
 
 
 def _is_waiting_for_a_decision(thread: ThreadSnapshot) -> bool:
-    return thread.status == "PAUSED" and thread.pause_reason == "error" and "DeviceOfflineError" in (thread.pause_message or "")
+    return thread.status == "PAUSED" and thread.pause_reason == "error" and "CommandLostError" in (thread.pause_message or "")
 
 
 async def test_an_arm_that_drops_during_its_move_pauses_the_thread() -> None:

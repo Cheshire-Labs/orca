@@ -17,7 +17,7 @@ from pathlib import Path
 from typing import cast
 
 import psutil
-from pydantic import BaseModel
+from pydantic import BaseModel, ValidationError
 
 
 def _daemon_home() -> Path:
@@ -86,11 +86,11 @@ def read_pid_file(path: Path = PID_FILE_PATH) -> DaemonInfo | None:
         return None
     try:
         raw = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError):
         return None
     try:
         return DaemonInfo.model_validate(raw)
-    except Exception:  # pydantic ValidationError: treat as corrupt
+    except ValidationError:
         return None
 
 

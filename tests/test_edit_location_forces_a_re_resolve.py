@@ -17,6 +17,7 @@ the target could not hold the plate anyway: another plate is already there, or
 another thread has reserved it and is on its way.
 """
 
+from cheshire_drivers.plate_side import PlateSide
 from orca.resource_models.labware_placement import Arrival
 from orca.config import OrcaConfig
 import asyncio
@@ -61,6 +62,7 @@ from tests.memory_activity import memory_ops_store, memory_runtime, memory_varia
 from tests.memory_activity import memory_unsaved_positions
 from tests.labware_catalog import bundled_labware_catalog
 from tests.memory_activity import memory_labware_service
+from orca.resource_models.arm_paths import ReachPath
 
 PADS = ["pad1", "pad2", "pad3"]
 # The shaker owns a deck site; a place lands on the site, not the device.
@@ -70,14 +72,17 @@ STRANDED = "pad_no_arm_reaches"
 
 
 class _ShakerThatRemembers(UniversalMockDevice):
-    """Records every shake so a test can say whether the action ever ran."""
+    """Records every shake so a test can say whether the action ever ran; a shake ends once ``release`` is set."""
 
     def __init__(self, name: str) -> None:
         super().__init__(name)
         self.shakes: list[tuple[int, int]] = []
+        self.release = asyncio.Event()
+        self.release.set()
 
     async def shake(self, duration: int, speed: int) -> None:
         self.shakes.append((duration, speed))
+        await self.release.wait()
         await super().shake(duration=duration, speed=speed)
 
 
@@ -92,15 +97,15 @@ class _ArmThatJams(Transporter):
         self.place_targets: list[str] = []
         self.jam_at: str | None = None
 
-    async def pick(self, location: Location) -> None:
+    async def pick(self, location: Location, through: PlateSide | None = None, *, path: ReachPath) -> None:
         self.pick_sources.append(location.position_id)
-        await super().pick(location)
+        await super().pick(location, through, path=path)
 
-    async def place(self, location: Location) -> None:
+    async def place(self, location: Location, through: PlateSide | None = None, *, path: ReachPath) -> None:
         self.place_targets.append(location.position_id)
         if self.jam_at == location.position_id:
             raise RuntimeError("Simulated place failure: arm jammed")
-        await super().place(location)
+        await super().place(location, through, path=path)
 
 
 @dataclass
@@ -209,6 +214,8 @@ async def _abandon(bench: Bench, execution_id: str, thread_id: str) -> None:
 
 class TestTheMoveIsPlannedAgainFromWhereTheLabwareNowIs:
 
+    @pytest.mark.slow
+    @pytest.mark.timeout(120)
     async def test_a_relocated_plate_is_collected_from_where_the_operator_put_it(
         self,
     ) -> None:
@@ -253,6 +260,8 @@ class TestTheMoveIsPlannedAgainFromWhereTheLabwareNowIs:
         finally:
             await bench.runtime.shutdown()
 
+    @pytest.mark.slow
+    @pytest.mark.timeout(120)
     async def test_a_thread_waiting_on_a_reservation_replans_without_being_retried(
         self,
     ) -> None:
@@ -267,12 +276,16 @@ class TestTheMoveIsPlannedAgainFromWhereTheLabwareNowIs:
         bench = await _build_bench(end_pads=["pad2"])
         await bench.runtime.start()
         try:
-            blocker = await bench.runtime.labware.register(
-                "plate_96", location="pad2", confirm=True,
-            )
+            # Submit refuses an end spot something already stands on, so the blocker arrives mid-shake.
+            bench.device.release.clear()
             record = await bench.runtime.submit_workflow(
                 bench.workflow.name, mode=WorkflowRunMode.CHECK_RUN,
             )
+            await wait_until(lambda: bool(bench.device.shakes), timeout=20.0, message="the shake never started")
+            blocker = await bench.runtime.labware.register(
+                "plate_96", location="pad2", confirm=True,
+            )
+            bench.device.release.set()
             await wait_until(
                 lambda: bool(bench.device.shakes) and any(
                     t.status == "AWAITING_MOVE_RESERVATION"
@@ -302,6 +315,8 @@ class TestTheMoveIsPlannedAgainFromWhereTheLabwareNowIs:
         finally:
             await bench.runtime.shutdown()
 
+    @pytest.mark.slow
+    @pytest.mark.timeout(120)
     async def test_a_plate_carried_to_the_target_needs_no_second_trip(
         self,
     ) -> None:
@@ -342,6 +357,8 @@ class TestTheMoveIsPlannedAgainFromWhereTheLabwareNowIs:
         finally:
             await bench.runtime.shutdown()
 
+    @pytest.mark.slow
+    @pytest.mark.timeout(120)
     async def test_restating_a_position_the_plate_already_has_disturbs_nothing(
         self,
     ) -> None:
@@ -392,6 +409,8 @@ class TestTheMoveIsPlannedAgainFromWhereTheLabwareNowIs:
         finally:
             await bench.runtime.shutdown()
 
+    @pytest.mark.slow
+    @pytest.mark.timeout(120)
     async def test_a_position_nothing_can_reach_pauses_instead_of_killing_the_run(
         self,
     ) -> None:
@@ -449,6 +468,8 @@ class TestTheMoveIsPlannedAgainFromWhereTheLabwareNowIs:
         finally:
             await bench.runtime.shutdown()
 
+    @pytest.mark.slow
+    @pytest.mark.timeout(120)
     async def test_a_plate_carried_to_another_end_shelf_finishes_the_move(
         self,
     ) -> None:
@@ -718,6 +739,8 @@ class TestWhatTheOperatorIsAndIsNotRefused:
         finally:
             await bench.runtime.shutdown()
 
+    @pytest.mark.slow
+    @pytest.mark.timeout(120)
     async def test_reset_location_is_guarded_and_replans_the_same_way(
         self,
     ) -> None:

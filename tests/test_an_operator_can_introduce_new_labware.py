@@ -35,7 +35,7 @@ from orca.resource_models.labware_catalog_protocol import LabwareNotFound
 from orca.resource_models.labware import LabwareInstance, instance_name_for
 from orca.runtime.labware_service import LabwareService
 from orca.runtime.labware_store import InMemoryLabwareStore
-from orca.sdk.build import Topology
+from orca.runtime.system_build import Topology
 from orca.sdk.labware import PlateTemplate
 from orca.workflow_models.action_context import ActionContext
 from orca.workflow_models.method_context import MethodContext

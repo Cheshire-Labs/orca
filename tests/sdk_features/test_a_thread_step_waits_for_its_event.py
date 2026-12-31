@@ -20,7 +20,7 @@ from tests.sdk_features.kit import (
 )
 from tests.test_helpers import let_the_loop_run, wait_until
 
-pytestmark = [pytest.mark.asyncio, pytest.mark.timeout(120)]
+pytestmark = [pytest.mark.asyncio, pytest.mark.timeout(120), pytest.mark.slow]
 
 
 async def test_the_thread_continues_only_after_the_event() -> None:

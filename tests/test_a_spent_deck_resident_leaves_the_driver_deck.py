@@ -17,6 +17,7 @@ tests/test_a_depleted_receiver_hands_off.py; this file is the deck-site one
 because only a real deck has a driver world to disagree with.
 """
 
+import pytest
 from orca.events.event_bus import EventBus
 import orca.orca as orca
 from cheshire_drivers import CartesianCoordinates as C
@@ -28,7 +29,7 @@ from orca.resource_models.sharing import GroupSharing, SubmissionBatching
 from orca.resource_models.transporter import Transporter
 from orca.workflow_models.labware_group import LabwareGroup, LabwareGroupMember
 from orca.modes.run_modes import WorkflowRunMode
-from orca.sdk.build import SystemBuild, Topology
+from orca.runtime.system_build import SystemBuild, Topology
 from orca.sdk.labware import PlateTemplate
 from orca.spawn import DISPENSE, LEAVE_IN_PLACE, REUSE_EXISTING
 from orca.state.records import DeclaredTracking
@@ -50,6 +51,9 @@ _DECK_CONFIG = DeckLayoutConfig(
 )
 _RESERVOIR_SITE = "lh/carrier-25-0"
 _ARM_DECK_ENTRY = "lh/carrier-7-2"
+
+
+pytestmark = [pytest.mark.slow, pytest.mark.timeout(120)]
 
 
 class _OneDrawEach:

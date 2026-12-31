@@ -7,6 +7,7 @@ register) work against either.
 Read verbs: list, catalog, where, history, journey.
 Operator-override verbs: edit-location, edit-barcode, reset-location, register,
 carry, carry-normally, load-run.
+Device verb: move.
 
 ``list`` and ``catalog`` are intentionally distinct nouns:
 - ``list`` (local-only) enumerates runtime labware INSTANCES tracked
@@ -21,11 +22,13 @@ import sys
 
 import typer
 from cheshire_drivers.move_parameters import MoveParameterField, MoveParameterPatch
+from cheshire_drivers.plate_side import PlateSide
 from pydantic import JsonValue, TypeAdapter, ValidationError
 
 from orca.cli import output
 from orca.cli.backend import get_client
 from orca.cli.control_plane import IControlPlaneClient
+from orca.cli.plate_side import plate_side_option
 from orca.operations.labware_models import JourneyMove
 from orca.operations.run_loading_models import LoadRunLabwareRequest, RunLabwareItem
 from orca.operations.labware_models import LabwareSnapshotModel
@@ -46,6 +49,10 @@ def _stdin_is_tty() -> bool:
 def _each_item(values: list[str]) -> list[str]:
     """Every value of a repeatable option, a comma-separated one counting as several."""
     return [item.strip() for value in values for item in value.split(",") if item.strip()]
+
+
+def _side(held_by: str | None) -> PlateSide | None:
+    return None if held_by is None else plate_side_option(held_by)
 
 
 def _resolve_labware_id_or_passthrough(
@@ -366,6 +373,16 @@ def edit_location(
         ..., help="Labware id (full or 4+ char prefix).",
     ),
     location: str = typer.Argument(...),
+    turned: bool | None = typer.Option(
+        None, "--turned/--not-turned",
+        help="For a site: whether the plate sits there half a turn from the site's reference way. Left out, it is "
+             "not turned. A gripper position refuses it.",
+    ),
+    held_by: str | None = typer.Option(
+        None, "--held-by",
+        help="For a mover's gripper position: the plate side the gripper holds (ROW_A, ROW_LAST, COLUMN_1 or "
+             "COLUMN_LAST). Left out, it is COLUMN_1. A site refuses it.",
+    ),
     reason: str = typer.Option(
         ..., "--reason", help="Why (audit trail).",
     ),
@@ -380,8 +397,37 @@ def edit_location(
     """
     client = get_client()
     resolved = _resolve_labware_id_or_passthrough(client, labware_id)
-    client.labware_edit_location(resolved, location, reason)
+    client.labware_edit_location(resolved, location, reason, turned, _side(held_by))
     output.info(f"labware [cyan]{resolved[:8]}[/cyan] -> location '{location}'")
+
+
+@app.command("move")
+def move(
+    labware_id: str = typer.Argument(
+        ..., help="Labware id (full or 4+ char prefix).",
+    ),
+    location: str = typer.Argument(..., help="The position to carry it to."),
+    turned: bool | None = typer.Option(
+        None, "--turned/--not-turned",
+        help="Whether the plate must land there half a turn from the position's reference way. Left out, it "
+             "lands either way the position allows.",
+    ),
+    reason: str | None = typer.Option(None, "--reason", help="Why (audit trail)."),
+) -> None:
+    """Carry labware to a position along the route graph, each hop by the mover that serves it.
+
+    Every mover on the route is held until the move ends. Refused before anything
+    moves when no route reaches the position, a position on the route is
+    occupied or reserved, or a mover or device on it is busy. A hop that fails
+    leaves the labware where it stopped and says where.
+    """
+    client = get_client()
+    resolved = _resolve_labware_id_or_passthrough(client, labware_id)
+    moved = client.labware_move(resolved, location, reason, turned)
+    output.info(
+        f"labware [cyan]{resolved[:8]}[/cyan] moved along {' -> '.join(moved.path)} "
+        f"by {', '.join(dict.fromkeys(moved.movers))}"
+    )
 
 
 @app.command("carry")
@@ -394,6 +440,7 @@ def carry(
     z_above: float | None = typer.Option(None, "--z-above"),
     grasp_offset: float | None = typer.Option(None, "--grasp-offset"),
     resource_width: float | None = typer.Option(None, "--resource-width"),
+    resource_length: float | None = typer.Option(None, "--resource-length"),
     resource_height: float | None = typer.Option(None, "--resource-height"),
     travel_margin: float | None = typer.Option(None, "--travel-margin"),
     jaw_opening: float | None = typer.Option(None, "--jaw-opening"),
@@ -422,6 +469,7 @@ def carry(
             "z_above": z_above,
             "grasp_offset": grasp_offset,
             "resource_width": resource_width,
+            "resource_length": resource_length,
             "resource_height": resource_height,
             "travel_margin": travel_margin,
             "jaw_opening": jaw_opening,
@@ -510,6 +558,16 @@ def reset_location(
         ..., help="Labware id (full or 4+ char prefix).",
     ),
     location: str = typer.Argument(...),
+    turned: bool | None = typer.Option(
+        None, "--turned/--not-turned",
+        help="For a site: whether the plate sits there half a turn from the site's reference way. Left out, it is "
+             "not turned. A gripper position refuses it.",
+    ),
+    held_by: str | None = typer.Option(
+        None, "--held-by",
+        help="For a mover's gripper position: the plate side the gripper holds (ROW_A, ROW_LAST, COLUMN_1 or "
+             "COLUMN_LAST). Left out, it is COLUMN_1. A site refuses it.",
+    ),
     reason: str = typer.Option(
         ..., "--reason", help="Why (audit trail).",
     ),
@@ -521,7 +579,7 @@ def reset_location(
     """
     client = get_client()
     resolved = _resolve_labware_id_or_passthrough(client, labware_id)
-    client.labware_reset_location(resolved, location, reason)
+    client.labware_reset_location(resolved, location, reason, turned, _side(held_by))
     output.info(f"labware [cyan]{resolved[:8]}[/cyan] reset to '{location}'")
 
 
@@ -537,6 +595,16 @@ def register(
     ),
     barcode: str = typer.Option("", "--barcode"),
     location: str = typer.Option("", "--location"),
+    turned: bool | None = typer.Option(
+        None, "--turned/--not-turned",
+        help="For a site: whether the plate sits there half a turn from the site's reference way. Left out, it is "
+             "not turned. A gripper position refuses it.",
+    ),
+    held_by: str | None = typer.Option(
+        None, "--held-by",
+        help="For a mover's gripper position: the plate side the gripper holds (ROW_A, ROW_LAST, COLUMN_1 or "
+             "COLUMN_LAST). Left out, it is COLUMN_1. A site refuses it.",
+    ),
     reason: str | None = typer.Option(
         None, "--reason", help="Why, for the audit trail.",
     ),
@@ -559,6 +627,8 @@ def register(
         barcode=barcode or None,
         location=location or None,
         reason=reason,
+        turned=turned,
+        held_by=_side(held_by),
     )
     if output.get_mode().value == "json":
         output.emit_json(snap.model_dump(mode="json"))
@@ -846,7 +916,7 @@ def clear_all(
         None, "--reason", help="Why, for the audit trail.",
     ),
 ) -> None:
-    """Panic button: clear EVERY labware in the runtime, deck residents included.
+    """Panic button: clear EVERY labware, deck residents included. With no runtime built, clears every saved position.
 
     Prompts for confirmation on an interactive TTY since clear-all is
     catastrophic on misfire. On a non-TTY (CI, scripts, piped stdin)

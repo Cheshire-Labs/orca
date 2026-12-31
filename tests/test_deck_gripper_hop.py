@@ -18,6 +18,7 @@ reason, and that defence is unavailable here.
 
 from orca.events.event_bus import EventBus
 import pytest
+from cheshire_drivers.plate_side import PlateOrientation, PlateSide
 
 import orca.orca as orca
 from orca.spawn import DISPENSE
@@ -40,8 +41,8 @@ from orca.resource_models.transporter import Transporter
 from orca.resource_models.transporter_base import TransporterBase
 from orca.modes.run_modes import WorkflowRunMode
 from orca.runtime.system_runtime import SystemRuntime
-from orca.sdk.build import SystemBuild, Topology
-from orca.system.system_interface import DeckReconcileConflict
+from orca.runtime.system_build import SystemBuild, Topology
+from orca.system.deck_reconcile import DeckReconcileConflict
 from orca.sdk.labware import PlateTemplate
 from orca.workflow_models.status_enums import FailurePolicy
 from tests.mock import EXTERNAL_MOVER
@@ -49,9 +50,10 @@ from tests.test_helpers import run_to_quiescence
 from tests.setup_package import package_stores, write_deck_layouts, write_teachpoints
 from tests.setup_package import with_teachpoints, with_deck_layouts
 from tests.memory_activity import memory_ops_store, memory_runtime
-from orca.gateway.controller.exceptions import CommandExecutionError
+from orca.device_commands.exceptions import CommandExecutionError
 from tests.real_device_path import the_real_device_path
 from tests.recording_handler import RecordingHandler
+from tests.arm_reach import pick_by_its_own_path, place_by_its_own_path
 
 # The system build must reach every position these runs touch.
 pytestmark = pytest.mark.positions_bound_by_the_build
@@ -145,8 +147,8 @@ async def build_single_plate_system(
 async def pick_and_record(build, gripper, source, labware) -> None:
     """What a move does: pick, then record the plate in the jaws through the
     placement chokepoint. The mover reads that record and never writes it."""
-    await gripper.pick(source)
-    await build.system.labware_placer.picked_up(labware, gripper.gripper_location)
+    await pick_by_its_own_path(gripper, source)
+    await build.system.labware_placer.picked_up(labware, gripper.gripper_location, orientation=PlateOrientation.in_a_gripper(PlateSide.COLUMN_1))
 
 
 async def run_single_plate(
@@ -415,13 +417,13 @@ class TestFailedPlaceKeepsWhatTheRetryNeeds:
         await pick_and_record(build, gripper, source, labware)
 
         with pytest.raises(CommandExecutionError, match="transient gripper fault"):
-            await gripper.place(target)
+            await place_by_its_own_path(gripper, target)
 
         assert gripper.labware is labware, (
             "a failed place leaves the plate in the jaws; the engine must keep modelling it")
 
         await the_real_device_path().gateway.controller.clear_fault("lh")
-        await gripper.place(target)
+        await place_by_its_own_path(gripper, target)
 
         moves = [c for c in recorder.calls if c.method == "move_plate"]
         assert len(moves) == 2, f"the failed attempt and the retry both issue; got {moves}"
@@ -449,9 +451,46 @@ class TestFailedPlaceKeepsWhatTheRetryNeeds:
         gripper._picked_from = None
 
         with pytest.raises(ValueError, match="picked from"):
-            await gripper.place(target)
+            await place_by_its_own_path(gripper, target)
         assert not [c for c in recorder.calls if c.method == "move_plate"], (
             "no move_plate may be issued without a source position")
+
+
+class TestTheDeckKeepsAPlateItsGripperHasMovedUntilTheRecordSetsItDown:
+    """Between the gripper's move and the record of it, the plate is in the jaws on record. A reader of the deck
+    then must still find it, at the site the move began at; once the record sets it down, at the site it went to."""
+
+    @staticmethod
+    async def _names_by_site(build: SystemBuild, lh: LiquidHandler) -> dict[str, tuple[str | None, int | None]]:
+        projection = await build.system.deck_reconcile.lh_deck_projection(
+            build.system.system_map.get_resource_location(lh.name),
+        )
+        assert projection is not None
+        return {entry.name: (entry.parent_id, entry.site_index) for entry in projection[1]}
+
+    @pytest.mark.asyncio
+    async def test_the_plate_is_on_the_deck_before_and_after_the_record_of_the_move(self) -> None:
+        build = await build_single_plate_system(RecordingHandler())
+        lh = next(d for d in build.system.devices if isinstance(d, LiquidHandler))
+        gripper = lh.gripper
+        assert gripper is not None
+        labware = await build.system.get_labware_template("sample_plate").create_instance()
+        await labware.enter_record(build.system.labware_contents)
+        source = build.system.system_map.get_location(f"lh/{ARM_TAUGHT_SITE}")
+        target = build.system.system_map.get_location(f"lh/{WORKING_SLOT}")
+        source.initialize_labware(labware)
+        before = await self._names_by_site(build, lh)
+        await pick_and_record(build, gripper, source, labware)
+
+        await place_by_its_own_path(gripper, target)
+        moved_not_yet_recorded = await self._names_by_site(build, lh)
+        await build.system.labware_placer.set_down(
+            labware, target, gripper.gripper_location, orientation=PlateOrientation.at_a_site(turned=False),
+        )
+        recorded = await self._names_by_site(build, lh)
+
+        assert moved_not_yet_recorded[labware.name] == before[labware.name]
+        assert recorded[labware.name] != before[labware.name]
 
 
 class TestPanicButtonReachesADeviceOwnedGripper:
@@ -526,7 +565,7 @@ class TestReconcileWhenThereIsNoSiteToDeclareAHeldPlateAt:
 
         device_loc = build.system.system_map.get_location("lh")
         with caplog.at_level("WARNING", logger="orca"):
-            await build.system.reconcile_lh_deck_occupancy(device_loc)
+            await build.system.deck_reconcile.reconcile_lh_deck_occupancy(device_loc)
 
         assert any("gripper is holding" in r.getMessage() for r in caplog.records), (
             "a reconcile that drops a held plate from the driver world must at "
@@ -542,8 +581,8 @@ class TestReconcileWhenThereIsNoSiteToDeclareAHeldPlateAt:
         gripper._picked_from = None
 
         seen: list[DeckReconcileConflict] = []
-        build.system.add_deck_reconcile_conflict_listener(seen.append)
-        await build.system.reconcile_lh_deck_occupancy(
+        build.system.deck_reconcile.add_deck_reconcile_conflict_listener(seen.append)
+        await build.system.deck_reconcile.reconcile_lh_deck_occupancy(
             build.system.system_map.get_location("lh")
         )
 
@@ -562,8 +601,8 @@ class TestReconcileWhenThereIsNoSiteToDeclareAHeldPlateAt:
         await source.place_labware(newcomer)
 
         seen: list[DeckReconcileConflict] = []
-        build.system.add_deck_reconcile_conflict_listener(seen.append)
-        await build.system.reconcile_lh_deck_occupancy(
+        build.system.deck_reconcile.add_deck_reconcile_conflict_listener(seen.append)
+        await build.system.deck_reconcile.reconcile_lh_deck_occupancy(
             build.system.system_map.get_location("lh")
         )
 
@@ -654,7 +693,7 @@ class TestGripperSerializesAgainstTheDeviceDriver:
         target = build.system.system_map.get_location(f"lh/{WORKING_SLOT}")
         source.initialize_labware(labware)
         await pick_and_record(build, gripper, source, labware)
-        await gripper.place(target)
+        await place_by_its_own_path(gripper, target)
 
         assert observed == [True], (
             "move_plate must hold the device lock; without it a gripper hop can "

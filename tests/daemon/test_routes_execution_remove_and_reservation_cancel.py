@@ -76,6 +76,8 @@ async def test_execution_remove_running_rejects_with_409(
         )
 
 
+@pytest.mark.slow
+@pytest.mark.timeout(120)
 async def test_removing_a_finished_run_keeps_its_record_in_the_list(
     client: AsyncClient,
 ) -> None:

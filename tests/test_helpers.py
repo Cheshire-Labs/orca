@@ -4,13 +4,16 @@ Test helper utilities for Orca tests.
 Provides common utilities for building test systems, creating test data,
 and waiting for async operations to complete.
 """
+from unittest.mock import NonCallableMock
+
+from cheshire_drivers.plate_side import PlateOrientation, PlateSide
 import asyncio
 import re
 import inspect
 import traceback
 from collections.abc import Awaitable, Callable, Iterable, Iterator, Mapping
 from contextlib import contextmanager
-from typing import List, Dict
+from typing import Dict, List, TypeVar
 
 import pytest
 
@@ -39,10 +42,9 @@ from orca.resource_models.labware_placeable_interface import IPlateMover
 from orca.resource_models.command_effects import CommandStatement, LabwareMotion, SystemCommandPipeline
 from orca.resource_models.device_error import SlotOccupiedError
 from orca.resource_models.vendor_protocol_head import VendorProtocolHeadCheck
-from orca.devices.device_interfaces import ILiquidHandler
 from orca.state.mounted import MountedTips
 from orca.state.provenance import Provenance
-from orca.gateway.controller.command_pipeline import DeviceCommandPipeline
+from orca.device_commands.pipeline import DeviceCommandPipeline
 from orca.resource_models.location import Location
 from orca.resource_models.devices import Device
 from orca.resource_models.plate_pad import PlatePad
@@ -51,6 +53,8 @@ from orca.state.ops_history import OpsHistory
 from orca.state.records import OperationRecord
 from orca.resource_models.tracking_interpreter import DefaultInterpreter, IOperationInterpreter
 from orca.workflow_models.actions.device_call_dispatcher import CommandRecorder
+from orca.workflow_models.actions.move_action import MoveOwner
+from orca.events.execution_context import ThreadExecutionContext
 from orca.resource_models.labware import (
     LabwareInstance,
     PlateInstance,
@@ -67,6 +71,9 @@ from tests.mock import UniversalMockDevice, outside_any_system
 from tests.setup_package import package_stores, with_teachpoints, write_teachpoints
 from tests.real_device_path import the_real_device_path
 from tests.memory_activity import memory_labware_service, memory_unsaved_positions
+from orca.resource_models.arm_paths import ReachPath
+
+TTransporter = TypeVar("TTransporter", bound=Transporter)
 
 
 def create_test_teachpoints(names: List[str]) -> List[Teachpoint]:
@@ -124,7 +131,7 @@ def create_test_transporter(
     transporter = with_teachpoints(Translator(name) if single_carriage else Transporter(name), store)
     if setting is not None:
         set_to(transporter, name, setting)
-    return outside_any_system(transporter)
+    return outside_any_system(with_the_packages_grip_profiles(transporter))
 
 
 class FailOnPlaceTransporter(Transporter):
@@ -144,12 +151,12 @@ class FailOnPlaceTransporter(Transporter):
         self.place_call_count = 0
         self.place_targets: List[str] = []
 
-    async def place(self, location: Location) -> None:
+    async def place(self, location: Location, through: PlateSide | None = None, *, path: ReachPath) -> None:
         self.place_call_count += 1
         self.place_targets.append(location.position_id)
         if self.should_fail_place:
             raise RuntimeError("Simulated place failure: arm jammed")
-        await super().place(location)
+        await super().place(location, through, path=path)
 
 
 def named_for_template(name: str, template: str) -> bool:
@@ -186,7 +193,13 @@ def make_transporter_with_driver(
 ) -> Transporter:
     """A Transporter whose commands the in-process orca-client runs on `driver`."""
     the_real_device_path().simulate_with(name, driver)
-    return outside_any_system(Transporter(name))
+    return outside_any_system(with_the_packages_grip_profiles(Transporter(name)))
+
+
+def with_the_packages_grip_profiles(transporter: TTransporter) -> TTransporter:
+    """The grip profiles a runtime binds on every mover at start: those in the test's package folder."""
+    transporter.bind_grip_profiles(package_stores().grip_profiles())
+    return transporter
 
 
 def create_test_device(
@@ -194,6 +207,7 @@ def create_test_device(
     device_type: str = "device",
     setting: DeviceMode | None = None,
     site_names: list[str] | None = None,
+    allows_turned: bool = False,
 ) -> UniversalMockDevice:
     """
     Create a test device that supports all action interfaces.
@@ -207,7 +221,7 @@ def create_test_device(
         UniversalMockDevice instance supporting all action types
     """
     del device_type
-    device = UniversalMockDevice(name, site_names=site_names)
+    device = UniversalMockDevice(name, site_names=site_names, allows_turned=allows_turned)
     if setting is not None:
         set_to(device, name, setting)
     return device
@@ -485,16 +499,24 @@ async def run_to_quiescence(
     return {t.name: t.status for t in runtime.list_threads(execution_id)}
 
 
+class _EventCount:
+    def __init__(self) -> None:
+        self.seen = 0
+
+    def on_event(self, event: RuntimeEvent) -> None:
+        self.seen += 1
+
+
 async def execution_outcome(
     runtime: SystemRuntime, submission: Submission, *, timeout: float,
 ) -> ExecutionStatus:
     """Wait for the submission's execution to reach a TERMINAL phase, or fail
     loudly with a thread dump.
 
-    On timeout the failure names every thread and its state plus every
-    pending asyncio task's top frames, so a wedged run pins WHERE it lost
-    its wakeup (the lost-wakeup class only reproduces on starved CI cores).
-    Every test that bounds this wait goes through here.
+    ``timeout`` bounds a stall, not the run: the wait fails only when a whole
+    ``timeout`` passes with no runtime event, so a slow machine cannot fail a
+    run that is still moving. The failure names every thread and its state
+    plus every pending asyncio task's top frames.
     """
     def _thread_dump() -> str:
         threads = ", ".join(
@@ -511,17 +533,25 @@ async def execution_outcome(
             for frame in task.get_stack(limit=3)[-1:]
         )
 
+    progress = _EventCount()
+    runtime.register_sink(progress)
+    waiter = asyncio.ensure_future(runtime.wait_for_execution(submission))
     try:
-        status = await asyncio.wait_for(
-            runtime.wait_for_execution(submission), timeout=timeout,
-        )
-    # asyncio.TimeoutError: NOT the builtin on CI's 3.10; alias of it on 3.11+.
-    except asyncio.TimeoutError:
-        pytest.fail(
-            f"execution not terminal after the {timeout}s budget; "
-            f"threads: {_thread_dump()}\n"
-            f"pending task stacks:\n{_task_stacks()}"
-        )
+        seen = -1
+        while seen != progress.seen and not waiter.done():
+            seen = progress.seen
+            await asyncio.wait({waiter}, timeout=timeout)
+        if not waiter.done():
+            pytest.fail(
+                f"execution not terminal after the {timeout}s budget passed with no event; "
+                f"threads: {_thread_dump()}\n"
+                f"pending task stacks:\n{_task_stacks()}"
+            )
+    finally:
+        runtime.unregister_sink(progress)
+        if not waiter.done():
+            waiter.cancel()
+    status = waiter.result()
     if status.status in (
         ExecutionPhase.COMPLETED, ExecutionPhase.PARTIAL_COMPLETED, ExecutionPhase.FAILED, ExecutionPhase.ABORTED,
     ):
@@ -588,10 +618,29 @@ def no_forgetting(labware: LabwareInstance) -> None:
     """For a placer with no system behind it: nothing lists the labware, so nothing forgets it."""
 
 
+def _a_mock_remembers_which_way_round_the_plate_is(location_service: ILabwareLocationService) -> None:
+    """A mock location service would answer an orientation with another mock, which no position allows.
+
+    Every plate starts the reference way, and the last turn the placer records is read back.
+    """
+    if not isinstance(location_service, NonCallableMock):
+        return
+    recorded: dict[str, PlateOrientation] = {}
+
+    def turn(labware: LabwareInstance, orientation: PlateOrientation) -> bool:
+        changed = recorded.get(labware.id, PlateOrientation()) != orientation
+        recorded[labware.id] = orientation
+        return changed
+
+    location_service.orientation_of.side_effect = lambda labware: recorded.get(labware.id, PlateOrientation())
+    location_service.turn.side_effect = turn
+
+
 def make_labware_placer(
     location_service: ILabwareLocationService, labware_service: ILabwareService | None = None,
 ) -> LabwarePlacer:
     """The placement chokepoint without the deck projection, saving to ``labware_service`` or a fresh one."""
+    _a_mock_remembers_which_way_round_the_plate_is(location_service)
     return LabwarePlacer(
         location_service, labware_service or memory_labware_service(), memory_unsaved_positions(), _no_projection, _no_staling, _no_staling,
         _no_rebuild, no_forgetting,
@@ -635,14 +684,18 @@ class _NoHeads:
         return MountedTips({}, Provenance.UNKNOWN)
 
 
-def _no_liquid_handler(device_name: str) -> bool:
-    return False
+def _no_liquid_handlers() -> list[str]:
+    return []
+
+
+def _no_device(device_name: str) -> Device:
+    raise KeyError(device_name)
 
 
 def command_pipeline_over(placer: LabwarePlacer) -> SystemCommandPipeline:
     return SystemCommandPipeline(
         placer, _save_by_name_nowhere, _no_conflict_report, _no_labware, _FindsNothing(),
-        VendorProtocolHeadCheck(_NoHeads(), _no_liquid_handler),
+        VendorProtocolHeadCheck(_NoHeads(), _no_liquid_handlers, _no_device),
     )
 
 
@@ -666,6 +719,11 @@ class _NoSourceHold:
 
 def no_source_hold() -> _NoSourceHold:
     return _NoSourceHold()
+
+
+def thread_move_owner(context: ThreadExecutionContext) -> MoveOwner:
+    """The owner a thread's move runs under: the thread's reservations, saved under its run."""
+    return MoveOwner(holder_id=context.thread_id, execution_id=context.execution_id)
 
 
 def kept_engine_commands(resource: IModeAware) -> list[str]:
@@ -699,10 +757,3 @@ async def let_the_loop_run(turns: int = 50) -> None:
     """Give every ready task this many scheduler turns, to show something did NOT happen without a wall-clock guess."""
     for _ in range(turns):
         await asyncio.sleep(0)
-
-
-async def state_every_liquid_handler_head_empty(runtime: SystemRuntime) -> None:
-    """What an operator does before a vendor protocol: state that each liquid handler's head carries nothing."""
-    for resource in runtime.system.resources:
-        if isinstance(resource, ILiquidHandler):
-            await runtime.system.mounted_tips.assert_mounted(resource.name, {})

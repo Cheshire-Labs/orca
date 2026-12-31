@@ -24,7 +24,8 @@ from orca.operations.device_models import (
     ReconcileDeckRequest,
 )
 from orca.operations.operator_device_models import BatchExecuteRequest
-from orca.gateway.operator_commands import OperatorDeviceCommands
+from orca.runtime.operator.commands import OperatorDeviceCommands
+from orca.operations.error_mapping import error_label
 from orca.operations.device import ConnectDeviceOperation, DisconnectDeviceOperation, InitializeDeviceOperation
 from orca.operations.operator_device import DeviceBatchExecuteOperation
 from orca.operations.operator_device import TakesTheRuntimeAndTheRunner as _LifecycleOperation
@@ -33,7 +34,7 @@ import orca.orca as orca
 from orca.resource_models.resource_pool import ResourcePool
 from tests.no_devices import NullGatewayRegistry
 from orca.gateway.device_gateway import DeviceGateway
-from orca.gateway.registry.snapshot import DeviceSnapshot
+from orca.device_commands.snapshot import DeviceSnapshot
 from orca.resource_models.devices import Device
 from orca.modes.device_modes import DeviceMode
 from orca.modes.run_modes import WorkflowRunMode
@@ -176,7 +177,7 @@ _LIFECYCLE: dict[str, tuple[type[_LifecycleOperation], type[BaseModel]]] = {
 
 
 def _runner(runtime: SystemRuntime, gateway: DeviceGateway) -> OperatorDeviceCommands:
-    return OperatorDeviceCommands(gateway, lambda: runtime)
+    return OperatorDeviceCommands(gateway, lambda: runtime, error_label)
 
 
 async def _send_the_verb(runtime: SystemRuntime, gateway: DeviceGateway, verb: str) -> None:

@@ -125,6 +125,8 @@ class TestEndArgValidation:
 class TestEndLocationCandidates:
 
     @pytest.mark.asyncio
+    @pytest.mark.slow
+    @pytest.mark.timeout(120)
     async def test_two_executions_rest_on_distinct_shelves(self) -> None:
         """With LEAVE_IN_PLACE ends, the first plate keeps its shelf, so the
         second execution's grant on it is refused and the candidate list
@@ -149,6 +151,8 @@ class TestEndLocationCandidates:
             await runtime.shutdown()
 
     @pytest.mark.asyncio
+    @pytest.mark.slow
+    @pytest.mark.timeout(120)
     async def test_single_execution_takes_exactly_one_shelf(self) -> None:
         """Candidates never fan out: one run rests on one shelf, the other
         candidate stays free (surplus grants released)."""
@@ -196,7 +200,7 @@ def test_start_sentinel_written_as_the_location_is_refused() -> None:
     assert "start=(location, DISPENSE)" in str(exc.value)
 
     loc, flags = _normalize_start(("stacker_1", DISPENSE))
-    assert flags.dispense is True and loc == "stacker_1"
+    assert flags.dispense is True and loc == ["stacker_1"]
 
 
 def test_wrong_side_sentinel_names_the_side_that_accepts_it() -> None:

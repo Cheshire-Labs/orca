@@ -16,7 +16,7 @@ from cheshire_drivers.move_parameters import MoveParameterField, MoveParameterPa
 
 from orca.runtime.danger import DangerLevel, dangerous
 from orca.runtime.grip_profile_service import IGripProfileService
-from orca.resource_models.move_parameters import reject_contradiction, reject_site_owned
+from orca.resource_models.move_parameters import reject_a_labware_z_offset, reject_contradiction, reject_site_owned
 from orca.runtime.move_parameter_models import LabwareGripProfile
 from orca.runtime.facade_interfaces import IGripProfileFacade
 
@@ -63,6 +63,7 @@ class GripProfileFacade(IGripProfileFacade):
         del reason  # consumed by @dangerous audit
         clear = tuple(clear)
         reject_site_owned(patch, clear)
+        reject_a_labware_z_offset(patch)
         reject_contradiction(patch, clear)
         merged = await self._service.apply(labware_type, patch, clear)
         return LabwareGripProfile(labware_type=labware_type, patch=merged)

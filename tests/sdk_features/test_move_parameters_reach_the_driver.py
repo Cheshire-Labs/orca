@@ -17,7 +17,7 @@ from tests.sdk_features.kit import (
 )
 from tests.sdk_features.settings_world import at, handling, registries
 
-pytestmark = [pytest.mark.asyncio, pytest.mark.timeout(120)]
+pytestmark = [pytest.mark.asyncio, pytest.mark.timeout(120), pytest.mark.slow]
 
 
 async def test_the_stored_speed_reaches_the_pick_and_a_carry_patch_overrides_only_its_field() -> None:

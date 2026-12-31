@@ -3,6 +3,7 @@
 
 from typing import Optional
 
+from cheshire_drivers.plate_side import PlateOrientation
 from cheshire_drivers.move_parameters import MoveParameterPatch
 from pydantic import JsonValue
 from sqlalchemy import select
@@ -36,6 +37,7 @@ def _rehydrate(row: LabwareInstanceRow) -> LabwareInstance:
         instance_id=row.id,
         name=instance_name_for(row.template_name, row.id),
     )
+    instance.used_by_execution_id = row.used_by_execution_id
     instance.restore_carry_override(
         MoveParameterPatch.model_validate(row.carry_override or {}),
     )
@@ -75,7 +77,7 @@ async def register(
                 labware_type=instance.labware_type,
                 barcode=instance.barcode,
                 position_id=None,
-                execution_id=execution_id,
+                used_by_execution_id=instance.used_by_execution_id,
                 carry_override=_carry_override_row(instance),
             )
         )
@@ -105,7 +107,6 @@ async def register(
     row.template_name = instance.template_name
     row.labware_type = instance.labware_type
     row.barcode = instance.barcode
-    row.execution_id = execution_id
     row.carry_override = _carry_override_row(instance)
     try:
         await session.commit()
@@ -113,6 +114,14 @@ async def register(
         await session.rollback()
         await _raise_if_barcode_held_elsewhere(session, instance)
         raise
+
+
+async def mark_used_by(session: AsyncSession, labware_id: str, execution_id: str) -> None:
+    row = await session.get(LabwareInstanceRow, labware_id)
+    if row is None:
+        return
+    row.used_by_execution_id = execution_id
+    await session.commit()
 
 
 async def get_by_id(session: AsyncSession, labware_id: str) -> LabwareInstance | None:
@@ -166,20 +175,28 @@ async def list_departed_locations(session: AsyncSession) -> list[tuple[str, str]
     return list(last.items())
 
 
-async def update_location(session: AsyncSession, labware_id: str, position_id: str) -> None:
+async def update_location(
+    session: AsyncSession, labware_id: str, position_id: str, orientation: PlateOrientation,
+) -> None:
     row = await session.get(LabwareInstanceRow, labware_id)
     if row is None:
         raise LabwareNotFoundError(labware_id)
     previous = row.position_id
     row.position_id = position_id
+    row.orientation = orientation.as_text()
     session.add(
         LabwareEventRow(
             labware_id=labware_id,
             event_type="relocated",
-            detail={"from": previous, "to": position_id},
+            detail={"from": previous, "to": position_id, "orientation": orientation.as_text()},
         )
     )
     await session.commit()
+
+
+async def get_orientation(session: AsyncSession, labware_id: str) -> PlateOrientation:
+    row = await session.get(LabwareInstanceRow, labware_id)
+    return PlateOrientation() if row is None else PlateOrientation.from_text(row.orientation)
 
 
 async def clear_location(session: AsyncSession, labware_id: str) -> None:

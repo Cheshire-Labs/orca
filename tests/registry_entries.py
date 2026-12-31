@@ -11,7 +11,7 @@ def registry_entry(
     """A real registry entry with the cards given; None leaves that card out."""
     topology = None if declared is None else TopologyCard(
         name="dev_1", declared_kind="shaker", declared_interfaces=declared, mounting_locations=(),
-        declared_interfaces_are_class_defaults=class_defaults,
+        declared_interfaces_are_class_defaults=class_defaults, allows_turned=False,
     )
     connection = None if advertised is None else ConnectionCard(
         name="dev_1", client_id="lab_pc", connection_id="c1", last_heartbeat=None, advertised_kind="shaker",

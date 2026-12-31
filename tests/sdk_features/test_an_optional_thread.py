@@ -23,7 +23,7 @@ from tests.sdk_features.kit import (
     speeds,
 )
 
-pytestmark = [pytest.mark.asyncio, pytest.mark.timeout(120)]
+pytestmark = [pytest.mark.asyncio, pytest.mark.timeout(120), pytest.mark.slow]
 
 
 def _with_an_optional_control(lab: Lab) -> WorkflowTemplate:

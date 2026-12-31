@@ -3,6 +3,10 @@
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
+
+from tests.operation_answers import answered
+from orca.device_commands.exceptions import DeviceUnknownError
+from orca.runtime.setup_file_stores import TeachpointAccessConfigMissingError
 from cheshire_drivers import CartesianCoordinates
 from cheshire_drivers.move_parameters import MoveParameterPatch
 from cheshire_drivers.teachpoints import Teachpoint
@@ -32,6 +36,7 @@ def _runtime(existing: frozenset[str] = frozenset()) -> MagicMock:
     runtime.teachpoints.add = AsyncMock(return_value=None)
     runtime.teachpoints.update = AsyncMock(return_value=None)
     runtime.teachpoints.delete = AsyncMock(return_value=True)
+    runtime.teachpoints.waypoints = AsyncMock(return_value=frozenset())
     return runtime
 
 
@@ -53,7 +58,7 @@ async def _create(
 
 
 async def _refused(runtime: MagicMock, rows: list[dict[str, JsonValue]], *, overwrite: bool = False) -> OperationError:
-    with pytest.raises(OperationError) as refused:
+    with answered() as refused:
         await _create(runtime, rows, overwrite=overwrite)
     return refused.value
 
@@ -73,7 +78,7 @@ BAD_ROWS: dict[str, dict[str, JsonValue]] = {
     "coords_incomplete": {"coords": {"x": 1.0}},
     "coords_a_list": {"coords": [1.0, 2.0, 3.0]},
     "by_labware_unknown_field": {"by_labware": {"costar_96": {"nope": 1}}},
-    "taught_with_an_int": {"taught_with": 5},
+    "taught_with_no_longer_taken": {"taught_with": "costar_96"},
     "coord_type_unknown": {"coord_type": "polar"},
     "orientation_unknown": {"orientation": "up"},
     "unknown_key": {"taughtwith": "costar_96"},
@@ -157,14 +162,14 @@ async def test_a_missing_access_config_is_named_as_create_names_it() -> None:
 
 async def test_a_save_the_store_refuses_puts_back_what_the_request_already_saved() -> None:
     runtime = _runtime(existing=frozenset({"nest_1"}))
-    runtime.teachpoints.add = AsyncMock(side_effect=[None, ValueError("location 'nest_3' is not in the route graph")])
+    runtime.teachpoints.add = AsyncMock(side_effect=[None, TeachpointAccessConfigMissingError("nest_3", "side_pick")])
 
     refused = await _refused(runtime, [
         GOOD_ROW, {**GOOD_ROW, "position_id": "nest_2"}, {**GOOD_ROW, "position_id": "nest_3"},
     ], overwrite=True)
 
     assert refused.surface_code() == "validation_error"
-    assert "location 'nest_3' is not in the route graph" in refused.message
+    assert "names access config 'side_pick'" in refused.message
     assert [c.args[1] for c in runtime.teachpoints.delete.await_args_list] == ["nest_2"]
     restored = runtime.teachpoints.update.await_args_list[-1].args[1]
     assert (restored.position_id, restored.orientation) == ("nest_1", "left")
@@ -178,15 +183,14 @@ async def test_the_summary_counts_what_was_saved() -> None:
     assert result.summary == "saved 2 teachpoints (1 created, 1 updated)"
 
 
-async def test_overrides_and_what_the_arm_held_are_kept() -> None:
+async def test_overrides_are_kept() -> None:
     runtime = _runtime()
 
     await _create(runtime, [{
-        **GOOD_ROW, "taught_with": "costar_96", "by_labware": {"costar_96": {"z_offset": 3.0}},
+        **GOOD_ROW, "by_labware": {"costar_96": {"z_offset": 3.0}},
     }])
 
     teachpoint = runtime.teachpoints.add.await_args.args[1]
-    assert teachpoint.taught_with == "costar_96"
     assert teachpoint.by_labware["costar_96"].z_offset == 3.0
 
 
@@ -212,7 +216,7 @@ async def test_an_unknown_device_is_refused_before_any_row_is_read(
     rows: list[dict[str, JsonValue]],
 ) -> None:
     runtime = _runtime()
-    runtime.teachpoints.list = AsyncMock(side_effect=KeyError("arm_1"))
+    runtime.teachpoints.list = AsyncMock(side_effect=DeviceUnknownError("Device 'arm_1' not found"))
 
     refused = await _refused(runtime, rows)
 
@@ -222,7 +226,7 @@ async def test_an_unknown_device_is_refused_before_any_row_is_read(
 
 async def test_a_device_that_is_not_a_transporter_is_a_validation_error() -> None:
     runtime = _runtime()
-    runtime.teachpoints.list = AsyncMock(side_effect=NotATransporterError("shaker_1 is not a transporter"))
+    runtime.teachpoints.list = AsyncMock(side_effect=NotATransporterError("shaker_1"))
 
     refused = await _refused(runtime, [GOOD_ROW])
 
@@ -233,7 +237,7 @@ async def test_a_listed_row_saves_onto_another_arm() -> None:
     runtime = _runtime()
     runtime.teachpoints.list = AsyncMock(return_value=[Teachpoint(
         "nest_1", CartesianCoordinates(1.0, 2.0, 3.0, 0.0, 90.0, 180.0), orientation="right",
-        taught_with="costar_96", by_labware={"costar_96": MoveParameterPatch(z_offset=3.0)},
+        by_labware={"costar_96": MoveParameterPatch(z_offset=3.0)},
     )])
     listed = await ListTeachpointsOperation(runtime=runtime).run(ListTeachpointsRequest(device_id="arm_1"))
     rows = [row.model_dump(mode="json") for row in listed.root]

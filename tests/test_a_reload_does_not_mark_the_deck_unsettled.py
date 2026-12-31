@@ -3,6 +3,7 @@
 A reload stops one runtime and starts the next in the same process, so nothing went unwatched.
 Treating every reload as a restart put every plate, rack and head on the settle list after every package edit.
 """
+from orca.runtime.runtime_state import LastStop
 from orca.runtime.labware_service import LabwareService
 from orca.runtime.labware_store import InMemoryLabwareStore
 from orca.runtime.system_runtime import SystemRuntime
@@ -10,7 +11,7 @@ from tests.memory_activity import memory_ops_store, memory_runtime
 from tests.test_system_runtime import _build_simple_system
 
 
-async def _second_runtime(*, after_reload: bool) -> SystemRuntime:
+async def _second_runtime(*, last_stop: LastStop) -> SystemRuntime:
     labware_service = LabwareService(InMemoryLabwareStore())
     ops_store = memory_ops_store()
 
@@ -23,12 +24,12 @@ async def _second_runtime(*, after_reload: bool) -> SystemRuntime:
 
     system_b, _ = await _build_simple_system(ops_store, labware_service=labware_service)
     runtime_b = await memory_runtime(system_b, labware_service=labware_service)
-    await runtime_b.start(after_reload=after_reload)
+    await runtime_b.start(last_stop=last_stop)
     return runtime_b
 
 
 async def test_a_reload_leaves_the_settle_list_empty() -> None:
-    runtime = await _second_runtime(after_reload=True)
+    runtime = await _second_runtime(last_stop=LastStop.RELOAD)
     try:
         assert await runtime.unsettled_state() == []
     finally:
@@ -36,7 +37,7 @@ async def test_a_reload_leaves_the_settle_list_empty() -> None:
 
 
 async def test_a_restart_asks_for_the_plate_to_be_confirmed() -> None:
-    runtime = await _second_runtime(after_reload=False)
+    runtime = await _second_runtime(last_stop=LastStop.RESTART)
     try:
         unsettled = await runtime.unsettled_state()
         assert [row.provenance.value for row in unsettled] == ["stale"]

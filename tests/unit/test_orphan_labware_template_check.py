@@ -32,12 +32,14 @@ class _FakeTemplate(LabwareTemplate):
 class _FakeWorkflow:
     """Minimal stand-in for a WorkflowTemplate.
 
-    `_derive_labwares` only reads `.thread_templates[*].labware_template`,
-    so a fake with that shape is enough.
+    `_derive_labwares` only reads `.name` and the `.labware_template` of each of
+    `.thread_templates` and `.bundled_threads`, so a fake with that shape is enough.
     """
 
     def __init__(self, threads: list[object]) -> None:
+        self.name = "wf"
         self.thread_templates = threads
+        self.bundled_threads = threads
 
 
 class _FakeThread:

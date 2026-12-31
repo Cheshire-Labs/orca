@@ -22,13 +22,14 @@ from orca.devices.device_interfaces import ILiquidHandler, IShaker
 from orca.devices.devices import LiquidHandler, Storage
 from orca.devices.shaker import Shaker
 from orca.events.event_bus import EventBus
-from orca.gateway.operator_recorder import labware_named_by
+from orca.runtime.operator.recorder import labware_named_by
 from orca.modes.run_modes import WorkflowRunMode
 from orca.resource_models.labware import LabwareInitialState
 from orca.resource_models.plate_pad import PlatePad
 from orca.resource_models.transporter import Transporter
 from orca.runtime.system_runtime import SystemRuntime
-from orca.sdk.build import Topology, add_workflow_template
+from orca.sdk.build import add_workflow_template
+from orca.runtime.system_build import Topology
 from orca.sdk.labware import PlateTemplate, TipRackTemplate
 from orca.spawn import DISPENSE, LEAVE_IN_PLACE, REUSE_EXISTING
 from orca.state.ops_store import OpsHistorySearchQuery

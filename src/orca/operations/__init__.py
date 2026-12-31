@@ -9,7 +9,7 @@ One Operation owns an action's request shape, validation, error mapping and
 orchestration. `orca.api.mount_api` serves it as a REST route.
 """
 
-from orca.operations.error_codes import ErrorCode, WireErrorCode
+from orca.operator_error import ErrorCode, WireErrorCode
 from orca.operations.protocol import OperationError
 from orca.operations.scope import (
     ExecutionScope,

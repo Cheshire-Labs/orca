@@ -17,7 +17,7 @@ from tests.sdk_features.kit import (
     run_to_end,
 )
 
-pytestmark = [pytest.mark.asyncio, pytest.mark.timeout(120)]
+pytestmark = [pytest.mark.asyncio, pytest.mark.timeout(120), pytest.mark.slow]
 
 
 async def test_the_tag_is_on_its_actions_records_and_no_others() -> None:

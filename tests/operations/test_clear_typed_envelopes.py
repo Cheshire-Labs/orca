@@ -13,7 +13,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
-from orca.operations.protocol import OperationError
+from tests.operation_answers import answered
 from orca.operations.labware import (
     ClearAllLabwareOperation,
     ClearSubmissionLabwareOperation,
@@ -73,7 +73,7 @@ async def test_clear_submission_refused_during_a_run_answers_active_executions_e
         runtime=_runtime_with_refusal("clear_submission_labware", refusal),
     )
 
-    with pytest.raises(OperationError) as exc_info:
+    with answered() as exc_info:
         await op.run(ClearSubmissionLabwareRequest(submission_id="sub-42"))
 
     raised = exc_info.value
@@ -90,7 +90,7 @@ async def test_clear_submission_refused_for_one_plate_names_that_plate() -> None
         runtime=_runtime_with_refusal("clear_submission_labware", refusal),
     )
 
-    with pytest.raises(OperationError) as exc_info:
+    with answered() as exc_info:
         await op.run(ClearSubmissionLabwareRequest(submission_id="sub-42"))
 
     assert exc_info.value.extras == {"scope": "labware", "labware_id": "lab-7"}
@@ -106,7 +106,7 @@ async def test_discharge_labware_refused_during_a_run_answers_active_executions_
         runtime=_runtime_with_refusal("discharge_labware", refusal),
     )
 
-    with pytest.raises(OperationError) as exc_info:
+    with answered() as exc_info:
         await op.run(DischargeLabwareRequest(labware_id="lab-7"))
 
     raised = exc_info.value
@@ -121,10 +121,10 @@ async def test_clear_all_refused_during_a_run_answers_active_executions_exist_40
     scope: Literal["all"] = "all"
     refusal = ActiveExecutionRefusedError(scope=scope)
     op = ClearAllLabwareOperation(
-        runtime=_runtime_with_refusal("clear_all_labware", refusal),
+        _runtime_with_refusal("clear_all_labware", refusal).labware,
     )
 
-    with pytest.raises(OperationError) as exc_info:
+    with answered() as exc_info:
         await op.run(ClearAllLabwareRequest())
 
     raised = exc_info.value
@@ -145,7 +145,7 @@ async def test_discharging_a_labware_nobody_knows_reads_as_a_sentence() -> None:
     )
     op = DischargeLabwareOperation(runtime=runtime)
 
-    with pytest.raises(OperationError) as exc_info:
+    with answered() as exc_info:
         await op.run(DischargeLabwareRequest(labware_id="lab-404"))
 
     raised = exc_info.value

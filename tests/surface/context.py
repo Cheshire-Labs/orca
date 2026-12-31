@@ -1,18 +1,53 @@
 """What the cases share: a finished run, a paused run, and the ids the walk of a live daemon turns up."""
 
 import time
+from collections.abc import Callable
 from dataclasses import dataclass, field
 
 from pydantic import JsonValue
 
 from tests.surface.world import World
 
-_PAUSED_OR_DONE = ("PAUSED", "COMPLETED", "CREATED")
+# A pause leaves a thread still waiting for its start location in that status.
+_SETTLED_BY_A_PAUSE = ("PAUSED", "COMPLETED", "CREATED", "AWAITING_START_LOCATION")
 FINISHED_RUN_LIMIT_S = 240.0
-_BEFORE_THE_PAUSE_S = 4.0
+_SHARED_METHOD_LIMIT_S = 120.0
 _PAUSE_LIMIT_S = 90.0
-PAUSED_RUN_LIMIT_S = _BEFORE_THE_PAUSE_S + _PAUSE_LIMIT_S
+PAUSED_RUN_LIMIT_S = _SHARED_METHOD_LIMIT_S + _PAUSE_LIMIT_S
 COORDS: dict[str, JsonValue] = {"x": 5.0, "y": 6.0, "z": 7.0, "yaw": 0.0, "pitch": 90.0, "roll": 180.0}
+
+
+def _has_dest_plate(threads: list[dict[str, JsonValue]]) -> bool:
+    # The entry threads start on a background task, so the first poll after submit can see none yet.
+    return any(str(t["name"]).startswith("dest_plate") for t in threads)
+
+
+def _dest_plate(threads: list[dict[str, JsonValue]]) -> dict[str, JsonValue]:
+    return next(t for t in threads if str(t["name"]).startswith("dest_plate"))
+
+
+def _method_id(thread: dict[str, JsonValue]) -> str | None:
+    method = thread["current_method"]
+    if not isinstance(method, dict) or method["status"] != "IN_PROGRESS":
+        return None
+    return str(method["id"])
+
+
+def _dest_plate_shares_its_method(threads: list[dict[str, JsonValue]]) -> bool:
+    if not _has_dest_plate(threads):
+        return False
+    method_id = _method_id(_dest_plate(threads))
+    return method_id is not None and sum(_method_id(t) == method_id for t in threads) > 1
+
+
+def _settled_with_dest_plate_paused(threads: list[dict[str, JsonValue]]) -> bool:
+    if not _has_dest_plate(threads):
+        return False
+    return _dest_plate(threads)["status"] == "PAUSED" and all(t["status"] in _SETTLED_BY_A_PAUSE for t in threads)
+
+
+def _thread_states(threads: list[dict[str, JsonValue]]) -> list[tuple[JsonValue, JsonValue, JsonValue]]:
+    return [(t["name"], t["status"], t["current_method"]) for t in threads]
 
 
 def plate_geometry(labware_type: str) -> dict[str, JsonValue]:
@@ -88,17 +123,34 @@ class Context:
         self.pause_run(self.submit(sim_speedup=1))
 
     def pause_run(self, eid: str) -> None:
+        # Pause while dest_plate is in a method another thread has joined. Only there are insert-action and
+        # replace-action refused: their one-input action has no slot for the other thread's labware.
         self.notes["e2"] = eid
-        time.sleep(_BEFORE_THE_PAUSE_S)
+        threads = self._poll(eid, _SHARED_METHOD_LIMIT_S, _dest_plate_shares_its_method)
+        assert _dest_plate_shares_its_method(threads), (
+            f"dest_plate never joined a shared method in {_SHARED_METHOD_LIMIT_S}s: {_thread_states(threads)}"
+        )
         scope: JsonValue = {"kind": "execution", "execution_id": eid}
         self.post("/api/pause", {"scope": scope, "reason": "surface suite"})
-        end = time.time() + _PAUSE_LIMIT_S
-        threads = self.threads(eid)
-        while time.time() < end and not all(t["status"] in _PAUSED_OR_DONE for t in threads):
-            time.sleep(1)
-            threads = self.threads(eid)
-        self.notes["t2"] = str(next(t["id"] for t in threads if str(t["name"]).startswith("dest_plate")))
+        threads = self._poll(eid, _PAUSE_LIMIT_S, _settled_with_dest_plate_paused)
+        assert _settled_with_dest_plate_paused(threads), (
+            f"threads not settled {_PAUSE_LIMIT_S}s after the pause: {_thread_states(threads)}"
+        )
+        assert _dest_plate_shares_its_method(threads), (
+            f"dest_plate left its shared method before the pause landed: {_thread_states(threads)}"
+        )
+        self.notes["t2"] = str(_dest_plate(threads)["id"])
         self.notes["s2"] = self.submission_of(eid)
+
+    def _poll(
+        self, eid: str, limit_s: float, done: Callable[[list[dict[str, JsonValue]]], bool],
+    ) -> list[dict[str, JsonValue]]:
+        end = time.time() + limit_s
+        threads = self.threads(eid)
+        while time.time() < end and not done(threads):
+            time.sleep(0.2)
+            threads = self.threads(eid)
+        return threads
 
     def wait_for_manual_step(self) -> str:
         end = time.time() + 60

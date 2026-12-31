@@ -8,7 +8,7 @@ from cheshire_drivers.device_setup import BUILTIN_CLIENT
 import orca.orca as orca
 from orca.events.event_bus import EventBus
 from orca.runtime.startup import PackageSetupStoreFactory
-from orca.sdk.build import SystemBuild
+from orca.runtime.system_build import SystemBuild
 from tests.memory_activity import memory_ops_store
 from tests.memory_activity import memory_unsaved_positions
 from tests.real_device_path import the_real_device_path

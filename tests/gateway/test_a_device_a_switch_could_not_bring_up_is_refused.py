@@ -3,7 +3,7 @@
 import pytest
 
 from orca.gateway.controller.controller import DeviceController
-from orca.gateway.controller.exceptions import DeviceNotBroughtUpError
+from orca.device_commands.exceptions import DeviceNotBroughtUpError
 from orca.modes.run_modes import WorkflowRunMode
 from tests.gateway.test_controller_device_fault import _run_and_succeed, _stub_preflight
 from tests.gateway_parts import gateway_parts

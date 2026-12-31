@@ -14,7 +14,7 @@ and the vanished site.
 import pytest
 from cheshire_drivers import DeckLayoutConfig, DeckResourceConfig
 from orca.runtime.incident_store import IncidentCategory
-from orca.system.system_interface import DeckReconcileConflict
+from orca.system.deck_reconcile import DeckReconcileConflict
 from tests.test_labware_state_reconciliation import (
     DECK_CONFIG,
     RESERVOIR_SITE,
@@ -47,7 +47,7 @@ async def test_vanished_site_reports_a_conflict() -> None:
     build, lh, runtime, snap = await _runtime_with_resident()
     try:
         conflicts: list[DeckReconcileConflict] = []
-        build.system.add_deck_reconcile_conflict_listener(conflicts.append)
+        build.system.deck_reconcile.add_deck_reconcile_conflict_listener(conflicts.append)
 
         await lh.deck_layout_store.update(
             "default", CONFIG_WITHOUT_RESERVOIR_CARRIER,
@@ -55,7 +55,7 @@ async def test_vanished_site_reports_a_conflict() -> None:
         # The driver session was rebuilt, so the next reconcile lays the new layout out.
         await lh.invalidate_deck_world()
         lh_location = build.system.system_map.get_resource_location(lh.name)
-        await build.system.reconcile_lh_deck_occupancy(lh_location)
+        await build.system.deck_reconcile.reconcile_lh_deck_occupancy(lh_location)
 
         assert len(conflicts) == 1
         conflict = conflicts[0]
@@ -76,7 +76,7 @@ async def test_runtime_records_the_conflict_as_an_incident() -> None:
         # The driver session was rebuilt, so the next reconcile lays the new layout out.
         await lh.invalidate_deck_world()
         lh_location = build.system.system_map.get_resource_location(lh.name)
-        await build.system.reconcile_lh_deck_occupancy(lh_location)
+        await build.system.deck_reconcile.reconcile_lh_deck_occupancy(lh_location)
 
         incidents = await runtime.incidents.list(
             category=IncidentCategory.DECK_RECONCILE_CONFLICT,
@@ -100,7 +100,7 @@ async def test_conflict_does_not_drop_the_record_or_block_other_sites(
         # The driver session was rebuilt, so the next reconcile lays the new layout out.
         await lh.invalidate_deck_world()
         lh_location = build.system.system_map.get_resource_location(lh.name)
-        await build.system.reconcile_lh_deck_occupancy(lh_location)
+        await build.system.deck_reconcile.reconcile_lh_deck_occupancy(lh_location)
 
         refreshed = await runtime.labware.get_by_id(snap.id)
         assert refreshed.current_location == RESERVOIR_SITE
@@ -112,11 +112,11 @@ async def test_unchanged_layout_reports_no_conflict() -> None:
     build, lh, runtime, _snap = await _runtime_with_resident()
     try:
         conflicts: list[DeckReconcileConflict] = []
-        build.system.add_deck_reconcile_conflict_listener(conflicts.append)
+        build.system.deck_reconcile.add_deck_reconcile_conflict_listener(conflicts.append)
 
         assert (await lh.deck_layout_store.get("default")) == DECK_CONFIG
         lh_location = build.system.system_map.get_resource_location(lh.name)
-        await build.system.reconcile_lh_deck_occupancy(lh_location)
+        await build.system.deck_reconcile.reconcile_lh_deck_occupancy(lh_location)
 
         assert conflicts == []
     finally:
@@ -137,7 +137,7 @@ async def test_the_ledgers_deck_is_read_without_sending_the_driver_anything() ->
         snap = await runtime.labware.register("reservoir", location=RESERVOIR_SITE, confirm=True)
         sent_before = len(recorder.calls)
 
-        projection = await build.system.lh_deck_projection(build.system.system_map.get_resource_location(lh.name))
+        projection = await build.system.deck_reconcile.lh_deck_projection(build.system.system_map.get_resource_location(lh.name))
 
         assert projection is not None
         layout, occupancy = projection

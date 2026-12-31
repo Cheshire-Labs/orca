@@ -10,6 +10,7 @@ labware-placement events between a Location and a Device's hardware hooks.
 import logging
 from typing import List, Optional
 
+
 from orca.resource_models.devices import Device
 from orca.resource_models.labware import LabwareInstance
 from orca.resource_models.labware_placeable_interface import ILabwarePlaceable, IPlateMover
@@ -70,6 +71,10 @@ class LabwareStagingBridge(ILabwarePlaceable):
     @property
     def supports_deadlock_resolution(self) -> bool:
         return False
+
+    @property
+    def allows_turned(self) -> bool:
+        return self._device.allows_turned
 
     def initialize_labware(self, labware: LabwareInstance) -> None:
         # Seeding what is already here must not un-load it: arrive() would

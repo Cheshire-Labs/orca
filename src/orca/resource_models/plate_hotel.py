@@ -1,3 +1,4 @@
+
 from orca.resource_models.plate_pad import PlatePad
 from orca.resource_models.site_rack import SiteRack
 
@@ -15,11 +16,11 @@ def shelf_location(hotel: str, shelf: int) -> str:
 class PlateHotel(SiteRack):
     """A passive rack of shelves; each shelf is a plate pad at `<name>/shelf_<n>`, counted from 1 at the bottom."""
 
-    def __init__(self, name: str, shelves: int) -> None:
+    def __init__(self, name: str, shelves: int, allows_turned: bool = True) -> None:
         if shelves < 1:
             raise ValueError(f"a plate hotel needs at least one shelf, not {shelves}")
         self._name = name
-        self._shelves = [PlatePad(shelf_location(name, shelf)) for shelf in range(1, shelves + 1)]
+        self._shelves = [PlatePad(shelf_location(name, shelf), allows_turned=allows_turned) for shelf in range(1, shelves + 1)]
         self._site_names = {pad.name: shelf_site(shelf) for shelf, pad in enumerate(self._shelves, start=1)}
 
     @property

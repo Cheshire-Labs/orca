@@ -144,7 +144,8 @@ def test_set_offers_every_field_the_grip_profile_layer_can_hold() -> None:
 
     The approach fields are excluded on purpose: a teachpoint supplies all four
     on every move and resolves after this layer, so a value set here would be
-    overwritten before an arm saw it.
+    overwritten before an arm saw it. `z_offset` is excluded too: it is worked
+    out from the teaching plate, and a grip profile refuses it.
     """
     import inspect
 
@@ -155,10 +156,18 @@ def test_set_offers_every_field_the_grip_profile_layer_can_hold() -> None:
     offered = set(inspect.signature(set_grip_profile).parameters) - {
         "labware_type", "clear", "reason",
     }
-    settable = set(MoveParameterPatch.model_fields) - set(SITE_OWNED_FIELDS)
+    settable = set(MoveParameterPatch.model_fields) - set(SITE_OWNED_FIELDS) - {"z_offset"}
 
     assert offered == settable, (
         "`orca grip-profiles set` must offer every field this layer can hold. "
         f"Missing from the CLI: {sorted(settable - offered)}. "
         f"On the CLI but not settable: {sorted(offered - settable)}."
     )
+
+
+def test_set_sends_the_jaw_width_for_a_grip_by_a_row_side(fake_client) -> None:
+    result = runner.invoke(app, ["grip-profiles", "set", "costar_96", "--resource-length", "122.5"])
+
+    assert result.exit_code == 0, result.output
+    assert fake_client.patched is not None
+    assert fake_client.patched[1].set.model_dump(exclude_none=True) == {"resource_length": 122.5}

@@ -10,7 +10,7 @@ from cheshire_drivers.liquid_handler_models import TROUGH_WELL_ID
 from pydantic import BaseModel
 
 from orca.operations.binding import OperationStep, RestBinding
-from orca.operations.error_mapping import known_operation_error
+from orca.operations.error_mapping import answer_for
 from orca.operations.labware_models import (
     ClearAllLabwareRequest,
     ClearAllLabwareResponse,
@@ -19,8 +19,8 @@ from orca.operations.labware_models import (
     RegisterLabwareResponse,
     SetWellVolumesRequest,
 )
-from orca.operations.error_codes import ErrorCode
-from orca.operations.protocol import OperationError, message_of
+from orca.operator_error import INTERNAL_MESSAGE, ErrorCode
+from orca.operations.protocol import OperationError
 from orca.operations.run_loading_models import (
     LoadedRunItem,
     LoadRunLabwareRequest,
@@ -70,9 +70,9 @@ class _Outcome:
 
 
 class LoadRunLabwareOperation:
-    """Per thread: record a labware on an empty start spot and set its volume. A spot that holds labware is
-    left as it is and reported, because a labware on the record is a physical object: only the operator
-    removes one, by name."""
+    """Per thread and per start spot: record a labware on an empty spot and set its volume. A spot that holds
+    labware is left as it is and reported, because a labware on the record is a physical object: only the
+    operator removes one, by name. A thread with a start list gets one labware on each listed spot."""
 
     Request: ClassVar[type[BaseModel]] = LOAD_RUN_LABWARE_ROUTE.request
     Response: ClassVar[type[BaseModel]] = LOAD_RUN_LABWARE_ROUTE.response
@@ -93,9 +93,16 @@ class LoadRunLabwareOperation:
         for item in items:
             name = item.thread_template_name
             try:
-                await self._load_thread(_needed_thread(workflow, name), item, outcome)
+                thread = _needed_thread(workflow, name)
+                spots = _spots_to_load(thread, item)
             except Exception as exc:
                 outcome.not_loaded.append(_not_loaded(exc, name))
+                continue
+            for spot in spots:
+                try:
+                    await self._load_at(thread, spot, item, outcome)
+                except Exception as exc:
+                    outcome.not_loaded.append(_not_loaded(exc, name))
         return LoadRunLabwareResponse(
             cleared=cleared, loaded=outcome.loaded, kept=outcome.kept, occupied=outcome.occupied,
             not_loaded=outcome.not_loaded,
@@ -113,9 +120,10 @@ class LoadRunLabwareOperation:
             needed={t.name: t for t in threads if t.placed_before_run},
         )
 
-    async def _load_thread(self, thread: ThreadTemplateSnapshot, item: RunLabwareItem, outcome: _Outcome) -> None:
-        """Load the thread's start spot if it is empty; otherwise report what stands there and change nothing."""
-        spot = thread.start_position_id
+    async def _load_at(
+        self, thread: ThreadTemplateSnapshot, spot: str, item: RunLabwareItem, outcome: _Outcome,
+    ) -> None:
+        """Load one start spot of the thread if it is empty; otherwise report what stands there and change nothing."""
         occupant = _labware_at(spot, await self._runtime.labware.list_all())
         if occupant is None:
             labware_id = await self._load(thread, spot, item.volume_ul)
@@ -179,6 +187,18 @@ def _needed_thread(workflow: _Workflow, name: str) -> ThreadTemplateSnapshot:
     raise OperationError.of(ErrorCode.THREAD_TEMPLATE_NOT_FOUND, f"workflow {workflow.name!r} has no thread {name!r}", thread_name=name)
 
 
+def _spots_to_load(thread: ThreadTemplateSnapshot, item: RunLabwareItem) -> Sequence[str]:
+    if item.position_id is None:
+        return thread.start_position_ids
+    if item.position_id not in thread.start_position_ids:
+        raise OperationError.validation_error(
+            f"thread {thread.name!r} does not start on {item.position_id!r}; its start positions are "
+            f"{', '.join(thread.start_position_ids)}",
+            thread_name=thread.name, position_id=item.position_id,
+        )
+    return [item.position_id]
+
+
 def _labware_at(spot: str, labware: Sequence[LabwareSnapshot]) -> LabwareSnapshot | None:
     """The labware standing on the spot. One a thread only expects there is not on it yet."""
     return next(
@@ -192,8 +212,8 @@ def _not_loaded(exc: Exception, thread_name: str) -> NotLoadedRunItem:
 
 
 def _as_operation_error(exc: Exception, thread_name: str) -> OperationError:
-    known = known_operation_error(exc)
+    known = answer_for(exc)
     if known is not None:
         return known
     logger.exception("loading thread %r before a run failed", thread_name)
-    return OperationError(ErrorCode.INTERNAL_ERROR, message_of(exc))
+    return OperationError(ErrorCode.INTERNAL_ERROR, INTERNAL_MESSAGE)

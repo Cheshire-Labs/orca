@@ -4,16 +4,18 @@ import time
 
 from cheshire_drivers.device_setup import BUILTIN_CLIENT
 
+from orca.modes.sim_pacing import DefaultSimSpeedup
 from orca.resource_models.labware_placement import IUnsavedPositions
 from orca.resource_models.labware_service_interface import ILabwareService
 from orca.events.execution_context import DeviceConnectionContext, HostedEventContext
 from orca.events.runtime_event import RuntimeEvent
 from orca.plugins.async_offloading import AsyncOffloadingPlugin
 from orca.runtime.server_events import ServerEvents
-from orca.runtime.startup import ConfiguredPlugins, PackageSetupStoreFactory, RuntimeSettings, start_runtime
+from orca.runtime.startup import PackageSetupStoreFactory, start_runtime
+from orca.runtime.server_parts import ConfiguredPlugins, RuntimeSettings
 from orca.runtime.store_factory import default_package_root
 from orca.runtime.system_runtime import SystemRuntime
-from orca.sdk.build import SystemBuild
+from orca.runtime.system_build import SystemBuild
 from orca.events.event_bus_interface import IEventBus
 from tests.example_builds import build_smc
 from tests.memory_activity import memory_activity_services, memory_connections
@@ -107,7 +109,7 @@ async def test_a_runtime_event_reaches_a_configured_plugin_once() -> None:
         labware_events=events,
         plugins=configured.plugins,
         settings=RuntimeSettings(
-            default_sim_speedup=None, start_timeout=60.0, stall_check_interval=None, stall_required_stable_ticks=2,
+            default_sim_speedup=DefaultSimSpeedup(None), start_timeout=60.0, stall_check_interval=None, stall_required_stable_ticks=2,
         ),
     )
     runtime = started.runtime

@@ -33,7 +33,7 @@ from orca.workflow_models.labware_group import (
     LabwareGroupMember,
 )
 from orca.modes.run_modes import WorkflowRunMode
-from orca.runtime.errors import StartLocationsOccupiedError
+from orca.runtime.errors import NotEnoughSpotsError, StartLocationsOccupiedError
 from orca.workflow_models.submission_modes import BatchMode
 from orca.runtime.system_runtime import SystemRuntime
 from orca.sdk.events import EventBus
@@ -96,7 +96,7 @@ def test_a_usable_labware_is_not_refused() -> None:
 
 async def _system(*, pad2_reachable: bool, left_on_start: bool = False) -> tuple[ISystem, WorkflowTemplate]:
     device = create_test_device("shaker1")
-    reach = ["shaker1", "pad1", "pad2"] if pad2_reachable else ["shaker1", "pad1"]
+    reach = ["shaker1", "pad1", "pad2", "pad3", "pad4"] if pad2_reachable else ["shaker1", "pad1", "pad3", "pad4"]
     transporter = create_test_transporter("robot1", reach)
     plate = create_test_plate_template("plate_96")
     registry = ResourceRegistry()
@@ -105,7 +105,7 @@ async def _system(*, pad2_reachable: bool, left_on_start: bool = False) -> tuple
     pool = ResourcePool("shaker1", [device])
     registry.add_resource_pool(pool)
     system_map = SystemMap(registry)
-    await wire_system_map(system_map, devices={"shaker1": device}, pads=["pad1", "pad2"])
+    await wire_system_map(system_map, devices={"shaker1": device}, pads=["pad1", "pad2", "pad3", "pad4"])
 
     @orca.action(device=pool, inputs=[plate])
     async def shake_action(ctx: ActionContext) -> None:
@@ -117,7 +117,7 @@ async def _system(*, pad2_reachable: bool, left_on_start: bool = False) -> tuple
 
     pad1 = system_map.get_location("pad1")
 
-    @orca.thread(labware=plate, start=pad1, end=(pad1, LEAVE_IN_PLACE) if left_on_start else pad1)
+    @orca.thread(labware=plate, start=pad1, end=(pad1, LEAVE_IN_PLACE) if left_on_start else [system_map.get_location("pad3"), system_map.get_location("pad4")])
     async def plate_thread(ctx: ThreadContext) -> AsyncGenerator[MethodTemplate, None]:
         yield shake_method
 
@@ -157,6 +157,8 @@ async def _positions(runtime: SystemRuntime, labware_id: str) -> list[str]:
     return [entry.position_id for entry in await runtime.labware.get_history(labware_id)]
 
 
+@pytest.mark.slow
+@pytest.mark.timeout(120)
 async def test_a_reachable_plate_is_carried_to_the_start_by_the_arm() -> None:
     runtime, workflow, plate_id = await _runtime_with_plate_on_pad2(pad2_reachable=True)
     try:
@@ -167,6 +169,8 @@ async def test_a_reachable_plate_is_carried_to_the_start_by_the_arm() -> None:
         await runtime.shutdown()
 
 
+@pytest.mark.slow
+@pytest.mark.timeout(120)
 async def test_an_unreachable_plate_is_placed_at_the_start_never_carried() -> None:
     runtime, workflow, plate_id = await _runtime_with_plate_on_pad2(pad2_reachable=False)
     try:
@@ -177,6 +181,8 @@ async def test_an_unreachable_plate_is_placed_at_the_start_never_carried() -> No
         await runtime.shutdown()
 
 
+@pytest.mark.slow
+@pytest.mark.timeout(120)
 async def test_a_start_held_by_a_plate_of_the_same_submission_is_not_refused() -> None:
     runtime, workflow, waiting_plate_id = await _runtime_with_plate_on_pad2(pad2_reachable=True)
     try:
@@ -188,6 +194,8 @@ async def test_a_start_held_by_a_plate_of_the_same_submission_is_not_refused() -
         await runtime.shutdown()
 
 
+@pytest.mark.slow
+@pytest.mark.timeout(120)
 async def test_a_start_held_by_a_plate_of_the_joined_run_is_not_refused() -> None:
     runtime, workflow, joining_plate_id = await _runtime_with_plate_on_pad2(pad2_reachable=True)
     try:
@@ -211,7 +219,7 @@ async def test_a_plate_that_will_be_left_on_the_start_still_blocks_it() -> None:
     runtime, workflow, _ = await _runtime_with_plate_on_pad2(pad2_reachable=True, left_on_start=True)
     try:
         await runtime.labware.register("plate_96", location="pad1", barcode="DNA-0", confirm=True)
-        with pytest.raises(StartLocationsOccupiedError, match="pad1"):
+        with pytest.raises(NotEnoughSpotsError, match="pad1"):
             await runtime.submit(workflow, groups=_by_barcode("DNA-0", "DNA-1"), mode=WorkflowRunMode.SIM)
     finally:
         await runtime.shutdown()

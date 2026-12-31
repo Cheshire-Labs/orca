@@ -5,6 +5,7 @@ RETRY waits again with the whole timeout. ABORT_THREAD ends A, and a contributor
 it. A keeps the shared device while paused, and a run stop at the pause ends the run.
 """
 
+import pytest
 import asyncio
 import time
 from collections.abc import AsyncGenerator, Callable
@@ -201,6 +202,8 @@ async def _lab(*, arrived_contributor: bool = False, rival: bool = False, timeou
     return _Lab(runtime, shared, record, events)
 
 
+@pytest.mark.slow
+@pytest.mark.timeout(120)
 async def test_retry_restarts_the_wait_with_the_whole_timeout_and_the_action_runs_once_the_plate_arrives() -> None:
     lab = await _lab()
     try:
@@ -243,6 +246,8 @@ async def test_abort_thread_at_the_pause_ends_a_contributor_that_already_arrived
         await lab.runtime.shutdown()
 
 
+@pytest.mark.slow
+@pytest.mark.timeout(120)
 async def test_the_paused_thread_keeps_the_device_until_its_action_runs() -> None:
     lab = await _lab(rival=True)
     try:

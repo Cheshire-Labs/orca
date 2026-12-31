@@ -6,7 +6,7 @@ from tests.sdk_features.test_a_standalone_method_matches_the_workflow import (
     in_a_workflow_and_standalone,
 )
 
-pytestmark = [pytest.mark.asyncio, pytest.mark.timeout(180)]
+pytestmark = [pytest.mark.asyncio, pytest.mark.timeout(180), pytest.mark.slow]
 
 
 async def test_the_standalone_run_saves_the_same_operation_records() -> None:

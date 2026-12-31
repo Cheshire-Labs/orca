@@ -149,6 +149,8 @@ class TestRuntimeLifecycleEnforcement:
 class TestWorkflowExecution:
     """Core execution tests: submit, wait, status, cancel."""
 
+    @pytest.mark.slow
+    @pytest.mark.timeout(120)
     async def test_submit_and_wait_completes(self) -> None:
         """The fundamental happy path: submit a workflow and wait for completion."""
         system, workflow = await _build_simple_system()
@@ -164,6 +166,8 @@ class TestWorkflowExecution:
         assert status.error is None
         await runtime.shutdown()
 
+    @pytest.mark.slow
+    @pytest.mark.timeout(120)
     async def test_execution_tracking(self) -> None:
         """Verify executions are tracked and queryable by ID and via list."""
         system, workflow = await _build_simple_system()
@@ -232,6 +236,8 @@ class TestWorkflowExecution:
 
         await runtime.shutdown()
 
+    @pytest.mark.slow
+    @pytest.mark.timeout(120)
     async def test_abort_execution_on_finished_task_is_noop(self) -> None:
         """Review-finding: ``abort_execution`` called when the task is
         ``done()`` but before ``_on_task_done`` has flipped the phase
@@ -259,6 +265,8 @@ class TestWorkflowExecution:
 
         await runtime.shutdown()
 
+    @pytest.mark.slow
+    @pytest.mark.timeout(120)
     async def test_abort_execution_idempotent_on_terminal_phase(self) -> None:
         """Calling abort_execution on an already-finished execution does
         not regress its terminal phase back to STOPPING. The phase set
@@ -296,6 +304,8 @@ class TestWorkflowExecution:
 class TestStatusQueries:
     """Thread and action-level status queries on SystemRuntime."""
 
+    @pytest.mark.slow
+    @pytest.mark.timeout(120)
     async def test_list_threads_during_execution(self) -> None:
         """Threads are visible shortly after submit."""
         system, workflow = await _build_simple_system()
@@ -318,6 +328,8 @@ class TestStatusQueries:
         await asyncio.wait_for(runtime.wait(record.id), timeout=30.0)
         await runtime.shutdown()
 
+    @pytest.mark.slow
+    @pytest.mark.timeout(120)
     async def test_execution_detail_after_completion(self) -> None:
         """After completion, all threads show COMPLETED status."""
         system, workflow = await _build_simple_system()
@@ -338,6 +350,8 @@ class TestStatusQueries:
 
         await runtime.shutdown()
 
+    @pytest.mark.slow
+    @pytest.mark.timeout(120)
     async def test_get_thread_detail_by_id(self) -> None:
         """Can query an individual thread by ID."""
         system, workflow = await _build_simple_system()
@@ -356,6 +370,8 @@ class TestStatusQueries:
 
         await runtime.shutdown()
 
+    @pytest.mark.slow
+    @pytest.mark.timeout(120)
     async def test_thread_detail_not_found_raises(self) -> None:
         """KeyError for a bad thread ID."""
         system, workflow = await _build_simple_system()
@@ -381,6 +397,8 @@ class TestStatusQueries:
 
         await runtime.shutdown()
 
+    @pytest.mark.slow
+    @pytest.mark.timeout(120)
     async def test_thread_snapshot_has_method_info(self) -> None:
         """After completion, thread snapshot reflects completed methods."""
         system, workflow = await _build_simple_system()

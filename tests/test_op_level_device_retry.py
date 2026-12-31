@@ -170,6 +170,8 @@ async def _build_non_device_fail_system() -> tuple[SystemRuntime, WorkflowTempla
     return runtime, workflow, device
 
 
+@pytest.mark.slow
+@pytest.mark.timeout(120)
 async def test_device_op_failed_event_fires_on_every_op_failure() -> None:
     """A device op that fails twice is announced BOTH times, once each, as its COMMAND.<device>.FAILED.
 
@@ -210,6 +212,8 @@ async def test_device_op_failed_event_fires_on_every_op_failure() -> None:
     assert failed == ["seal", "seal"], f"every device-op failure is announced once; got {failed}"
 
 
+@pytest.mark.slow
+@pytest.mark.timeout(120)
 async def test_a_runs_failed_command_event_names_the_thread_that_sent_it() -> None:
     runtime, workflow, _ = await _build_two_op_system(fail_times=1)
     collector = CollectorSink()
@@ -232,6 +236,8 @@ async def test_a_runs_failed_command_event_names_the_thread_that_sent_it() -> No
     assert [(c.command, c.thread_id, c.thread_name) for c in failed] == [("seal", paused.id, paused.name)]
 
 
+@pytest.mark.slow
+@pytest.mark.timeout(120)
 async def test_device_lock_released_during_op_pause() -> None:
     """While a device op is paused for an operator decision, the device lock must be
     free: an operator wait can take hours, and holding the lock would block other

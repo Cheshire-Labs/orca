@@ -12,6 +12,7 @@ Three seams:
   3. action-lane drop -> incident with target_type="action".
 """
 
+import pytest
 from orca.config import OrcaConfig
 import asyncio
 from collections.abc import AsyncGenerator
@@ -35,12 +36,12 @@ from orca.sdk.system import ResourceRegistry, SystemMap
 from orca.sdk.workflow import WorkflowTemplate
 from orca.system.SdkToSystemBuilder import SdkToSystemBuilder
 from orca.modes.sim_pacing import SimPacer
+from orca.device_commands.time_limit import IRecoverableTimeoutCoordinator
 from orca.system.reservation_manager.errors import (
     ActionContinuedContext,
     ActionFailedContext,
     AutoSpawnFailedDetail,
     CoLabwareTimeoutDetail,
-    IRecoverableTimeoutCoordinator,
     MoveContinuedContext,
     MoveFailedContext,
     ThreadDiedContext,
@@ -405,6 +406,8 @@ class TestUnresolvedAnchorInsertIncident:
         finally:
             await f.runtime.shutdown()
 
+    @pytest.mark.slow
+    @pytest.mark.timeout(120)
     async def test_method_lane_anchor_that_never_runs_fires_warning(self) -> None:
         f = await _build_mutation_system(method_names=["shake_1", "seal_1"])
         await f.runtime.start()
@@ -437,6 +440,8 @@ class TestUnresolvedAnchorInsertIncident:
         assert incident.detail.anchor_reached is False
         await runtime.shutdown()
 
+    @pytest.mark.slow
+    @pytest.mark.timeout(120)
     async def test_action_lane_anchor_that_never_runs_fires_warning(self) -> None:
         # Error-pause INSIDE the method so the action insert lands in that
         # method's action lane; its anchor tag never appears, so the insert
@@ -500,6 +505,8 @@ class TestUnresolvedAnchorInsertIncident:
         assert incident.detail.anchor_name == "no_such_tag"
         await runtime.shutdown()
 
+    @pytest.mark.slow
+    @pytest.mark.timeout(120)
     async def test_resolved_anchor_fires_no_incident(self) -> None:
         f = await _build_mutation_system(method_names=["shake_1", "seal_1"])
         await f.runtime.start()

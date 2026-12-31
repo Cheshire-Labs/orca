@@ -23,7 +23,7 @@ from tests.sdk_features.kit import (
 )
 from tests.test_helpers import wait_until
 
-pytestmark = [pytest.mark.asyncio, pytest.mark.timeout(120)]
+pytestmark = [pytest.mark.asyncio, pytest.mark.timeout(120), pytest.mark.slow]
 
 
 async def test_a_failed_call_pauses_by_default_and_a_step_retry_resends_only_it() -> None:

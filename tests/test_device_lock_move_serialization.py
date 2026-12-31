@@ -44,6 +44,8 @@ from tests.test_helpers import (
     create_test_transporter,
 )
 from tests.mock import outside_any_system
+from orca.workflow_models.actions.move_action import ThreadMoveStatusPublisher
+from tests.test_helpers import thread_move_owner
 
 
 class _ConcurrencyTracker:
@@ -167,8 +169,8 @@ async def test_real_move_path_serializes_with_dispatch_and_does_not_deadlock() -
     reservation.set_location(target)
     move.set_reservation(reservation)
     executing = ExecutableMoveAction(
-        status_manager=_mock_status_manager(),
-        context=_mock_thread_context(),
+        status_publisher=ThreadMoveStatusPublisher(_mock_status_manager(), _mock_thread_context()),
+        owner=thread_move_owner(_mock_thread_context()),
         action=move,
         labware_location_service=Mock(),
         command_pipeline=make_command_pipeline(Mock()),

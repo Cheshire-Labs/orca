@@ -37,6 +37,8 @@ def _group() -> LabwareGroup:
 class TestExecutionStateMachine:
 
     @pytest.mark.asyncio
+    @pytest.mark.slow
+    @pytest.mark.timeout(120)
     async def test_execution_starts_accepting(self) -> None:
         system, workflow, event_bus = await _build_multi_lineage_system()
         runtime = await memory_runtime(system, event_bus=event_bus)

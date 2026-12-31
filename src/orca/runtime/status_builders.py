@@ -5,6 +5,7 @@ friends in their signatures, so importing them means importing the engine.
 The models themselves have to stay reachable without it.
 """
 
+from orca.resource_models.labware_location_service import LabwareNotTrackedError
 from orca.runtime.status_models import (
     ActionSnapshot,
     MethodSnapshot,
@@ -132,7 +133,7 @@ def _location_name(thread: ExecutingLabwareThread) -> str | None:
     """Where the thread's labware is. A labware that never arrived is named at the start it was expected at.
 
     None for an ended thread whose labware the record no longer tracks, such as after a clear-all.
-    A thread still running with no tracked position is a fault and raises.
+    A thread still running with no tracked position raises `LabwareNotTrackedError`.
     """
     if thread.start_labware_never_arrived:
         return thread.start_location.name
@@ -140,7 +141,7 @@ def _location_name(thread: ExecutingLabwareThread) -> str | None:
         return thread.current_location.name
     try:
         return thread.current_location.name
-    except KeyError:
+    except LabwareNotTrackedError:
         return None
 
 
@@ -159,16 +160,17 @@ def _build_thread_snapshot(thread: ExecutingLabwareThread) -> ThreadSnapshot:
         pause_reason = "error" if thread.last_error is not None else thread.pause_reason_hint
 
     labware_template = thread.labware_template
+    completed_methods = thread.completed_methods
     return ThreadSnapshot(
         id=thread.id,
         name=thread.name,
         status=thread.status.name,
         current_location=_location_name(thread),
         current_method=method_snapshot,
-        completed_method_count=len(thread.completed_methods),
+        completed_method_count=len(completed_methods),
         last_error=last_error_str,
         pause_reason=pause_reason,
-        completed_methods=tuple(m.name for m in thread.completed_methods),
+        completed_methods=tuple(m.name for m in completed_methods),
         labware_template_name=labware_template.name if labware_template is not None else None,
         labware_id=thread.labware.id,
         labware_name=thread.labware.name,

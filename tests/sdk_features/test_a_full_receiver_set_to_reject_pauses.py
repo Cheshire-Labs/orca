@@ -30,9 +30,9 @@ from tests.sdk_features.kit import (
 from tests.test_helpers import wait_until
 
 # Above the sum of the waits one test makes in turn, so a slow wait fails with its own message.
-pytestmark = [pytest.mark.asyncio, pytest.mark.timeout(390)]
+pytestmark = [pytest.mark.asyncio, pytest.mark.timeout(390), pytest.mark.slow]
 
-POLICY = CapacityPolicy(max_contributions=2, overflow_action=OverflowAction.REJECT)
+POLICY = CapacityPolicy(max_uses=2, overflow_action=OverflowAction.REJECT)
 
 
 async def _third_paused(world: FeatureWorld, receiver_full: asyncio.Event) -> tuple[str, str]:

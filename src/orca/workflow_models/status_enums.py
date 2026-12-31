@@ -1,17 +1,8 @@
 from dataclasses import dataclass
-from enum import Enum
+from orca.str_enum import StrEnum
 
-class ActionStatus(str, Enum):
-    """Lifecycle phase of a single action.
-
-    Inheriting from ``str`` (with explicit string values that match each
-    member's ``.name``) makes the JSON wire shape intrinsic: default
-    ``model_dump(mode="json")`` and ``json.dumps`` of an ``ActionStatus``
-    value emit the canonical name string (``"COMPLETED"``, ``"PICKING"``,
-    ...) rather than an opaque ``auto()`` int. Existing code paths that
-    used ``.name`` keep producing the same wire form because ``.value``
-    now equals ``.name`` by construction.
-    """
+class ActionStatus(StrEnum):
+    """Lifecycle phase of a single action. Each value equals its name, which is the wire form."""
     CREATED = "CREATED"
     RESOLVED = "RESOLVED"
     AWAITING_LOCATION_RESERVATION = "AWAITING_LOCATION_RESERVATION"
@@ -26,7 +17,7 @@ class ActionStatus(str, Enum):
     SKIPPED = "SKIPPED"
     ABORTED = "ABORTED"
 
-class MethodStatus(str, Enum):
+class MethodStatus(StrEnum):
     """Lifecycle phase of one executing method.
 
     See ``ActionStatus`` for the rationale behind the explicit string
@@ -39,7 +30,7 @@ class MethodStatus(str, Enum):
     SKIPPED = "SKIPPED"
     PARTIAL_COMPLETE = "PARTIAL_COMPLETE"
 
-class LabwareThreadStatus(str, Enum):
+class LabwareThreadStatus(StrEnum):
     """Lifecycle phase of one labware thread.
 
     See ``ActionStatus`` for the rationale behind the explicit string
@@ -81,7 +72,7 @@ _TERMINAL_THREAD_STATUSES = frozenset({
 })
 
 
-class WorkflowStatus(str, Enum):
+class WorkflowStatus(StrEnum):
     """Lifecycle phase of one workflow run.
 
     See ``ActionStatus`` for the rationale behind the explicit string
@@ -93,20 +84,12 @@ class WorkflowStatus(str, Enum):
     COMPLETED = "COMPLETED"
     ERRORED = "ERRORED"
 
-class FailurePolicy(str, Enum):
-    """How an action error is handled.
-
-    Inheriting from ``str`` (with explicit string values that match each
-    member's ``.name``) makes the JSON wire shape intrinsic: Pydantic v2's
-    default ``model_dump(mode="json")`` emits ``.value`` -- now identical
-    to ``.name`` -- so a DTO that types a field as ``FailurePolicy`` and
-    forgets a custom ``field_serializer`` still ships the string form
-    (``"PAUSE"`` / ``"ABORT"``) rather than an opaque ``auto()`` int.
-    """
+class FailurePolicy(StrEnum):
+    """How an action error is handled. Each value equals its name, which is the wire form."""
     ABORT = "ABORT"
     PAUSE = "PAUSE"
 
-class PauseSite(str, Enum):
+class PauseSite(StrEnum):
     """WHERE a paused thread stopped, which decides what it can be told next.
 
     A thread pauses at several places and they honour different
@@ -145,7 +128,8 @@ class PauseSite(str, Enum):
     """An action's other labware did not arrive within ``co_labware_timeout``."""
 
     CO_LABWARE_LOST = "CO_LABWARE_LOST"
-    """An action's other labware will never arrive: its thread ended first, or the group left that optional thread out."""
+    """An action can never start: a plate it needs will never arrive (its thread ended first, or the group left
+    that optional thread out), or it does not take the plate of the thread that owns its method."""
 
     WAIT_EVENT_TIMEOUT = "WAIT_EVENT_TIMEOUT"
     """An ``orca.on`` or ``orca.branch`` thread step ran out of time waiting for its event."""
@@ -168,7 +152,7 @@ class PauseSite(str, Enum):
     serve it, or a spawn that failed."""
 
 
-class RecoveryDecision(str, Enum):
+class RecoveryDecision(StrEnum):
     """Operator decision when recovering an error-paused thread.
 
     See ``ActionStatus`` for the rationale behind the explicit string
@@ -202,7 +186,7 @@ class RecoveryDecision(str, Enum):
 
     @property
     def cli_word(self) -> str:
-        return self.value.lower().replace("_", "-")
+        return self.lower().replace("_", "-")
 
 
 ESCALATION_ORDER: tuple[RecoveryDecision, ...] = tuple(RecoveryDecision)
@@ -281,8 +265,8 @@ HONOURED_DECISIONS: dict[PauseSite, SiteRecovery] = {
     PauseSite.THREAD_STEP: SiteRecovery(_NOTHING_BOUND, _NOTHING_BOUND_BECAUSE),
     PauseSite.CO_LABWARE_LOST: SiteRecovery(
         frozenset({RecoveryDecision.ABORT_ACTION, RecoveryDecision.ABORT_THREAD}),
-        "the action is bound to labware that will not come, so waiting again cannot end: ABORT_ACTION skips the "
-        "action and ABORT_THREAD ends this plate",
+        "the action can never start, so waiting again cannot end: ABORT_ACTION skips the action and "
+        "ABORT_THREAD ends this plate",
     ),
     PauseSite.CO_LABWARE_WAIT: SiteRecovery(
         _NOTHING_BOUND,

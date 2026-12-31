@@ -19,7 +19,7 @@ from orca.devices.devices import LiquidHandler, Storage
 from orca.resource_models.deck_site_location import DeckSiteLocation
 from orca.resource_models.plate_pad import PlatePad
 from orca.resource_models.transporter import Transporter
-from orca.sdk.build import SystemBuild, Topology
+from orca.runtime.system_build import SystemBuild, Topology
 from orca.sdk.package import build_system
 from orca.workflow_models.actions.move_handler import MoveHandler
 from orca.system.system_map import SystemMap

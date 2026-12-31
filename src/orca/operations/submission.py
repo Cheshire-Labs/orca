@@ -1,6 +1,7 @@
 from orca.operations.submission_models import (
     GET_SUBMISSION_ROUTE,
     LIST_SUBMISSIONS_ROUTE,
+    PLAN_STARTS_ROUTE,
     SUBMIT_EXECUTION_ROUTE,
     SUBMIT_METHOD_EXECUTION_ROUTE,
 )
@@ -20,38 +21,22 @@ deserialize directly into the Request type, no per-surface
 wire model in between.
 """
 
-from orca.runtime.registries.device_registry import NOT_CONNECTED
-from orca.system.errors import DevicesNotReadyError
 from orca.operations.binding import RestBinding
 import dataclasses
 import logging
-from functools import singledispatch
-from typing import ClassVar, Mapping, Protocol, runtime_checkable
-from pydantic import BaseModel
-from orca.operations.error_codes import ErrorCode
-from orca.operations.protocol import OperationError, message_of
-from orca.operations._spawn_incompatible import spawn_incompatible
-from orca.operations._interface_mismatch import interface_mismatch
+from typing import ClassVar, Protocol, runtime_checkable
+from pydantic import BaseModel, JsonValue
+from orca.operations.protocol import OperationError
+from orca.operations.error_mapping import operator_answer
 from orca.modes.run_modes import WorkflowRunMode
 from orca.runtime.runtime_interface import ISystemRuntime
 from orca.runtime.errors import (
-    EventHooksNotInTheWorkflowError,
-    NoLabwareCanOwnTheMethodError,
-    OtherRunModeActiveError,
-    DeploymentProfileNotFoundError,
-    LabwareTemplateNotFoundError,
-    MethodNotFoundError,
-    RunModeMismatchError,
-    RunModeRequiredError,
-    SimSpeedupNotApplicableError,
+    NotEnoughSpotsError,
     StartLocationsOccupiedError,
-    SubmissionBlockedByOrphanedBacklogError,
-    SubmissionToPausedExecutionError,
-    TopologyCollisionError,
-    UnknownLocationError,
 )
-from orca.workflow_models.errors import ReuseThreadCannotBeEntryError, SpawnIncompatibleError
+from orca.workflow_models.start_candidates import StartSpotsTakenError
 from orca.operations.state_models import UnsettledSubjectDTO
+from orca.runtime.start_plan_lines import StartPlan
 from orca.runtime.status_models import SubmissionSnapshot
 from orca.workflow_models.submission_modes import BatchMode
 from orca.operations.submission_models import (
@@ -61,9 +46,10 @@ from orca.operations.submission_models import (
     ListSubmissionsResponse,
     MethodExecutionRequest,
     MethodExecutionResponse,
+    PlanStartsResponse,
+    StartPlanLineDTO,
     SubmitExecutionRequest,
     SubmitExecutionResponse,
-    _OccupiedSlotExtra,
 )
 from orca.operations.wire_models import AcquisitionDTO, LabwareGroupDTO, SubmissionDTO
 from orca.runtime.execution_record import ExecutionRecord
@@ -77,7 +63,7 @@ from orca.workflow_models.labware_group import (
     PoolAcquisition,
 )
 from orca.state.unsettled import UnsettledSubject
-from orca.variables.errors import OptionValue, SubmissionInputsRefusedError, VariableValidationError
+from orca.variables.errors import OptionValue
 
 
 logger = logging.getLogger("orca")
@@ -102,6 +88,17 @@ class _SubmissionFacadeProtocol(Protocol):
     ) -> list[SubmissionSnapshot]: ...
 
     def get_submission(self, submission_id: str) -> SubmissionSnapshot: ...
+
+    async def plan(
+        self, *,
+        workflow_name: str,
+        groups: tuple[LabwareGroup, ...] = (),
+        variables: dict[str, OptionValue] | None = None,
+        batch_mode: BatchMode = BatchMode.STANDALONE,
+        deployment_profile: str | None = None,
+        mode: WorkflowRunMode | None = None,
+        sim_speedup: float | None = None,
+    ) -> StartPlan: ...
 
 
 @runtime_checkable
@@ -140,21 +137,21 @@ class _RuntimeWithSubmissionReads(Protocol):
 
 
 def _acquisition_from_dto(dto: AcquisitionDTO) -> Acquisition:
-    """Map AcquisitionDTO → runtime Acquisition variant."""
+    """Map AcquisitionDTO â†’ runtime Acquisition variant."""
     kind = dto.kind
     if kind == "pool":
         return PoolAcquisition()
     if kind == "barcode":
         if not dto.barcode:
-            raise ValueError("barcode acquisition requires a 'barcode' field")
+            raise AcquisitionValidationError("barcode acquisition requires a 'barcode' field")
         return BarcodeAcquisition(barcode=dto.barcode)
     if kind == "location":
         if not dto.source_location:
-            raise ValueError(
+            raise AcquisitionValidationError(
                 "location acquisition requires a 'source_location' field",
             )
         if dto.verify_barcode is not None:
-            raise ValueError(
+            raise AcquisitionValidationError(
                 "verify_barcode is not supported: nothing reads a barcode when the labware is picked up, "
                 "so it cannot be checked. To take a labware by its barcode, use kind 'barcode'.",
             )
@@ -165,7 +162,7 @@ def _acquisition_from_dto(dto: AcquisitionDTO) -> Acquisition:
 def _build_runtime_groups(
     groups: list[LabwareGroupDTO],
 ) -> tuple[LabwareGroup, ...]:
-    """Convert wire groups → runtime LabwareGroup tuple."""
+    """Convert wire groups â†’ runtime LabwareGroup tuple."""
     return tuple(
         LabwareGroup(
             id=g.id,
@@ -182,224 +179,48 @@ def _build_runtime_groups(
     )
 
 
-
-@singledispatch
-def submit_refusal(exc: Exception) -> OperationError:
-    """The error every submit path answers an engine refusal with. `SUBMIT_REFUSALS` lists what it maps."""
-    raise TypeError(f"no submit refusal for {type(exc).__name__}") from exc
+SPOT_REFUSALS = (StartLocationsOccupiedError, StartSpotsTakenError, NotEnoughSpotsError)
 
 
-submit_refusal.register(TopologyCollisionError, interface_mismatch)
+def _groups_of(req: SubmitExecutionRequest) -> tuple[LabwareGroup, ...]:
+    return _build_runtime_groups(req.groups or [])
 
 
-@submit_refusal.register
-def _sim_speedup_not_applicable(
-    exc: SimSpeedupNotApplicableError,
-) -> OperationError:
-    """A sim speed-up where none can apply: a LIVE run, or a joining submission.
-    A shape refusal, 422, like the LIVE-override gate."""
-    return OperationError.of(
-        ErrorCode.SIM_SPEEDUP_NOT_APPLICABLE,
-        str(exc),
-        reason=exc.reason,
-        execution_id=exc.execution_id,
+async def _plan(submissions: _SubmissionFacadeProtocol, req: SubmitExecutionRequest) -> StartPlan:
+    return await submissions.plan(
+        workflow_name=req.workflow_name,
+        groups=_groups_of(req),
+        variables=req.variables,
+        batch_mode=BatchMode[req.batch_mode],
+        deployment_profile=req.deployment_profile,
+        mode=WorkflowRunMode[req.run_mode],
+        sim_speedup=req.sim_speedup,
     )
 
 
-@submit_refusal.register
-def _run_mode_mismatch(exc: RunModeMismatchError) -> OperationError:
-    """JOIN_EXISTING submission's run_mode differs from the live execution's.
+class PlanStartsOperation:
+    """Where a submission's plates would start, what stands on each spot, and whether they fit.
 
-    Status 409 because the engine state (the existing execution's mode)
-    is what blocks the submission, not the submission's shape. Carries
-    the blocking execution + mode pair so callers can render an
-    actionable error.
+    Same body as a submission. Nothing is started or claimed. Refuses as submit does for anything
+    but the spots; a refusal over spots is the plan's `refusal`.
     """
-    return OperationError.of(
-        ErrorCode.RUN_MODE_MISMATCH,
-        str(exc),
-        blocking_execution_id=exc.blocking_execution_id,
-        blocking_workflow_name=exc.blocking_workflow_name,
-        existing_run_mode=exc.existing_run_mode.value,
-        submitted_run_mode=exc.submitted_run_mode.value,
-    )
 
+    Request: ClassVar[type[BaseModel]] = PLAN_STARTS_ROUTE.request
+    Response: ClassVar[type[BaseModel]] = PLAN_STARTS_ROUTE.response
+    binding: ClassVar[RestBinding] = PLAN_STARTS_ROUTE.binding
 
-@submit_refusal.register
-def _submission_to_paused_execution(
-    exc: SubmissionToPausedExecutionError,
-) -> OperationError:
-    """JOIN_EXISTING submission targeting a paused execution.
+    def __init__(self, runtime: _RuntimeWithSubmission) -> None:
+        self._runtime = runtime
 
-    Engine-state refusal -> 409 (the execution's pause latch is what
-    blocks the join, not the submission's shape). Carries the blocking
-    execution + workflow so callers can resume it or resubmit STANDALONE,
-    mirroring the run-mode-mismatch precedent.
-    """
-    return OperationError.of(
-        ErrorCode.SUBMISSION_TO_PAUSED_EXECUTION,
-        str(exc),
-        blocking_execution_id=exc.blocking_execution_id,
-        blocking_workflow_name=exc.blocking_workflow_name,
-    )
+    async def run(self, req: SubmitExecutionRequest) -> PlanStartsResponse:
+        plan = await _plan(self._runtime.submissions, req)
+        return PlanStartsResponse.from_plan(plan)
 
-
-@submit_refusal.register
-def _submission_blocked_by_orphaned_backlog(
-    exc: SubmissionBlockedByOrphanedBacklogError,
-) -> OperationError:
-    """JOIN_EXISTING submission targeting an execution with a quarantined slot.
-
-    Engine-state refusal -> 409. A batchable join would route straight into
-    the quarantined backlog, which the accept-partial resume discards.
-    Carries the blocking execution + workflow so callers can resume it
-    first or resubmit STANDALONE.
-    """
-    return OperationError.of(
-        ErrorCode.SUBMISSION_BLOCKED_BY_ORPHANED_BACKLOG,
-        str(exc),
-        blocking_execution_id=exc.blocking_execution_id,
-        blocking_workflow_name=exc.blocking_workflow_name,
-    )
-
-
-@submit_refusal.register
-def other_run_mode_active(exc: OtherRunModeActiveError) -> OperationError:
-    """A system runs in one run mode at a time: 409, naming the running execution and both modes."""
-    return OperationError.of(
-        ErrorCode.OTHER_RUN_MODE_ACTIVE,
-        str(exc),
-        blocking_execution_id=exc.blocking_execution_id,
-        blocking_workflow_name=exc.blocking_workflow_name,
-        existing_run_mode=exc.existing_run_mode.value,
-        submitted_run_mode=exc.submitted_run_mode.value,
-    )
-
-
-_START_THE_CLIENT = (
-    ". Start the orca-client that runs them, on its computer: `python -m orca_client --config <its config file>`."
-    " The orca-client README shows the config file."
-)
-
-
-@submit_refusal.register
-def devices_not_ready(exc: DevicesNotReadyError) -> OperationError:
-    """A run refused at its start: 409, naming each device that did not come up and why."""
-    waits_on_a_client = any(why.startswith(NOT_CONNECTED) for why in exc.devices.values())
-    return OperationError.of(
-        ErrorCode.DEVICES_NOT_READY,
-        str(exc) + (_START_THE_CLIENT if waits_on_a_client else ""),
-        devices=dict(exc.devices),
-    )
-
-
-@submit_refusal.register
-def _start_locations_occupied(
-    exc: StartLocationsOccupiedError,
-) -> OperationError:
-    """The pre-submit start-location check found one or more occupied slots.
-
-    Status 409 because operator action (clear the location) unblocks
-    the submission. Extras list each occupied slot for an actionable UI.
-    """
-    return OperationError.of(
-        ErrorCode.START_LOCATION_OCCUPIED,
-        str(exc),
-        occupied=[
-            _OccupiedSlotExtra(
-                position_id=slot.position_id,
-                existing_labware_id=slot.existing_labware_id,
-                existing_labware_name=slot.existing_labware_name,
-                existing_template_name=slot.existing_template_name,
-                source=slot.source,
-            ).model_dump()
-            for slot in exc.occupied
-        ],
-    )
-
-
-@submit_refusal.register
-def _reuse_thread_cannot_be_entry(
-    exc: ReuseThreadCannotBeEntryError,
-) -> OperationError:
-    """A ``start_reuse_existing=True`` thread was registered as an entry.
-
-    Build-time check that fires at submit when the system was authored
-    against the wrong primitive. Status 409 because the submission is
-    refused on engine-state grounds (workflow shape is incompatible
-    with the submit path).
-    """
-    return OperationError.of(
-        ErrorCode.REUSE_THREAD_CANNOT_BE_ENTRY,
-        str(exc),
-        thread_name=exc.thread_name,
-    )
-
-
-
-@submit_refusal.register
-def _run_mode_required(exc: RunModeRequiredError) -> OperationError:
-    return OperationError.of(ErrorCode.RUN_MODE_REQUIRED, str(exc))
-
-
-@submit_refusal.register
-def _spawn_incompatible(exc: SpawnIncompatibleError) -> OperationError:
-    return spawn_incompatible(exc)
-
-
-@submit_refusal.register
-def _profile_not_found(exc: DeploymentProfileNotFoundError) -> OperationError:
-    return OperationError.of(ErrorCode.PROFILE_NOT_FOUND, message_of(exc))
-
-
-@submit_refusal.register
-def _variables_refused(exc: VariableValidationError) -> OperationError:
-    return OperationError.validation_error(str(exc))
-
-
-@submit_refusal.register
-def _inputs_refused(exc: SubmissionInputsRefusedError) -> OperationError:
-    return OperationError.validation_error(str(exc))
-
-
-@submit_refusal.register
-def _acquisition_refused(exc: AcquisitionValidationError) -> OperationError:
-    return OperationError.validation_error(str(exc))
-
-
-@submit_refusal.register
-def _event_hooks_refused(exc: EventHooksNotInTheWorkflowError) -> OperationError:
-    return OperationError.validation_error(str(exc))
-
-
-@submit_refusal.register
-def _no_labware_owns_the_method(exc: NoLabwareCanOwnTheMethodError) -> OperationError:
-    return OperationError.validation_error(str(exc))
-
-
-@submit_refusal.register
-def _method_not_found(exc: MethodNotFoundError) -> OperationError:
-    return OperationError.of(ErrorCode.METHOD_NOT_FOUND, message_of(exc))
-
-
-@submit_refusal.register
-def _labware_template_not_found(exc: LabwareTemplateNotFoundError) -> OperationError:
-    return OperationError.of(ErrorCode.LABWARE_TEMPLATE_NOT_FOUND, message_of(exc))
-
-
-@submit_refusal.register
-def _location_not_found(exc: UnknownLocationError) -> OperationError:
-    return OperationError.of(ErrorCode.LOCATION_NOT_FOUND, message_of(exc), location=exc.location)
-
-
-SUBMIT_REFUSALS: tuple[type[Exception], ...] = tuple(t for t in submit_refusal.registry if t is not object)
 
 class SubmitExecutionOperation:
     """Submit a workflow through `submissions.submit_group`. No groups is one default group.
 
-    An engine refusal maps through `submit_refusal`, `KeyError` to
-    `workflow_not_found`, `ValueError` to `validation_error` and
-    `RuntimeError` to `conflict`.
+    An error written for an operator answers with its own code; anything else is our bug.
     """
 
     Request: ClassVar[type[BaseModel]] = SUBMIT_EXECUTION_ROUTE.request
@@ -408,6 +229,16 @@ class SubmitExecutionOperation:
 
     def __init__(self, runtime: _RuntimeWithSubmission):
         self._runtime = runtime
+
+    async def _with_the_plan(self, error: OperationError, req: SubmitExecutionRequest) -> OperationError:
+        """A refusal over spots carries the plan's lines and how many plates fit, read right after it."""
+        try:
+            plan = await _plan(self._runtime.submissions, req)
+        except Exception:
+            logger.warning("could not read the start plan for a refused submission", exc_info=True)
+            return error
+        lines: list[JsonValue] = [StartPlanLineDTO.from_line(line).model_dump(mode="json") for line in plan.lines]
+        return OperationError(error.code, error.message, {"lines": lines, "fits": plan.fits, **(error.extras or {})})
 
     async def _unsettled_now(self) -> list[UnsettledSubjectDTO]:
         """What a person still owes the system, read once per submission.
@@ -430,11 +261,7 @@ class SubmitExecutionOperation:
             return []
 
     async def run(self, req: SubmitExecutionRequest) -> SubmitExecutionResponse:
-        try:
-            runtime_groups = _build_runtime_groups(req.groups or [])
-        except ValueError as exc:
-            raise OperationError.validation_error(str(exc)) from exc
-
+        runtime_groups = _groups_of(req)
         try:
             snap = await self._runtime.submissions.submit_group(
                 workflow_name=req.workflow_name,
@@ -447,19 +274,8 @@ class SubmitExecutionOperation:
                 sim_speedup=req.sim_speedup,
                 confirm=True,
             )
-        except SUBMIT_REFUSALS as exc:
-            raise submit_refusal(exc) from exc
-        except KeyError as exc:
-            missing = exc.args[0] if exc.args else req.workflow_name
-            raise OperationError.of(
-                ErrorCode.WORKFLOW_NOT_FOUND,
-                f"workflow or labware template not found: {missing!s}",
-                workflow_name=req.workflow_name,
-            ) from exc
-        except ValueError as exc:
-            raise OperationError.validation_error(str(exc)) from exc
-        except RuntimeError as exc:
-            raise OperationError.of(ErrorCode.CONFLICT, str(exc)) from exc
+        except SPOT_REFUSALS as exc:
+            raise await self._with_the_plan(operator_answer(exc), req) from exc
 
         return SubmitExecutionResponse.from_snapshot(
             snap, await self._unsettled_now(),
@@ -484,20 +300,9 @@ class ListSubmissionsOperation:
     async def run(
         self, req: ListSubmissionsRequest,
     ) -> ListSubmissionsResponse:
-        try:
-            snaps = self._runtime.submissions.list_submissions(
-                execution_id=req.execution_id,
-            )
-        except KeyError as exc:
-            raise OperationError.of(
-                ErrorCode.EXECUTION_NOT_FOUND,
-                (
-                    f"execution {req.execution_id!r} not found"
-                    if req.execution_id is not None
-                    else "execution not found"
-                ),
-                execution_id=req.execution_id,
-            ) from exc
+        snaps = self._runtime.submissions.list_submissions(
+            execution_id=req.execution_id,
+        )
         return ListSubmissionsResponse(
             submissions=[_submission_to_dto(s) for s in snaps],
         )
@@ -517,14 +322,7 @@ class GetSubmissionOperation:
     async def run(
         self, req: GetSubmissionRequest,
     ) -> GetSubmissionResponse:
-        try:
-            snap = self._runtime.submissions.get_submission(req.submission_id)
-        except KeyError as exc:
-            raise OperationError.of(
-                ErrorCode.SUBMISSION_NOT_FOUND,
-                f"submission {req.submission_id!r} not found",
-                submission_id=req.submission_id,
-            ) from exc
+        snap = self._runtime.submissions.get_submission(req.submission_id)
         return GetSubmissionResponse(submission=_submission_to_dto(snap))
 
 
@@ -539,27 +337,18 @@ class SubmitMethodExecutionOperation:
         self._runtime = runtime
 
     async def run(self, req: MethodExecutionRequest) -> MethodExecutionResponse:
-        try:
-            record = await self._runtime.submissions.submit_method(
-                workflow_name=req.workflow_name,
-                method_name=req.method_name,
-                labware_start=req.labware_start,
-                labware_end=req.labware_end,
-                variables=req.variables,
-                deployment_profile=req.deployment_profile,
-                mode=WorkflowRunMode[req.run_mode],
-                event_hooks=req.event_hooks,
-                sim_speedup=req.sim_speedup,
-                confirm=True,
-            )
-        except SUBMIT_REFUSALS as exc:
-            raise submit_refusal(exc) from exc
-        except KeyError as exc:
-            raise OperationError.of(ErrorCode.WORKFLOW_NOT_FOUND, message_of(exc)) from exc
-        except (ValueError, TypeError) as exc:
-            raise OperationError.validation_error(str(exc)) from exc
-        except RuntimeError as exc:
-            raise OperationError.of(ErrorCode.CONFLICT, str(exc)) from exc
+        record = await self._runtime.submissions.submit_method(
+            workflow_name=req.workflow_name,
+            method_name=req.method_name,
+            labware_start=req.labware_start,
+            labware_end=req.labware_end,
+            variables=req.variables,
+            deployment_profile=req.deployment_profile,
+            mode=WorkflowRunMode[req.run_mode],
+            event_hooks=req.event_hooks,
+            sim_speedup=req.sim_speedup,
+            confirm=True,
+        )
         return MethodExecutionResponse(
             execution_id=record.id,
             workflow_name=record.workflow_name,

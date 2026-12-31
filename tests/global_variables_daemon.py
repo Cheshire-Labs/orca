@@ -7,7 +7,7 @@ from fastapi import FastAPI
 import orca.orca as orca
 from orca.daemon.app import create_app
 from orca.events.event_bus import EventBus
-from orca.sdk.build import Topology
+from orca.runtime.system_build import Topology
 from tests.memory_activity import memory_daemon_system, memory_ops_store
 from tests.setup_package import package_stores
 

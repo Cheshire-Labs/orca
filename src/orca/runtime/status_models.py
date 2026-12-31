@@ -14,10 +14,11 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Protocol
 
+from cheshire_drivers.plate_side import PlateOrientation
 from cheshire_drivers.gateway_protocol import EffectiveMode
 from cheshire_drivers.move_parameters import MoveParameterPatch
 
-from orca.gateway.device_fault import DeviceFaultSummary
+from orca.device_commands.device_fault import DeviceFaultSummary
 from orca.state.provenance import Provenance
 from pydantic import BaseModel, ConfigDict, JsonValue
 
@@ -60,7 +61,7 @@ class ThreadSnapshot:
     completed_method_count: int
     last_error: str | None                    # set when status is PAUSED due to action error
     pause_reason: str | None                  # "manual" | "system" | "error" | None (not paused)
-    completed_methods: tuple[str, ...]        # template names of finished methods, in execution order
+    completed_methods: tuple[str, ...]        # template names of methods that ran to the end, in execution order; skipped and aborted methods are left out
     labware_template_name: str | None = None  # the labware this thread carries; None for threads without a labware (e.g. join-only/synthetic threads). Operator surfaces use this to pre-validate insert-method against the method's action inputs.
     labware_id: str | None = None             # identity of the carried instance, so an operator surface can act on it (discharge a manual-remove park) without knowing that a thread's id IS its labware's id. Equal to `id` by construction; named separately so a client never has to rely on that.
     labware_name: str | None = None           # display name of the carried instance; equal to `name` for the same reason
@@ -80,8 +81,8 @@ class ReservationSnapshot:
     # (system-held / manual holds). Wire-shape change from prior
     # ``str`` typing that masked None as the literal ``"unknown"``.
     thread_id: str | None
-    # Populated by the cross-execution daemon route. Per-execution routes
-    # leave it None: the URL already pins the scope.
+    # Set by the reservations route to the run whose thread holds it. None
+    # for a hold no run's thread owns.
     execution_id: str | None = None
     # What the hold is FOR. A surface that only knows a position is held can
     # invite a placement the engine is about to refuse.
@@ -187,6 +188,9 @@ class LabwareSnapshot:
     operator has put anything down, so a location alone does not mean the
     labware is there. None when nothing has ever placed it anywhere.
     """
+    orientation: PlateOrientation | None = None
+    """Which way round it is at ``current_location``: turned or not at a site, the side held in a gripper. None when
+    it is nowhere."""
     carry_override: MoveParameterPatch = field(default_factory=MoveParameterPatch)
     """How this one piece of labware is being carried; empty for almost all."""
     contents_provenance: Provenance = Provenance.UNKNOWN
@@ -196,6 +200,8 @@ class LabwareSnapshot:
     restart, a reconnect, an error pause) and nobody has looked since. UNKNOWN
     means nothing has ever said, which is not the same as an empty labware.
     """
+    used_by_execution_id: str | None = None
+    """The run that took this labware. None when no run has. Labware that serves every run is never marked."""
 
 
 @dataclass(frozen=True)
@@ -337,6 +343,8 @@ class TopologyDeviceEntry:
     # this device advertised. Required, not defaulted: a construction path that
     # forgot it would read as a real declaration and narrow a dispatch gate.
     interfaces_are_class_defaults: bool = field(kw_only=True)
+    # Whether a plate may sit turned on the device's sites; None for a transporter.
+    allows_turned: bool | None = field(kw_only=True)
 
 
 @dataclass(frozen=True)
@@ -376,6 +384,7 @@ class TopologyCard(BaseModel):
     # See `TopologyDeviceEntry.interfaces_are_class_defaults`. Dispatch reads
     # this to tell "declared narrower on purpose" from "nothing declared yet".
     declared_interfaces_are_class_defaults: bool
+    allows_turned: bool | None
 
 
 class ReportedDeviceLink(BaseModel):
@@ -596,12 +605,15 @@ class MoverSnapshot:
     that consume it wire teachpoints and graph edges a device-owned gripper has
     neither of. This is the list for the operator question those miss:
     which of the machine's grippers is holding something right now.
+
+    ``position_ids`` are the positions the route graph has it carrying to or from.
     """
     name: str
     type_name: str
     is_busy: bool
     gripper_position_id: str
     current_labware_id: str | None
+    position_ids: tuple[str, ...]
     under_external_control: bool = False
     external_control_hold: str | None = None
     """Why an operator is holding this, or None if nobody is.
@@ -651,7 +663,12 @@ class ThreadTemplateSnapshot:
     name: str
     labware_template_name: str
     start_position_id: str
+    """The first start candidate."""
+    start_position_ids: tuple[str, ...]
+    """Every start candidate; each new thread takes a free one."""
     end_position_ids: tuple[str, ...]
+    """Empty when the thread ends back where it started; see ends_back_to_start."""
+    ends_back_to_start: bool
     labware_type: str
     placed_before_run: bool
     """True when an operator puts this labware on its start position before the run starts."""

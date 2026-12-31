@@ -28,7 +28,7 @@ from cheshire_drivers.gateway_protocol import (
     StatusMessage,
 )
 from orca.gateway.auth import IConnectionAuthenticator, NullConnectionAuthenticator
-from orca.gateway.registry.snapshot import DeviceSnapshot
+from orca.device_commands.snapshot import DeviceSnapshot
 from orca.gateway.websocket.router import create_gateway_router
 from tests.gateway_parts import GatewayParts, answer_assignment, gateway_parts
 

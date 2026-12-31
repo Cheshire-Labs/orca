@@ -17,7 +17,7 @@ from tests.sdk_features.kit import (
     wait_for_the_end,
 )
 
-pytestmark = [pytest.mark.asyncio, pytest.mark.timeout(120)]
+pytestmark = [pytest.mark.asyncio, pytest.mark.timeout(120), pytest.mark.slow]
 
 
 async def test_two_plates_are_recorded_on_two_shelves_and_the_arm_placed_each_there() -> None:

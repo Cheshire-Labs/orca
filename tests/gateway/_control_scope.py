@@ -1,6 +1,6 @@
 """Operator control for tests that pin dispatch, not the topology.
 
-The runner opens ``orca.gateway.operator_commands.operator_control``, which refuses when the runtime is
+The runner opens ``orca.runtime.operator.commands.operator_control``, which refuses when the runtime is
 not built: correct in production, and not what a unit test over the batch's own behaviour is pinning. ``stub_control_scope``
 resolves every device against an empty runtime and keeps the gateway's
 controller, so the gate under test is the one the test names.
@@ -16,12 +16,12 @@ import pytest
 from pydantic import JsonValue
 
 from orca.events.event_bus import EventBus
-from orca.gateway.operator_commands import OperatorControl
+from orca.runtime.operator.commands import OperatorControl
 from orca.gateway.device_gateway import DeviceGateway
 from tests.no_devices import NullGatewayRegistry
 from orca.modes.run_modes import WorkflowRunMode
 from orca.runtime.runtime_interface import ISystemRuntime
-from orca.sdk.build import Topology
+from orca.runtime.system_build import Topology
 from orca.sdk.package import build_system
 from tests.memory_activity import memory_ops_store, memory_runtime
 from tests.setup_package import package_stores
@@ -94,4 +94,4 @@ def stub_control_scope(monkeypatch: pytest.MonkeyPatch) -> None:
                 empty, device_id, device, None, WorkflowRunMode.LIVE, KeptCommands(), gateway.controller,
             )
 
-    monkeypatch.setattr("orca.gateway.operator_commands.operator_control", _scope)
+    monkeypatch.setattr("orca.runtime.operator.commands.operator_control", _scope)

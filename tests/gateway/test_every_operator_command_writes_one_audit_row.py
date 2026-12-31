@@ -6,14 +6,15 @@ import pytest
 from cheshire_drivers.command_table import COMMANDS
 from cheshire_drivers.shaker_models import ShakeRequest
 
-from orca.gateway.operator_commands import OperatorDeviceCommands
+from orca.runtime.operator.commands import OperatorDeviceCommands
+from orca.operations.error_mapping import error_label
 
 from tests.audit_capture import AuditCapture
 
 
 def _runner(monkeypatch: pytest.MonkeyPatch) -> OperatorDeviceCommands:
     monkeypatch.setattr(OperatorDeviceCommands, "_send", AsyncMock(return_value=(None, 0.0)))
-    return OperatorDeviceCommands(MagicMock(), lambda: None)
+    return OperatorDeviceCommands(MagicMock(), lambda: None, error_label)
 
 
 @pytest.mark.asyncio

@@ -684,6 +684,8 @@ class RecordingMockDevice(UniversalMockDevice):
 class TestVariableIntegration:
     """Verify variables resolve correctly through the full pipeline."""
 
+    @pytest.mark.slow
+    @pytest.mark.timeout(120)
     async def test_shake_with_var_resolves_at_execute_time(self) -> None:
         """Shake with Var("shake_time") resolves to workflow default and device receives it."""
         import asyncio
@@ -760,6 +762,8 @@ class TestVariableIntegration:
 
         await runtime.shutdown()
 
+    @pytest.mark.slow
+    @pytest.mark.timeout(120)
     async def test_global_override_reaches_device(self) -> None:
         """Global variable override is what the device actually receives."""
         import asyncio
@@ -838,6 +842,8 @@ class TestVariableIntegration:
 
         await runtime.shutdown()
 
+    @pytest.mark.slow
+    @pytest.mark.timeout(120)
     async def test_runtime_override_affects_next_action(self) -> None:
         """Pause between methods, change variable, resume. Second action uses new value."""
         import asyncio

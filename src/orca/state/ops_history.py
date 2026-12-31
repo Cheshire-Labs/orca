@@ -11,7 +11,7 @@ which execution the labware belongs to.
 """
 import time
 import uuid
-from typing import Callable, List, Literal
+from typing import Callable, List
 
 from typing_extensions import Self
 
@@ -22,6 +22,7 @@ from orca.state.records import (
     ObservationGapDetails,
     OperationRecord,
     SetTipStateDetails,
+    Head,
     HeadObservationGapDetails,
     MountedTipsAssertedDetails,
     MountedTipsConfirmedDetails,
@@ -315,7 +316,7 @@ class OpsHistory:
         await self._write(record)
 
     async def append_head_observation_gap(
-        self, device_name: str, cause: ObservationGapCause, head: Literal["channels", "head96"] | None = None,
+        self, device_name: str, cause: ObservationGapCause, head: Head | None = None,
     ) -> None:
         """Nobody was watching this head for a while.
 

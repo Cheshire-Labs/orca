@@ -31,6 +31,7 @@ from orca.workflow_models.pause_checkpoint import IPauseCheckpoint
 from orca.workflow_models.status_enums import ActionStatus
 from orca.workflow_models.status_manager import StatusManager
 from orca.devices.interpreter_resolution import resolve_operation_interpreter
+from orca.device_commands.exceptions import error_type_of
 
 orca_logger = logging.getLogger("orca")
 
@@ -264,7 +265,7 @@ class ExecutableLocationAction:
         error = self._terminal_error
         if error is None:
             return "Unknown", "the action recorded no failure"
-        return type(error).__name__, str(error)
+        return error_type_of(error), str(error)
 
     def _wire_action_body_context(self) -> None:
         self._action.set_execution_context(

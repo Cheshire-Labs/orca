@@ -11,7 +11,7 @@ from orca.workflow_models.thread_context import ThreadContext
 from orca.workflow_models.workflow_context import WorkflowContext
 from tests.sdk_features.kit import build_world, close_world, new_lab, plate_template, run_to_end, speeds
 
-pytestmark = [pytest.mark.asyncio, pytest.mark.timeout(120)]
+pytestmark = [pytest.mark.asyncio, pytest.mark.timeout(120), pytest.mark.slow]
 
 
 async def test_both_started_threads_run_and_the_unasked_thread_does_not() -> None:

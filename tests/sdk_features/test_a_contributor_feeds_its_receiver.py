@@ -1,4 +1,4 @@
-"""`thread(contributes_to=[receiver])`: the contributor's transfers land on the receiver's record.
+"""`thread(uses=[receiver])`: the contributor's transfers land on the receiver's record.
 
 The receiver staying open while a feeder is live is in `test_a_receiver_loop_ends_when_no_feeder_is_live.py`.
 """
@@ -21,13 +21,13 @@ from tests.sdk_features.kit import (
     run_to_end,
 )
 
-pytestmark = [pytest.mark.asyncio, pytest.mark.timeout(180)]
+pytestmark = [pytest.mark.asyncio, pytest.mark.timeout(180), pytest.mark.slow]
 
 
 async def test_the_receiver_gains_what_each_contributor_lost() -> None:
     lab = new_lab()
     transfers = Transfers()
-    world = await build_world(lab, capacity_workflow(lab, transfers, capacity=CapacityPolicy(max_contributions=4)))
+    world = await build_world(lab, capacity_workflow(lab, transfers, capacity=CapacityPolicy(max_uses=4)))
     try:
         execution_id, ended = await run_to_end(world, groups=sample_groups(2), timeout=120)
         assert set(ended.values()) == {"COMPLETED"}, ended

@@ -27,7 +27,7 @@ from cheshire_drivers.gateway_protocol import (
 )
 
 from orca.gateway.device_gateway import DeviceGateway
-from orca.gateway.registry.connection_tracker import IDeviceConnectionTracker
+from orca.device_commands.gateway_interfaces import IDeviceConnectionTracker
 from orca.gateway.websocket.connection_events import take_status_report
 
 logger = logging.getLogger(__name__)

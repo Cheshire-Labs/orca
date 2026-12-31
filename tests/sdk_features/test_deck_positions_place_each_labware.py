@@ -30,7 +30,7 @@ from tests.sdk_features.kit import (
     wait_for_the_end,
 )
 
-pytestmark = [pytest.mark.asyncio, pytest.mark.timeout(120)]
+pytestmark = [pytest.mark.asyncio, pytest.mark.timeout(120), pytest.mark.slow]
 
 
 async def test_the_plate_is_at_its_deck_slot_during_the_action_and_the_move_names_it() -> None:

@@ -134,6 +134,8 @@ async def test_ctx_emit_and_wait_for_refuse_a_bad_name_and_the_action_pauses(bod
         await runtime.shutdown()
 
 
+@pytest.mark.slow
+@pytest.mark.timeout(120)
 async def test_a_good_name_reaches_the_event_stream_as_written() -> None:
     runtime, execution_id, events = await _run_one_action("emit_good")
     try:

@@ -99,20 +99,25 @@ def make_session_factory(engine: AsyncEngine) -> async_sessionmaker[AsyncSession
 
 
 def create_tables(conn: Connection, tables: Sequence[Table] | None = None) -> None:
-    """Create the tables, and any nullable column or index a table made before it was declared lacks."""
+    """Create the tables, and any index, nullable column or column with a server default an older table lacks."""
     Base.metadata.create_all(conn, tables=tables)
     for table in tables if tables is not None else Base.metadata.sorted_tables:
-        _add_missing_nullable_columns(conn, table)
+        _add_missing_columns(conn, table)
         for index in table.indexes:
             index.create(conn, checkfirst=True)
 
 
-def _add_missing_nullable_columns(conn: Connection, table: Table) -> None:
+def _add_missing_columns(conn: Connection, table: Table) -> None:
     present = {column["name"] for column in inspect(conn).get_columns(table.name)}
     operations = Operations(MigrationContext.configure(conn))
     for column in table.columns:
-        if column.name not in present and column.nullable:
-            operations.add_column(table.name, Column(column.name, column.type, nullable=True))
+        if column.name in present:
+            continue
+        if column.nullable or column.server_default is not None:
+            operations.add_column(
+                table.name,
+                Column(column.name, column.type, nullable=column.nullable, server_default=column.server_default),
+            )
 
 
 async def create_all_tables(engine: AsyncEngine) -> None:

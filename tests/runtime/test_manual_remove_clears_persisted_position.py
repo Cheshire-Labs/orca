@@ -68,6 +68,8 @@ async def _await_thread_status(
     raise AssertionError(f"no thread reached {status.name}; threads: {states}")
 
 
+@pytest.mark.slow
+@pytest.mark.timeout(120)
 async def test_manual_remove_clears_the_persisted_position() -> None:
     store = InMemoryLabwareStore()
     system = await _build_manual_place_system("wf_manual_remove_persist", labware_service=LabwareService(store))

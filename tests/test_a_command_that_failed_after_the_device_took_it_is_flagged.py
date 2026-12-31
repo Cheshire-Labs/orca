@@ -10,16 +10,17 @@ from unittest.mock import Mock
 
 import pytest
 
-from orca.gateway.controller.command_pipeline import NoAnswer
+from orca.device_commands.pipeline import NoAnswer
 from orca.runtime.system_runtime import _outcome_unknown_message
 from pydantic import JsonValue
 from cheshire_drivers.driver_errors import DriverRefusedError
 from cheshire_drivers.liquid_handler_models import AspirateRequest, LabwareStateResponse
 
-from orca.gateway.controller.command_events import plain_error
-from orca.gateway.controller.command_pipeline import DeviceCommandPipeline, NoAnswer, PartialChannelFailureError
-from orca.gateway.controller.exceptions import CommandExecutionError, DeviceOfflineError
-from orca.gateway.operator_commands import OperatorDeviceCommands
+from orca.device_commands.events import plain_error
+from orca.device_commands.pipeline import DeviceCommandPipeline, NoAnswer, PartialChannelFailureError
+from orca.device_commands.exceptions import CommandExecutionError, DeviceOfflineError
+from orca.runtime.operator.commands import OperatorDeviceCommands
+from orca.operations.error_mapping import error_label
 from orca.resource_models.command_effects import (
     Carried, CommandStatement, LabwareMotion, SiteEvent, SiteNotice, stated_after_a_failure,
 )
@@ -61,7 +62,7 @@ class _Bench:
         self.tips_id = tips_id
 
     async def send(self, command: str, params: dict[str, JsonValue]) -> None:
-        runner = OperatorDeviceCommands(the_real_device_path().gateway, lambda: self.runtime)
+        runner = OperatorDeviceCommands(the_real_device_path().gateway, lambda: self.runtime, error_label)
         await runner.run_named("lh", command, dict(params))
 
     async def aspirate(self) -> None:

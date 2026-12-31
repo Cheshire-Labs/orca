@@ -20,3 +20,14 @@ class RuntimeState(str, Enum):
     CREATED = "CREATED"
     RUNNING = "RUNNING"
     STOPPED = "STOPPED"
+
+
+class LastStop(Enum):
+    """How the runtime before this one stopped, which says what went unwatched in between."""
+
+    RELOAD = "reload"
+    """Shut down in this process just before, so the record was watched throughout."""
+    RESTART = "restart"
+    """The process stopped, so nothing watched the lab until now."""
+    CRASH = "crash"
+    """The process stopped with a run going, so a command it was sending may have been cut off."""

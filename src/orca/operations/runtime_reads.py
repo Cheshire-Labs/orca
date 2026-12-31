@@ -4,6 +4,8 @@ from typing import ClassVar
 
 from pydantic import BaseModel
 
+from orca.resource_models.labware_location_service import LabwareNotTrackedError
+from orca.runtime.errors import ExecutionNotFoundError, ThreadNotFoundError
 from orca.operations.wire_models import (
     PluginDTO,
     ReservationCancelResponse,
@@ -12,13 +14,12 @@ from orca.operations.wire_models import (
 )
 from orca.operations.binding import RestBinding
 from orca.operations.execution import ExecutionReader
-from orca.operations.error_codes import ErrorCode
+from orca.operator_error import ErrorCode
 from orca.operations.protocol import OperationError
 from orca.runtime.runtime_interface import ISystemRuntime
 from orca.operations.runtime_read_models import (
     CANCEL_RESERVATION_ROUTE,
     GET_THREAD_ROUTE,
-    LIST_RESERVATIONS_ROUTE,
     LIST_PLUGINS_ROUTE,
     LIST_RESERVATIONS_ROUTE,
 )
@@ -46,12 +47,14 @@ class GetThreadOperation:
     async def run(self, req: GetThreadRequest) -> ThreadSnapshotResponse:
         try:
             return ThreadSnapshotResponse.from_dc(self._runtime.threads.get(req.execution_id, req.thread_id))
-        except KeyError:
+        except (ExecutionNotFoundError, ThreadNotFoundError, LabwareNotTrackedError):
             pass
         detail = await self._reader.detail(req.execution_id)
-        stored = [] if detail is None else [t for t in detail.threads if t.id == req.thread_id]
+        if detail is None:
+            raise ExecutionNotFoundError(req.execution_id)
+        stored = [t for t in detail.threads if t.id == req.thread_id]
         if not stored:
-            raise OperationError.of(ErrorCode.THREAD_NOT_FOUND, f"thread {req.thread_id!r} not found")
+            raise ThreadNotFoundError(req.execution_id, req.thread_id)
         return stored[0]
 
 
@@ -65,19 +68,14 @@ class ListReservationsOperation:
 
     async def run(self, req: ListReservationsRequest) -> ReservationListResponse:
         if req.execution_id is not None:
-            try:
-                return ReservationListResponse(self._rows_of(req.execution_id))
-            except KeyError as exc:
-                raise OperationError(
-                    ErrorCode.EXECUTION_NOT_FOUND,
-                    f"execution {req.execution_id!r} not found",
-                ) from exc
+            return ReservationListResponse(self._rows_of(req.execution_id))
         rows: list[ReservationSnapshotDTO] = []
         for execution in self._runtime.iter_executions():
             try:
                 rows.extend(self._rows_of(execution.id))
-            except KeyError:
+            except ExecutionNotFoundError:
                 continue
+        rows.extend(ReservationSnapshotDTO.from_dc(s) for s in self._runtime.reservations_of_no_run())
         return ReservationListResponse(rows)
 
     def _rows_of(self, execution_id: str) -> list[ReservationSnapshotDTO]:
@@ -101,19 +99,9 @@ class CancelReservationOperation:
                 ErrorCode.VALIDATION_ERROR,
                 "reason is required for reservation cancel",
             )
-        try:
-            await self._runtime.registry.cancel_reservation(
-                req.execution_id, req.reservation_id, reason=req.reason, confirm=True,
-            )
-        except KeyError as exc:
-            raise OperationError.of(
-                ErrorCode.RESERVATION_NOT_FOUND,
-                f"reservation {req.reservation_id!r} not found",
-            ) from exc
-        except ValueError as exc:
-            raise OperationError(
-                ErrorCode.DANGEROUS_CHECK_FAILED, str(exc),
-            ) from exc
+        await self._runtime.registry.cancel_reservation(
+            req.execution_id, req.reservation_id, reason=req.reason, confirm=True,
+        )
         return ReservationCancelResponse()
 
 

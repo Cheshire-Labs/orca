@@ -1,18 +1,19 @@
-"""`orca runtime` CLI verbs: `status` and `reload`.
+"""`orca runtime` CLI verbs: `status`, `reload` and `sim-speedup`.
 
 `status` reports whether the runtime is built and, if not, the last build or
 rebuild failure type, message and recovery hint. `reload` rebuilds the runtime
-from the package files on disk.
+from the package files on disk. `sim-speedup` reads or sets the server's default sim speed-up.
 """
 
 import typer
 
 from orca.cli import output
 from orca.cli.backend import get_client
+from orca.modes.sim_pacing import NO_WAITING, parse_default_sim_speedup
 
 
 app = typer.Typer(
-    help="Runtime status and reload.",
+    help="Runtime status, reload and default sim speed-up.",
     no_args_is_help=True,
 )
 
@@ -56,3 +57,30 @@ def runtime_reload(
         output.emit_json(payload.model_dump(mode="json"))
         return
     output.info(f"reloaded; {len(payload.registered)} workflow(s) registered: {', '.join(payload.registered)}")
+
+
+@app.command("sim-speedup")
+def runtime_sim_speedup(
+    sim_speedup: str = typer.Argument(
+        "", help=f"0.1 to 1000 (1 is real time), or {NO_WAITING!r} for no waiting. Leave it out to read the default.",
+    ),
+) -> None:
+    """Read or set the server's default sim speed-up. Works against both backends.
+
+    A command sent by hand to a simulated device waits at it, and a sim run that names no speed-up starts at it.
+    A change applies from the next command and the next run. A restart goes back to the configured default.
+    """
+    client = get_client()
+    if sim_speedup.strip() == "":
+        payload = client.default_sim_speedup()
+    else:
+        try:
+            wanted = parse_default_sim_speedup(sim_speedup, 1.0)
+        except ValueError as exc:
+            raise typer.BadParameter(str(exc)) from exc
+        payload = client.set_default_sim_speedup(wanted)
+    if output.get_mode().value == "json":
+        output.emit_json(payload.model_dump(mode="json"))
+        return
+    shown = NO_WAITING if payload.sim_speedup is None else f"{payload.sim_speedup:g}"
+    output.info(f"default sim_speedup={shown} ({payload.message})")

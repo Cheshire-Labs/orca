@@ -50,11 +50,11 @@ from cheshire_drivers.transporter_models import (
     UnseedPositionRequest,
 )
 
-from orca.gateway.controller.command_kind import CommandKind
+from orca.device_commands.command_kind import CommandKind
 from orca.modes.run_modes import WorkflowRunMode
 
 from orca.gateway.controller.controller import DeviceController
-from orca.gateway.registry.snapshot import DeviceSnapshot
+from orca.device_commands.snapshot import DeviceSnapshot
 from cheshire_drivers.command_timings import CommandTiming
 from cheshire_drivers.driver_introspection import MethodInfo
 from tests.gateway_parts import new_controller
@@ -200,7 +200,8 @@ class TestPickPlaceMoveAtCoords:
         request = PickAtCoordsRequest(
             teachpoint=_tp("pad_1"),
             labware_type="Plate_96",
-            gateway_path=[_tp("rail_entry"), _tp("hotel_outer")],
+            way_in=[_tp("rail_entry"), _tp("hotel_outer")],
+            way_out=[_tp("hotel_outer"), _tp("rail_entry")],
             handling=SEED_MOVE_PARAMETERS,
         )
 
@@ -211,20 +212,20 @@ class TestPickPlaceMoveAtCoords:
         assert call.params is not None
         assert call.params["teachpoint"] == _tp("pad_1").to_dict()
         assert call.params["labware_type"] == "Plate_96"
-        assert call.params["gateway_path"] == [
-            _tp("rail_entry").to_dict(),
-            _tp("hotel_outer").to_dict(),
-        ]
+        assert call.params["way_in"] == [_tp("rail_entry").to_dict(), _tp("hotel_outer").to_dict()]
+        assert call.params["way_out"] == [_tp("hotel_outer").to_dict(), _tp("rail_entry").to_dict()]
+        assert "gateway_path" not in call.params
         assert call.params["handling"] == SEED_MOVE_PARAMETERS.model_dump()
 
     @pytest.mark.asyncio
-    async def test_pick_at_coords_empty_gateway_path(self) -> None:
+    async def test_a_pick_with_no_waypoints_sends_an_empty_way_in_and_way_out(self) -> None:
         driver, controller = _make_driver()
         request = PickAtCoordsRequest(teachpoint=_tp("pad_1"), labware_type="Plate_96", handling=SEED_MOVE_PARAMETERS)
         await driver.pick_at_coords(request)
         call = controller.calls[-1]
         assert call.params is not None
-        assert call.params["gateway_path"] == []
+        assert call.params["way_in"] == []
+        assert call.params["way_out"] == []
 
     @pytest.mark.asyncio
     async def test_place_at_coords_wire_shape(self) -> None:
@@ -232,7 +233,6 @@ class TestPickPlaceMoveAtCoords:
         request = PlaceAtCoordsRequest(
             teachpoint=_tp("pad_2"),
             labware_type="Plate_96",
-            gateway_path=[],
             handling=SEED_MOVE_PARAMETERS,
         )
         await driver.place_at_coords(request)
@@ -250,13 +250,14 @@ class TestPickPlaceMoveAtCoords:
         assert call.command == "move_to_coords"
         assert call.params == {"teachpoint": _tp("waypoint").to_dict()}
         # Regression guard: move_to_coords must NOT include
-        # `labware_type` or `gateway_path` -- MoveToCoordsRequest's
+        # `labware_type`, `way_in` or `way_out` -- MoveToCoordsRequest's
         # _StrictModel base would reject these on orca-client validation.
         # If a future change collapses move_to_coords through the same
         # `_coords_payload` helper as pick/place, this fails loud.
         assert call.params is not None
         assert "labware_type" not in call.params
-        assert "gateway_path" not in call.params
+        assert "way_in" not in call.params
+        assert "way_out" not in call.params
 
 
 class TestSingleAxisAndGripperAndSpeed:

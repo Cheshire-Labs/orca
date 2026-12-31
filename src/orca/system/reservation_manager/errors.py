@@ -6,9 +6,22 @@ from a stable path without crossing into module bodies.
 """
 
 from dataclasses import dataclass
-from typing import Any, Awaitable, Callable, List, Protocol, runtime_checkable
+from typing import List, Protocol, runtime_checkable
 
+
+from orca.device_commands.time_limit import IRecoverableTimeoutCoordinator
+from orca.operator_error import ErrorCode, NotFoundError
 from orca.modes.sim_pacing import SimPacer
+
+
+class ReservationNotFoundError(NotFoundError, KeyError):
+    """No active reservation has that id, or none of the run's own threads holds it."""
+
+    code = ErrorCode.RESERVATION_NOT_FOUND
+
+    def __init__(self, reservation_id: str, message: str) -> None:
+        self.reservation_id = reservation_id
+        super().__init__(message, reservation_id=self.reservation_id)
 
 
 @dataclass(frozen=True)
@@ -201,34 +214,6 @@ class OrphanedBacklogContext:
     pause_requested_thread_ids: tuple[str, ...]
 
 
-class IRecoverableTimeoutCoordinator(Protocol):
-    """Engine surface that wraps a device call with a recoverable timeout.
-
-    Defined here (primitive signatures, no incident-store import) so
-    ``IThreadIncidentDeclarer`` can expose it without a module cycle. The
-    concrete implementation lives in ``orca.runtime.recoverable_timeout``.
-    ``run_with_timeout`` returns the device-call result, which is genuinely
-    heterogeneous (driver responses), hence ``Any``.
-    """
-
-    async def run_with_timeout(
-        self,
-        execution_id: str,
-        device_id: str,
-        command: str,
-        max_seconds: float,
-        coro_factory: Callable[[], Awaitable[Any]],
-    ) -> Any: ...
-
-    def extend(self, incident_id: str, additional_seconds: float) -> None: ...
-
-    def abort(self, incident_id: str, operator: str, reason: str) -> None: ...
-
-    def mark_complete(
-        self, incident_id: str, operator: str, reason: str,
-    ) -> None: ...
-
-
 @runtime_checkable
 class IThreadIncidentDeclarer(Protocol):
     """Contract for converting a thread-originated failure into a recorded
@@ -324,7 +309,6 @@ class IThreadIncidentDeclarer(Protocol):
         item_name: str | None,
         anchor_reached: bool,
     ) -> object: ...
-
 
     def declare_orphaned_backlog(
         self,

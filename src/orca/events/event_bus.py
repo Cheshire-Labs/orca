@@ -2,9 +2,8 @@ import logging
 from typing import Dict, List
 
 from orca.events.event_bus_interface import EventHandlerType, IEventBus
-from orca.events.event_handlers import OneExecutionHandler, SystemBoundEventHandler
+from orca.events.event_handlers import OneExecutionHandler
 from orca.events.execution_context import ExecutionContext
-from orca.system.system_interface import ISystem
 
 orca_logger = logging.getLogger("orca")
 
@@ -12,7 +11,7 @@ orca_logger = logging.getLogger("orca")
 class EventBus(IEventBus):
     """EventBus implementation: subscribe to events, unsubscribe, and emit.
 
-    Supports both callable handlers and SystemBoundEventHandler instances.
+    Supports both callable handlers and IEventHandler instances.
     """
 
     def __init__(self) -> None:
@@ -74,38 +73,3 @@ class EventBus(IEventBus):
         # Notify global subscribers (system-level event forwarding)
         for handler in self._global_subscribers:
             self._invoke_handler(handler, event_name, context)
-
-
-
-class SystemBoundEventBus(IEventBus):
-    def __init__(self, event_bus: IEventBus) -> None:
-        super().__init__()
-        self._event_bus = event_bus
-
-    def bind_system(self, system: ISystem) -> None:
-        self._system = system
-        for handler_list in self._event_bus.subscribers.values():
-            for handler in handler_list:
-                if isinstance(handler, SystemBoundEventHandler):
-                    handler.set_system(system)
-
-    def subscribe(self, event_name: str, handler: EventHandlerType) -> None:
-        if isinstance(handler, SystemBoundEventHandler) and self._system is not None:
-            handler.set_system(self._system)
-        self._event_bus.subscribe(event_name, handler)
-
-    def unsubscribe(self, event_name: str, handler: EventHandlerType) -> None:
-        self._event_bus.unsubscribe(event_name, handler)
-
-    def subscribe_to_one_execution(
-        self, event_name: str, execution_id: str, handler: EventHandlerType,
-    ) -> EventHandlerType:
-        one_execution = OneExecutionHandler(execution_id, handler)
-        self.subscribe(event_name, one_execution)
-        return one_execution
-
-    def subscribe_all(self, handler: EventHandlerType) -> None:
-        self._event_bus.subscribe_all(handler)
-
-    def emit(self, event_name: str, context: ExecutionContext) -> None:
-        self._event_bus.emit(event_name, context)

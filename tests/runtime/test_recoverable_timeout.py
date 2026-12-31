@@ -112,6 +112,48 @@ async def test_timeout_then_extend_completes_and_resumes() -> None:
     assert host.resumed == ["e1"]  # siblings resume once the call completes
 
 
+async def test_closing_what_nothing_holds_leaves_a_held_command_open_for_its_decision() -> None:
+    host = _FakeHost()
+    coord = RecoverableTimeoutCoordinator(host)
+
+    async def slow() -> str:
+        await wait_until(lambda: len(host.declared) >= 1, timeout=5.0)
+        return "done"
+
+    task = asyncio.ensure_future(
+        coord.run_with_timeout("e1", "d1", "cmd", max_seconds=0.05, coro_factory=slow)
+    )
+    incident_id = await _wait_for_incident(host)
+    held = [incident for incident in await host._store.list() if incident.id == incident_id]
+
+    assert coord.close_those_nothing_holds(held) == []
+    assert host.acked == []
+    coord.extend(incident_id, additional_seconds=5.0)
+    assert await task == "done"
+
+
+async def test_a_held_command_cancelled_with_no_decision_closes_its_incident() -> None:
+    """A run stopped and aborted, or a runtime shut down, cancels the held call. No decision can reach it after."""
+    host = _FakeHost()
+    coord = RecoverableTimeoutCoordinator(host)
+
+    async def never() -> None:
+        await asyncio.Event().wait()
+
+    task = asyncio.ensure_future(
+        coord.run_with_timeout("e1", "d1", "cmd", max_seconds=0.05, coro_factory=never)
+    )
+    incident_id = await _wait_for_incident(host)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+
+    assert host.acked == [incident_id]
+    assert host.faults_cleared == []
+    with pytest.raises(RecoverableTimeoutNotHeldError):
+        coord.extend(incident_id, additional_seconds=5.0)
+
+
 async def test_extend_rejects_non_positive_additional_seconds() -> None:
     host = _FakeHost()
     coord = RecoverableTimeoutCoordinator(host)

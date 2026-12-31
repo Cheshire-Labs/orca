@@ -18,7 +18,7 @@ from tests.sdk_features.kit import (
     taught,
 )
 
-pytestmark = [pytest.mark.asyncio, pytest.mark.timeout(120)]
+pytestmark = [pytest.mark.asyncio, pytest.mark.timeout(120), pytest.mark.slow]
 
 
 async def test_a_person_carries_the_plate_to_a_bench_only_they_reach() -> None:

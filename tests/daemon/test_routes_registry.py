@@ -159,3 +159,10 @@ async def test_catalog_threads_returns_templates_before_any_submit(
     assert "plate_96" in names, (
         f"expected 'plate_96' thread template in list; got {names}"
     )
+
+
+async def test_catalog_methods_names_the_labware_each_method_takes(client: AsyncClient) -> None:
+    resp = await client.get("/api/methods")
+
+    shake = next(m for m in resp.json()["methods"] if m["name"] == "shake_method")
+    assert shake["labware"] == ["plate_96"]

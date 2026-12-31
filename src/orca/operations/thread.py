@@ -27,14 +27,12 @@ down this module.
 """
 
 from orca.operations.binding import RestBinding
-from collections.abc import Iterator
-from contextlib import contextmanager
 from typing import ClassVar
 from pydantic import BaseModel
-from orca.operations.error_codes import ErrorCode
-from orca.operations.protocol import OperationError, message_of
-from orca.runtime.errors import ExecutionNotFoundError, LabwareNotFoundError, ThreadTemplateNotFoundError
-from orca.operations.scope import ExecutionScope, Scope
+from orca.operator_error import ErrorCode
+from orca.runtime.errors import MethodNotFoundError, ThreadRequestRefusedError
+from orca.operations.protocol import OperationError
+from orca.operations.scope import ExecutionScope
 from orca.runtime.code_injection import (
     CodeInjectionError,
     CodeValidationError,
@@ -89,26 +87,23 @@ class PauseOperation:
 
     async def run(self, req: PauseRequest) -> PauseResponse:
         scope = req.scope
-        try:
-            if isinstance(scope, ExecutionScope):
-                result = await self._runtime.threads.pause_all(
-                    scope.execution_id, reason=req.reason, confirm=True,
-                )
-                return PauseResponse(result=_PauseExecutionResult(
-                    pausing=int(result.get("pausing", 0)),
-                    already_paused=int(result.get("already_paused", 0)),
-                    terminal_skipped=int(result.get("terminal_skipped", 0)),
-                ))
-            await self._runtime.threads.pause(
-                scope.execution_id, scope.thread_id,
-                reason=req.reason, confirm=True,
+        if isinstance(scope, ExecutionScope):
+            result = await self._runtime.threads.pause_all(
+                scope.execution_id, reason=req.reason, confirm=True,
             )
-            return PauseResponse(result=_PauseThreadResult(
-                execution_id=scope.execution_id,
-                thread_id=scope.thread_id,
+            return PauseResponse(result=_PauseExecutionResult(
+                pausing=int(result.get("pausing", 0)),
+                already_paused=int(result.get("already_paused", 0)),
+                terminal_skipped=int(result.get("terminal_skipped", 0)),
             ))
-        except KeyError as exc:
-            raise _scope_not_found(scope) from exc
+        await self._runtime.threads.pause(
+            scope.execution_id, scope.thread_id,
+            reason=req.reason, confirm=True,
+        )
+        return PauseResponse(result=_PauseThreadResult(
+            execution_id=scope.execution_id,
+            thread_id=scope.thread_id,
+        ))
 
 
 # -- Resume Operation --------------------------------------------------------
@@ -124,29 +119,24 @@ class ResumeOperation:
 
     async def run(self, req: ResumeRequest) -> ResumeResponse:
         scope = req.scope
-        try:
-            if isinstance(scope, ExecutionScope):
-                result = await self._runtime.threads.resume_all(
-                    scope.execution_id, reason=req.reason, confirm=True,
-                )
-                return ResumeResponse(result=ResumeExecutionResult(
-                    resumed=int(result.get("resumed", 0)),
-                    pause_cancelled=int(result.get("pause_cancelled", 0)),
-                    error_skipped=int(result.get("error_skipped", 0)),
-                    completed_skipped=int(result.get("completed_skipped", 0)),
-                ))
-            await self._runtime.threads.resume(
-                scope.execution_id, scope.thread_id,
-                reason=req.reason, confirm=True,
+        if isinstance(scope, ExecutionScope):
+            result = await self._runtime.threads.resume_all(
+                scope.execution_id, reason=req.reason, confirm=True,
             )
-            return ResumeResponse(result=_ResumeThreadResult(
-                execution_id=scope.execution_id,
-                thread_id=scope.thread_id,
+            return ResumeResponse(result=ResumeExecutionResult(
+                resumed=int(result.get("resumed", 0)),
+                pause_cancelled=int(result.get("pause_cancelled", 0)),
+                error_skipped=int(result.get("error_skipped", 0)),
+                completed_skipped=int(result.get("completed_skipped", 0)),
             ))
-        except KeyError as exc:
-            raise _scope_not_found(scope) from exc
-        except ValueError as exc:
-            raise OperationError.of(ErrorCode.CONFLICT, str(exc)) from exc
+        await self._runtime.threads.resume(
+            scope.execution_id, scope.thread_id,
+            reason=req.reason, confirm=True,
+        )
+        return ResumeResponse(result=_ResumeThreadResult(
+            execution_id=scope.execution_id,
+            thread_id=scope.thread_id,
+        ))
 
 
 # -- SpawnThread Operation ---------------------------------------------------
@@ -161,21 +151,10 @@ class SpawnThreadOperation:
         self._runtime = runtime
 
     async def run(self, req: SpawnThreadRequest) -> SpawnThreadResponse:
-        try:
-            snap = await self._runtime.threads.spawn_thread(
-                req.execution_id, req.template_name,
-                labware_id=req.labware_id, reason=req.reason, confirm=True,
-            )
-        except ThreadTemplateNotFoundError as exc:
-            raise OperationError.of(
-                ErrorCode.THREAD_TEMPLATE_NOT_FOUND, message_of(exc), template_name=req.template_name,
-            ) from exc
-        except LabwareNotFoundError as exc:
-            raise OperationError.of(ErrorCode.LABWARE_NOT_FOUND, message_of(exc), labware_id=exc.labware_id) from exc
-        except ExecutionNotFoundError as exc:
-            raise OperationError.of(ErrorCode.EXECUTION_NOT_FOUND, message_of(exc), execution_id=req.execution_id) from exc
-        except (RuntimeError, ValueError) as exc:
-            raise OperationError.of(ErrorCode.CONFLICT, str(exc)) from exc
+        snap = await self._runtime.threads.spawn_thread(
+            req.execution_id, req.template_name,
+            labware_id=req.labware_id, reason=req.reason, confirm=True,
+        )
         return SpawnThreadResponse.from_snapshot(snap)
 
 
@@ -200,40 +179,19 @@ class RecoverThreadOperation:
             ) from exc
 
         if decision is RecoveryDecision.ABORT_METHOD and self._manually_paused(req):
-            with _thread_mutation_errors(req.execution_id, req.thread_id):
-                await self._abort_the_method_in_progress(req)
+            await self._abort_the_method_in_progress(req)
             return RecoverThreadResponse(execution_id=req.execution_id, thread_id=req.thread_id)
-        try:
-            await self._runtime.threads.recover(
-                req.execution_id, req.thread_id, decision,
-                reason=req.reason, confirm=True,
-            )
-        except KeyError as exc:
-            raise OperationError.of(
-                ErrorCode.THREAD_NOT_FOUND,
-                f"thread {req.execution_id}/{req.thread_id} not found",
-                execution_id=req.execution_id,
-                thread_id=req.thread_id,
-            ) from exc
-        except ValueError as exc:
-            raise OperationError.validation_error(str(exc)) from exc
-        except RuntimeError as exc:
-            raise OperationError.of(ErrorCode.CONFLICT, str(exc)) from exc
+        await self._runtime.threads.recover(
+            req.execution_id, req.thread_id, decision,
+            reason=req.reason, confirm=True,
+        )
         return RecoverThreadResponse(
             execution_id=req.execution_id,
             thread_id=req.thread_id,
         )
 
     def _manually_paused(self, req: RecoverThreadRequest) -> bool:
-        try:
-            snapshot = self._runtime.threads.get(req.execution_id, req.thread_id)
-        except KeyError as exc:
-            raise OperationError.of(
-                ErrorCode.THREAD_NOT_FOUND,
-                f"thread {req.execution_id}/{req.thread_id} not found",
-                execution_id=req.execution_id,
-                thread_id=req.thread_id,
-            ) from exc
+        snapshot = self._runtime.threads.get(req.execution_id, req.thread_id)
         return snapshot.pause_reason is not None and snapshot.pause_reason != "error"
 
     async def _abort_the_method_in_progress(self, req: RecoverThreadRequest) -> None:
@@ -241,16 +199,10 @@ class RecoverThreadOperation:
         reason = _require_reason_text(req.reason)
         current = self._runtime.threads.get(req.execution_id, req.thread_id).current_method
         if current is None:
-            raise RuntimeError(f"thread {req.thread_id!r} has no method in progress to abort")
+            raise ThreadRequestRefusedError(f"thread {req.thread_id!r} has no method in progress to abort")
         await self._runtime.threads.abort_method(
             req.execution_id, req.thread_id, method_name=current.name, reason=reason, confirm=True,
         )
-
-
-def _scope_not_found(scope: Scope) -> OperationError:
-    if isinstance(scope, ExecutionScope):
-        return OperationError.of(ErrorCode.EXECUTION_NOT_FOUND, f"execution {scope.execution_id} not found")
-    return OperationError.of(ErrorCode.THREAD_NOT_FOUND, f"thread {scope.execution_id}/{scope.thread_id} not found")
 
 
 # -- Skip + abort -----------------------------------------------------------
@@ -273,21 +225,6 @@ def _require_reason_text(reason: str | None) -> str:
     return reason
 
 
-@contextmanager
-def _thread_mutation_errors(execution_id: str, thread_id: str) -> Iterator[None]:
-    try:
-        yield
-    except KeyError as exc:
-        raise OperationError.of(
-            ErrorCode.THREAD_NOT_FOUND,
-            message_of(exc), execution_id=execution_id, thread_id=thread_id,
-        ) from exc
-    except ValueError as exc:
-        raise OperationError.validation_error(str(exc)) from exc
-    except RuntimeError as exc:
-        raise OperationError.of(ErrorCode.CONFLICT, str(exc)) from exc
-
-
 # -- SkipMethodOperation ----------------------------------------------------
 
 
@@ -301,12 +238,11 @@ class SkipMethodOperation:
 
     async def run(self, req: SkipMethodRequest) -> ThreadMutationResult:
         reason = _require_reason_text(req.reason)
-        with _thread_mutation_errors(req.execution_id, req.thread_id):
-            await self._runtime.threads.skip_method(
-                req.execution_id, req.thread_id,
-                method_name=req.method_name,
-                reason=reason, confirm=True,
-            )
+        await self._runtime.threads.skip_method(
+            req.execution_id, req.thread_id,
+            method_name=req.method_name,
+            reason=reason, confirm=True,
+        )
         return ThreadMutationResult(
             execution_id=req.execution_id, thread_id=req.thread_id,
         )
@@ -326,12 +262,11 @@ class SkipActionOperation:
     async def run(self, req: SkipActionRequest) -> ThreadMutationResult:
         _validate_one_action_selector(req.action_id, req.action_command)
         reason = _require_reason_text(req.reason)
-        with _thread_mutation_errors(req.execution_id, req.thread_id):
-            await self._runtime.threads.skip_action(
-                req.execution_id, req.thread_id,
-                action_id=req.action_id, action_command=req.action_command,
-                reason=reason, confirm=True,
-            )
+        await self._runtime.threads.skip_action(
+            req.execution_id, req.thread_id,
+            action_id=req.action_id, action_command=req.action_command,
+            reason=reason, confirm=True,
+        )
         return ThreadMutationResult(
             execution_id=req.execution_id, thread_id=req.thread_id,
         )
@@ -393,19 +328,12 @@ class InsertMethodOperation:
         where = _resolve_insert_position(req.where, req.anchor)
 
         if req.template_name is not None:
-            try:
-                execution = self._runtime.get_execution(req.execution_id)
-            except KeyError as exc:
-                raise OperationError.of(
-                    ErrorCode.EXECUTION_NOT_FOUND,
-                    f"no execution {req.execution_id!r}",
-                    execution_id=req.execution_id,
-                ) from exc
+            execution = self._runtime.get_execution(req.execution_id)
             try:
                 template = self._runtime.registry.get_method_template(
                     execution.workflow_name, req.template_name,
                 )
-            except KeyError as exc:
+            except MethodNotFoundError as exc:
                 raise OperationError.of(
                     ErrorCode.METHOD_NOT_FOUND,
                     f"no method template named {req.template_name!r} in "
@@ -421,11 +349,10 @@ class InsertMethodOperation:
             except (CodeValidationError, CodeInjectionError) as exc:
                 raise OperationError.validation_error(str(exc)) from exc
 
-        with _thread_mutation_errors(req.execution_id, req.thread_id):
-            await self._runtime.threads.insert_method(
-                req.execution_id, req.thread_id, template, where,
-                reason=reason, confirm=True,
-            )
+        await self._runtime.threads.insert_method(
+            req.execution_id, req.thread_id, template, where,
+            reason=reason, confirm=True,
+        )
         return ThreadMutationResult(
             execution_id=req.execution_id, thread_id=req.thread_id,
         )
@@ -461,19 +388,12 @@ class ReplaceMethodOperation:
             )
 
         if req.template_name is not None:
-            try:
-                execution = self._runtime.get_execution(req.execution_id)
-            except KeyError as exc:
-                raise OperationError.of(
-                    ErrorCode.EXECUTION_NOT_FOUND,
-                    f"no execution {req.execution_id!r}",
-                    execution_id=req.execution_id,
-                ) from exc
+            execution = self._runtime.get_execution(req.execution_id)
             try:
                 template = self._runtime.registry.get_method_template(
                     execution.workflow_name, req.template_name,
                 )
-            except KeyError as exc:
+            except MethodNotFoundError as exc:
                 raise OperationError.of(
                     ErrorCode.METHOD_NOT_FOUND,
                     f"no method template named {req.template_name!r} in "
@@ -489,11 +409,10 @@ class ReplaceMethodOperation:
             except (CodeValidationError, CodeInjectionError) as exc:
                 raise OperationError.validation_error(str(exc)) from exc
 
-        with _thread_mutation_errors(req.execution_id, req.thread_id):
-            staged = await self._runtime.threads.replace_method(
-                req.execution_id, req.thread_id, req.target_name, template,
-                reason=reason, confirm=True,
-            )
+        staged = await self._runtime.threads.replace_method(
+            req.execution_id, req.thread_id, req.target_name, template,
+            reason=reason, confirm=True,
+        )
         return ReplaceResult(
             execution_id=req.execution_id, thread_id=req.thread_id,
             staged_for_recovery=staged,
@@ -521,11 +440,10 @@ class InsertActionOperation:
         except (CodeValidationError, CodeInjectionError) as exc:
             raise OperationError.validation_error(str(exc)) from exc
 
-        with _thread_mutation_errors(req.execution_id, req.thread_id):
-            await self._runtime.threads.insert_action(
-                req.execution_id, req.thread_id, action_template, where,
-                reason=reason, confirm=True,
-            )
+        await self._runtime.threads.insert_action(
+            req.execution_id, req.thread_id, action_template, where,
+            reason=reason, confirm=True,
+        )
         return ThreadMutationResult(
             execution_id=req.execution_id, thread_id=req.thread_id,
         )
@@ -548,11 +466,10 @@ class ReplaceActionOperation:
         except (CodeValidationError, CodeInjectionError) as exc:
             raise OperationError.validation_error(str(exc)) from exc
 
-        with _thread_mutation_errors(req.execution_id, req.thread_id):
-            staged = await self._runtime.threads.replace_action(
-                req.execution_id, req.thread_id, req.target_command, action_template,
-                reason=reason, confirm=True,
-            )
+        staged = await self._runtime.threads.replace_action(
+            req.execution_id, req.thread_id, req.target_command, action_template,
+            reason=reason, confirm=True,
+        )
         return ReplaceResult(
             execution_id=req.execution_id, thread_id=req.thread_id,
             staged_for_recovery=staged,

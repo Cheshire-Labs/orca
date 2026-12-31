@@ -23,7 +23,7 @@ from pydantic import BaseModel
 
 from orca.api import ErrorEnvelope, install_error_handlers
 from orca.api.errors import code_of_status
-from orca.operations.error_codes import ErrorCode
+from orca.operator_error import ErrorCode
 from orca.operations.protocol import OperationError
 
 

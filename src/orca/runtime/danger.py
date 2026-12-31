@@ -24,6 +24,7 @@ from typing import Any, Callable
 
 from pydantic import BaseModel, JsonValue
 
+from orca.operator_error import ErrorCode, InvalidRequestError
 from orca.runtime.audit_store import AUDIT_ENTRY_ATTR, AUDIT_LOGGER_NAME, AuditEntry
 
 audit_logger = logging.getLogger(AUDIT_LOGGER_NAME)
@@ -100,12 +101,14 @@ class ActionDescriptor:
     parameters: tuple[ParamSpec, ...] = field(default_factory=tuple)
 
 
-class ConfirmationRequired(Exception):
+class ConfirmationRequired(InvalidRequestError):
     """Raised when a @dangerous method is called without `confirm=True`.
 
     Carries the action name, descriptor, and the args the caller passed, so
     the UI can format a prompt without hardcoding copy.
     """
+
+    code = ErrorCode.CONFIRMATION_REQUIRED
 
     def __init__(
         self,
@@ -120,6 +123,23 @@ class ConfirmationRequired(Exception):
             f"{action_name} requires confirm=True (danger={descriptor.danger_level.name}): "
             f"{descriptor.message}"
         )
+
+    def extras(self) -> dict[str, JsonValue]:
+        descriptor = self.descriptor
+        return {
+            "action_name": self.action_name,
+            "danger_level": descriptor.danger_level.name,
+            "prompt": descriptor.message,
+            "requires_reason": descriptor.requires_reason,
+            "parameters": [
+                {
+                    "name": p.name, "type_name": p.type_name, "required": p.required,
+                    "default": p.default, "description": p.description,
+                }
+                for p in descriptor.parameters
+            ],
+            "call_args": self.call_args,
+        }
 
 
 _DESCRIPTOR_ATTR = "__orca_action__"

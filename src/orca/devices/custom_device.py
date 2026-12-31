@@ -16,11 +16,16 @@ class CustomDevice(Device[IAnyCommandDriver]):
 
     KIND: ClassVar[str]
 
-    def __init__(self, name: str, site_names: list[str] | None = None) -> None:
+    def __init__(
+        self,
+        name: str,
+        site_names: list[str] | None = None,
+        allows_turned: bool = False,
+    ) -> None:
         if not isinstance(getattr(type(self), "KIND", None), str):
             raise TypeError(f"{type(self).__name__} must set KIND, the name of its kind of device, such as \"heater\".")
         driver = resolve_driver(self.KIND, name, IAnyCommandDriver)
-        super().__init__(name, driver, site_names=site_names)
+        super().__init__(name, driver, site_names=site_names, allows_turned=allows_turned)
 
     async def send(self, command: str, **params: JsonValue) -> JsonValue:
         """Run one of the driver's commands by name and return its answer."""

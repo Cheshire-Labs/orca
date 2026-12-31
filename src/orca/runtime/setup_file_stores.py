@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Generic, List, Optional, Tuple, TypeVar
 
 from cheshire_drivers import DeckLayoutConfig
+from cheshire_drivers.plate_side import DEFAULT_GRIPPER_AT, PlateSide
 from cheshire_drivers.device_setup import DeviceSetup
 from cheshire_drivers.labware_seed import load_labware_seed
 from cheshire_drivers.move_parameters import MoveParameterPatch
@@ -18,9 +19,11 @@ from cheshire_drivers.teachpoints import (
     JointCoordinates,
     Teachpoint,
 )
-from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
+from pydantic import BaseModel, ConfigDict, Field, JsonValue, ValidationError, model_validator
 from typing_extensions import Self
 
+from orca.operator_error import ErrorCode, InvalidRequestError
+from orca.resource_models.move_parameters import reject_a_labware_z_offset
 from orca.runtime.access_config_store import AccessConfigInUseError
 from orca.runtime.labware_catalog_store import (
     OPERATOR_CUSTOM_SOURCE,
@@ -32,6 +35,7 @@ from orca.runtime.setup_files import (
     Entry,
     SetupFile,
     SetupEntryExistsError,
+    SetupEntryMissingError,
     SetupFileError,
     file_in,
     is_plain_file_name,
@@ -78,7 +82,7 @@ class _KeyedFile(Generic[Entry]):
     async def update(self, key: str, entry: Entry) -> None:
         def _update(entries: dict[str, Entry]) -> dict[str, Entry]:
             if key not in entries:
-                raise KeyError(f"{self._what} {key!r} not found")
+                raise SetupEntryMissingError(f"{self._what} {key!r} not found")
             return {**entries, key: entry}
         await self._file.change(_update)
 
@@ -170,9 +174,17 @@ class MoveDefaultsFileStore(_NoSchema):
         return await self._entries.delete(transporter_name)
 
 
+def _grip_profile(raw: JsonValue) -> MoveParameterPatch:
+    patch = MoveParameterPatch.model_validate(raw)
+    reject_a_labware_z_offset(patch)
+    return patch
+
+
 class GripProfileFileStore(_NoSchema):
     def __init__(self, path: Path) -> None:
-        self._entries = _patch_file(path, "GripProfile")
+        self._entries = _KeyedFile(
+            SetupFile(path, _grip_profile, lambda e: e.model_dump(mode="json", exclude_none=True)), "GripProfile",
+        )
 
     async def get(self, labware_type: str) -> MoveParameterPatch | None:
         return await self._entries.get(labware_type)
@@ -222,6 +234,8 @@ class DeviceSetupFileStore:
             return DeviceSetup.model_validate_json(read_setup_text(path))
         except FileNotFoundError:
             return DeviceSetup()
+        except UnicodeDecodeError as exc:
+            raise SetupFileError(path, f"not UTF-8 text: {exc}") from exc
         except ValidationError as refused:
             raise SetupFileError(path, str(refused)) from refused
 
@@ -270,8 +284,12 @@ class TeachpointEntry(BaseModel):
     orientation: Optional[str] = None
     access: Optional[str] = None
     gateway: Optional[str] = None
-    taught_with: Optional[str] = None
     by_labware: dict[str, MoveParameterPatch] = Field(default_factory=dict)
+    gripper_at: Optional[PlateSide] = None
+    """The plate side the gripper is on at this teachpoint when a plate sits the site's reference way. Left out, it
+    is COLUMN_1. Orca writes it on every teachpoint it saves but a waypoint, which has none."""
+    site: Optional[str] = None
+    """The position this teachpoint reaches. Left out, it is the entry's own name."""
 
     @model_validator(mode="after")
     def _one_kind_of_coordinates(self) -> Self:
@@ -280,7 +298,7 @@ class TeachpointEntry(BaseModel):
         return self
 
 
-def _entry_of(teachpoint: Teachpoint) -> TeachpointEntry:
+def _entry_of(teachpoint: Teachpoint, *, waypoint: bool) -> TeachpointEntry:
     validate_persistable_access(teachpoint)
     coords = teachpoint.coordinates
     return TeachpointEntry(
@@ -289,9 +307,22 @@ def _entry_of(teachpoint: Teachpoint) -> TeachpointEntry:
         orientation=teachpoint.orientation,
         access=teachpoint.access_config_name,
         gateway=teachpoint.gateway,
-        taught_with=teachpoint.taught_with,
         by_labware=dict(teachpoint.by_labware),
+        gripper_at=None if waypoint else teachpoint.gripper_at,
+        site=teachpoint.site,
     )
+
+
+class TeachpointAccessConfigMissingError(InvalidRequestError, KeyError):
+    """A teachpoint names an access config that access_configs.json does not have."""
+
+    code = ErrorCode.VALIDATION_ERROR
+
+    def __init__(self, position_id: str, access: str) -> None:
+        super().__init__(
+            f"Teachpoint {position_id!r} names access config {access!r}, "
+            "which access_configs.json does not have; add the access config first",
+        )
 
 
 class TeachpointFileStore(_NoSchema):
@@ -322,7 +353,8 @@ class TeachpointFileStore(_NoSchema):
                 position_id=position_id,
                 coordinates=entry.cartesian if entry.cartesian is not None else entry.joints,
                 orientation=entry.orientation, access=access, gateway=entry.gateway,
-                taught_with=entry.taught_with, by_labware=entry.by_labware,
+                by_labware=entry.by_labware,
+                gripper_at=DEFAULT_GRIPPER_AT if entry.gripper_at is None else entry.gripper_at, site=entry.site,
             )
         except (ValidationError, ValueError, TypeError) as exc:
             raise SetupFileError(self._path, f"teachpoint {position_id!r}: {exc}") from exc
@@ -341,20 +373,17 @@ class TeachpointFileStore(_NoSchema):
         access_configs = await self._access_configs.read()
         return [self._teachpoint(key, entries[key], access_configs) for key in sorted(entries)]
 
-    async def _checked_entry(self, teachpoint: Teachpoint) -> TeachpointEntry:
-        entry = _entry_of(teachpoint)
+    async def _checked_entry(self, teachpoint: Teachpoint, waypoint: bool) -> TeachpointEntry:
+        entry = _entry_of(teachpoint, waypoint=waypoint)
         if entry.access is not None and entry.access not in await self._access_configs.read():
-            raise KeyError(
-                f"Teachpoint {teachpoint.position_id!r} names access config {entry.access!r}, "
-                "which access_configs.json does not have; add the access config first",
-            )
+            raise TeachpointAccessConfigMissingError(teachpoint.position_id, entry.access)
         return entry
 
-    async def add(self, teachpoint: Teachpoint) -> None:
-        await self._entries.add(teachpoint.position_id, await self._checked_entry(teachpoint))
+    async def add(self, teachpoint: Teachpoint, *, waypoint: bool = False) -> None:
+        await self._entries.add(teachpoint.position_id, await self._checked_entry(teachpoint, waypoint))
 
-    async def update(self, teachpoint: Teachpoint) -> None:
-        await self._entries.update(teachpoint.position_id, await self._checked_entry(teachpoint))
+    async def update(self, teachpoint: Teachpoint, *, waypoint: bool = False) -> None:
+        await self._entries.update(teachpoint.position_id, await self._checked_entry(teachpoint, waypoint))
 
     async def delete(self, position_id: str) -> bool:
         return await self._entries.delete(position_id)

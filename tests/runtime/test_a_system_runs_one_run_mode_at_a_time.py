@@ -14,7 +14,7 @@ from tests.memory_activity import memory_runtime
 
 
 async def _runtime(workflow: str) -> SystemRuntime:
-    system = await _build_manual_place_system(workflow)
+    system = await _build_manual_place_system(workflow, end_name="pad2")
     runtime = await memory_runtime(
         system,
         gateway_registry=NullGatewayRegistry(),

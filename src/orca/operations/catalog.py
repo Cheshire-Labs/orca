@@ -25,6 +25,7 @@ field rename surfaces at type-check time instead of silently dropping.
 """
 
 from orca.operations.binding import RestBinding
+import asyncio
 import dataclasses
 from typing import ClassVar
 
@@ -35,7 +36,7 @@ from orca.operations.wire_models import (
     ThreadTemplateDTO,
     WorkflowTemplateDTO,
 )
-from orca.operations.error_codes import ErrorCode
+from orca.operator_error import ErrorCode
 from orca.operations.protocol import OperationError
 from orca.operations.catalog_models import (
     EmptyRequest,
@@ -53,6 +54,7 @@ from orca.runtime.status_models import (
     ThreadTemplateSnapshot,
     WorkflowTemplateSnapshot,
 )
+from orca.workflow_models.method_template import labware_a_method_takes
 
 
 # -- Snapshot -> DTO converters (typed; one per source dataclass) -----------
@@ -62,8 +64,10 @@ def _workflow_to_dto(snap: WorkflowTemplateSnapshot) -> WorkflowTemplateDTO:
     return WorkflowTemplateDTO.model_validate(dataclasses.asdict(snap))
 
 
-def _method_to_dto(snap: MethodTemplateSnapshot) -> MethodTemplateDTO:
-    return MethodTemplateDTO.model_validate(dataclasses.asdict(snap))
+async def _method_to_dto(runtime: ISystemRuntime, snap: MethodTemplateSnapshot) -> MethodTemplateDTO:
+    template = runtime.registry.get_method_template(snap.workflow_name, snap.name)
+    labware = await labware_a_method_takes(template, runtime.system.variable_store, snap.workflow_name)
+    return MethodTemplateDTO.model_validate({**dataclasses.asdict(snap), "labware": labware})
 
 
 def _thread_to_dto(snap: ThreadTemplateSnapshot) -> ThreadTemplateDTO:
@@ -104,7 +108,7 @@ class ListMethodsOperation:
         del req
         snaps = self._runtime.registry.list_method_templates()
         return ListMethodsResponse(
-            methods=[_method_to_dto(s) for s in snaps],
+            methods=list(await asyncio.gather(*(_method_to_dto(self._runtime, s) for s in snaps))),
         )
 
 
@@ -194,7 +198,7 @@ class GetMethodOperation:
                 f"method {req.name!r} is defined by multiple workflows "
                 f"{owners}; pass workflow_name to disambiguate",
             )
-        return GetMethodResponse(method=_method_to_dto(snaps[0]))
+        return GetMethodResponse(method=await _method_to_dto(self._runtime, snaps[0]))
 
 
 CATALOG_OPERATIONS = (

@@ -1,71 +1,43 @@
-"""The Operation errors a route answers with for what an Operation can raise."""
+"""The one function that turns an exception into the answer every surface sends."""
 
-from orca.gateway.controller.command_pipeline import PartialChannelFailureError
-from orca.gateway.controller.exceptions import DeviceError
-from orca.operations.device_commands import (
-    device_error, device_error_code, external_control_error,
-)
-from orca.operations.error_codes import ErrorCode
+from cheshire_drivers.move_parameters import NoJawWidthForThisGrip
+
 from orca.operations.protocol import OperationError
-from orca.resource_models.labware_placement import PositionNotSavedError
-from orca.resource_models.tube_on_a_deck import TubeOnADeckError
-from orca.resource_models.device_error import (
-    DeviceUnderExternalControlError, GripOutOfRangeError, TeachpointNotFoundError, TipsNotPresentError,
-)
+from orca.operator_error import ErrorCode, OperatorError, message_of
+
+# Errors cheshire-drivers defines, which cannot take orca-core's base class.
+_DRIVER_PACKAGE_ERRORS: dict[type[Exception], ErrorCode] = {
+    NoJawWidthForThisGrip: ErrorCode.VALIDATION_ERROR,
+}
 
 
-def known_operation_error(exc: Exception) -> OperationError | None:
-    """The OperationError for `exc`, or None when nothing maps it."""
+def answer_for(exc: BaseException, device_id: str | None = None) -> OperationError | None:
+    """What a caller is told about `exc`, or None when it is our bug and only the log gets it.
+
+    `device_id` names the device when the route knows it and the error does not already name one.
+    """
     if isinstance(exc, OperationError):
         return exc
-    if isinstance(exc, DeviceError):
-        return device_error(exc)
-    if isinstance(exc, DeviceUnderExternalControlError):
-        return external_control_error(exc)
-    if isinstance(exc, PositionNotSavedError):
-        return OperationError.of(ErrorCode.POSITION_NOT_SAVED, str(exc), labware_id=exc.labware_id)
-    return pipeline_error(exc)
+    if isinstance(exc, OperatorError):
+        return operator_answer(exc, device_id)
+    code = next((c for cls, c in _DRIVER_PACKAGE_ERRORS.items() if isinstance(exc, cls)), None)
+    if code is None:
+        return None
+    return _naming_the_device(OperationError.of(code, message_of(exc)), device_id)
 
 
-def teachpoint_not_found(exc: TeachpointNotFoundError) -> OperationError:
-    return OperationError.of(
-        ErrorCode.TEACHPOINT_NOT_FOUND, str(exc),
-        available_teachpoints=list(exc.available_teachpoints),
-    )
+def operator_answer(exc: OperatorError, device_id: str | None = None) -> OperationError:
+    """What a caller is told about an error written for an operator."""
+    return _naming_the_device(OperationError.of(exc.code, exc.operator_message(), **exc.extras()), device_id)
 
 
-def pipeline_error(exc: Exception) -> OperationError | None:
-    """A refusal or a failed channel the command pipeline raises for any sender."""
-    if isinstance(exc, TeachpointNotFoundError):
-        return teachpoint_not_found(exc)
-    if isinstance(exc, TubeOnADeckError):
-        return OperationError.validation_error(str(exc))
-    if isinstance(exc, GripOutOfRangeError):
-        return OperationError.of(
-            ErrorCode.VALIDATION_ERROR, str(exc),
-            device_id=exc.arm_name, labware_type=exc.labware_type, width_mm=exc.width_mm,
-            min_mm=exc.min_mm, max_mm=exc.max_mm,
-        )
-    if isinstance(exc, TipsNotPresentError):
-        return OperationError.of(
-            ErrorCode.TIPS_NOT_PRESENT, str(exc),
-            labware_id=exc.rack_id, positions=list(exc.missing_positions),
-        )
-    if isinstance(exc, PartialChannelFailureError):
-        return OperationError.of(
-            ErrorCode.CHANNEL_FAILED,
-            f"{exc} The channels that worked are saved; check the record." if exc.records
-            else f"{exc} Look at the device and state what it holds.",
-        )
-    return None
+def _naming_the_device(answer: OperationError, device_id: str | None) -> OperationError:
+    if device_id is not None and "device_id" not in (answer.extras or {}):
+        answer.extras = {"device_id": device_id, **(answer.extras or {})}
+    return answer
 
 
 def error_label(exc: BaseException) -> str:
     """`code: message` under the code the operator surface answers with, for every command's events."""
-    if isinstance(exc, DeviceError):
-        return f"{device_error_code(exc)}: {exc}"
-    if isinstance(exc, Exception):
-        known = pipeline_error(exc)
-        if known is not None:
-            return f"{known.surface_code()}: {exc}"
-    return f"unknown: {exc}"
+    answer = answer_for(exc)
+    return f"unknown: {exc}" if answer is None else f"{answer.surface_code()}: {exc}"

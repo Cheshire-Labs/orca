@@ -7,7 +7,7 @@ from orca.plugins.base import OrcaPlugin
 from tests.sdk_features.device_world import shake_once
 from tests.sdk_features.kit import build_world, close_world, events, new_lab, run_to_end
 
-pytestmark = [pytest.mark.asyncio, pytest.mark.timeout(120)]
+pytestmark = [pytest.mark.asyncio, pytest.mark.timeout(120), pytest.mark.slow]
 
 
 class _Recorder(OrcaPlugin):

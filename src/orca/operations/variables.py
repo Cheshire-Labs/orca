@@ -20,7 +20,7 @@ from typing import ClassVar
 from pydantic import BaseModel
 
 from orca.operations.binding import RestBinding
-from orca.operations.error_codes import ErrorCode
+from orca.operator_error import ErrorCode
 from orca.operations.protocol import OperationError
 from orca.operations.variable_models import (
     CrossExecVariableDTO,
@@ -42,7 +42,8 @@ from orca.operations.variable_models import (
     VariableValue,
 )
 from orca.runtime.runtime_interface import ISystemRuntime
-from orca.variables.errors import UndefinedVariableError, VariableValidationError
+from orca.runtime.errors import ExecutionNotFoundError
+from orca.variables.errors import UndefinedVariableError, VariableScopeNotFoundError
 from orca.variables.resolution import VariableSource
 
 
@@ -62,7 +63,7 @@ def _variable_not_found(name: str, execution_id: str | None) -> OperationError:
 def _is_live(runtime: ISystemRuntime, execution_id: str) -> bool:
     try:
         runtime.get_execution(execution_id)
-    except KeyError:
+    except ExecutionNotFoundError:
         return False
     return True
 
@@ -111,10 +112,7 @@ class SetGlobalVariableOperation:
         self._runtime = runtime
 
     async def run(self, req: SetGlobalVariableRequest) -> VariableSetResponse:
-        try:
-            await self._runtime.variables.set_global(req.name, req.value, reason=req.reason, confirm=True)
-        except VariableValidationError as exc:
-            raise OperationError.validation_error(str(exc)) from exc
+        await self._runtime.variables.set_global(req.name, req.value, reason=req.reason, confirm=True)
         return VariableSetResponse(name=req.name, value=req.value)
 
 
@@ -192,10 +190,7 @@ class GetVariableOperation:
         self._runtime = runtime
 
     async def run(self, req: GetVariableRequest) -> VariableValue:
-        try:
-            resolution = self._runtime.variables.explain(req.name, req.execution_id)
-        except KeyError as exc:
-            raise _execution_not_found(req.execution_id) from exc
+        resolution = self._runtime.variables.explain(req.name, req.execution_id)
         if req.submission_id is not None:
             binding = resolution.for_submission(req.submission_id)
             if binding is None:
@@ -226,10 +221,8 @@ class SetVariableOperation:
         try:
             variables.set(req.name, req.value, req.execution_id, reason=req.reason, confirm=True)
             resolution = variables.explain(req.name, req.execution_id)
-        except KeyError as exc:
+        except VariableScopeNotFoundError as exc:
             raise await _write_refused(self._runtime, req.execution_id) from exc
-        except VariableValidationError as exc:
-            raise OperationError.validation_error(str(exc)) from exc
         return VariableSetResponse(
             name=req.name, value=req.value,
             shadowed_by=[o.submission_id for o in resolution.overrides],
@@ -249,7 +242,7 @@ class UnsetVariableOperation:
         try:
             existed = variables.has_execution_value(req.name, req.execution_id)
             variables.unset(req.name, req.execution_id, reason=req.reason, confirm=True)
-        except KeyError as exc:
+        except VariableScopeNotFoundError as exc:
             raise await _write_refused(self._runtime, req.execution_id) from exc
         return VariableUnsetResponse(existed=existed)
 
@@ -270,10 +263,8 @@ class SetSubmissionVariableOperation:
                 req.name, req.value, req.execution_id, req.submission_id,
                 reason=req.reason, confirm=True,
             )
-        except KeyError as exc:
+        except VariableScopeNotFoundError as exc:
             raise await _write_refused(self._runtime, req.execution_id) from exc
-        except VariableValidationError as exc:
-            raise OperationError.validation_error(str(exc)) from exc
         return VariableSetResponse(name=req.name, value=req.value)
 
 
@@ -292,7 +283,7 @@ class UnsetSubmissionVariableOperation:
             variables.unset_submission(
                 req.name, req.execution_id, req.submission_id, reason=req.reason, confirm=True,
             )
-        except KeyError as exc:
+        except VariableScopeNotFoundError as exc:
             raise await _write_refused(self._runtime, req.execution_id) from exc
         return VariableUnsetResponse(existed=existed)
 

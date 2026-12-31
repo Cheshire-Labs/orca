@@ -10,7 +10,7 @@ from cheshire_drivers.shaker_models import ShakeRequest
 
 from orca.events.event_bus import EventBus
 from orca.gateway.controller.controller import DeviceController
-from orca.gateway.device_fault import DeviceFaultOutcome
+from orca.device_commands.device_fault import DeviceFaultOutcome
 from orca.resource_models.devices import Device
 from orca.resource_models.plate_pad import PlatePad
 from orca.resource_models.resource_pool import ResourcePool
@@ -18,7 +18,8 @@ from orca.modes.device_modes import DeviceMode
 from orca.runtime.incident_store import DeviceInitFailedDetail, IncidentCategory, IncidentSeverity
 from orca.modes.run_modes import WorkflowRunMode, mode_scope
 from orca.runtime.system_runtime import ExecutionState, SystemRuntime
-from orca.sdk.build import Topology, compile_workflow_code
+from orca.sdk.build import compile_workflow_code
+from orca.runtime.system_build import Topology
 from orca.sdk.package import build_system
 from orca.system.errors import DevicesNotReadyError
 from tests.device_modes import InMemoryDeviceModes
@@ -77,8 +78,8 @@ def _device(name: str, *, powered: bool, setting: DeviceMode) -> tuple[Universal
     return device, driver
 
 
-def _workflow_source(prefix: str, pads: list[str]) -> str:
-    """One plate per pad, each shaken once on the pool."""
+def _workflow_source(prefix: str, pads: list[str], end: str | None = None) -> str:
+    """One plate per pad, each shaken once on the pool, ending on its pad unless ``end`` names another."""
     lines = [
         "import orca.orca as orca",
         "from tests.test_helpers import create_test_plate_template",
@@ -95,7 +96,7 @@ def _workflow_source(prefix: str, pads: list[str]) -> str:
             "    @orca.method",
             f"    async def {prefix}_{pad}_method(ctx):",
             f"        yield {prefix}_{pad}_shake",
-            f"    @orca.thread(labware={prefix}_{pad}_plate, start='{pad}', end='{pad}')",
+            f"    @orca.thread(labware={prefix}_{pad}_plate, start='{pad}', end='{end or pad}')",
             f"    async def {prefix}_{pad}_journey(ctx):",
             f"        yield {prefix}_{pad}_method",
         ]
@@ -239,7 +240,7 @@ async def test_an_offline_pool_member_is_tried_again_at_the_next_runs_start() ->
 
         offline_driver.powered = True
         with mode_scope(WorkflowRunMode.LIVE):
-            assert await runtime.system.bring_up_for_a_run({}) == []
+            assert await runtime.system.device_bring_up.bring_up_for_a_run({}) == []
 
         assert not offline.is_offline
     finally:

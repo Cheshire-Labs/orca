@@ -8,7 +8,7 @@ from orca.state.records import DeclaredTracking
 from tests.sdk_features.capacity_world import Transfers, capacity_workflow, sample_groups
 from tests.sdk_features.kit import build_world, close_world, labware_of, new_lab, run_to_end
 
-pytestmark = [pytest.mark.asyncio, pytest.mark.timeout(180)]
+pytestmark = [pytest.mark.asyncio, pytest.mark.timeout(180), pytest.mark.slow]
 
 
 async def test_each_contribution_gets_its_own_receiver_when_the_first_cannot_continue() -> None:
@@ -21,7 +21,7 @@ async def test_each_contribution_gets_its_own_receiver_when_the_first_cannot_con
     lab = new_lab()
     transfers = Transfers()
     world = await build_world(lab, capacity_workflow(
-        lab, transfers, capacity=CapacityPolicy(max_contributions=3), receiver_can_continue=one_contribution_only,
+        lab, transfers, capacity=CapacityPolicy(max_uses=3), receiver_can_continue=one_contribution_only,
     ))
     try:
         execution_id, ended = await run_to_end(world, groups=sample_groups(2), timeout=120)

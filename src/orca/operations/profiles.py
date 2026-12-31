@@ -6,9 +6,11 @@ from pydantic import BaseModel
 
 from orca.operations.binding import RestBinding
 from orca.operations.catalog_models import EmptyRequest, NoContent
-from orca.operations.error_codes import ErrorCode
-from orca.operations.protocol import OperationError, message_of
+from orca.operator_error import ErrorCode
+from orca.operations.protocol import OperationError
+from orca.operator_error import message_of
 from orca.runtime.deployment_registries import IDeploymentRegistries
+from orca.runtime.setup_files import SetupEntryExistsError, SetupEntryMissingError
 from orca.variables.deployment_profile import DeploymentProfile
 from orca.operations.profile_models import (
     CREATE_PROFILE_ROUTE,
@@ -68,7 +70,7 @@ class CreateProfileOperation:
         profile = req.profile()
         try:
             await self._profiles.add(profile, reason=req.reason, confirm=True)
-        except ValueError as exc:
+        except SetupEntryExistsError as exc:
             raise OperationError.of(
                 ErrorCode.ALREADY_EXISTS, str(exc),
             ) from exc
@@ -87,7 +89,7 @@ class UpdateProfileOperation:
         profile = req.profile()
         try:
             await self._profiles.update(profile, reason=req.reason, confirm=True)
-        except KeyError as exc:
+        except SetupEntryMissingError as exc:
             raise OperationError.of(ErrorCode.PROFILE_NOT_FOUND, message_of(exc)) from exc
         return profile
 

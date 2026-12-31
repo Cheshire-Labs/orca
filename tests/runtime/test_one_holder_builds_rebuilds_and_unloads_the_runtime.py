@@ -9,7 +9,10 @@ from unittest.mock import AsyncMock, MagicMock, Mock
 import pytest
 from cheshire_drivers.gateway_protocol import AssignedDevice
 
+from orca.runtime.runtime_state import LastStop
+from orca.modes.sim_pacing import DefaultSimSpeedup
 from orca.resource_models.labware_placement import IUnsavedPositions
+from orca.resource_models.labware import LabwareInstance
 from orca.resource_models.labware_service_interface import ILabwareService
 from tests.memory_activity import memory_labware_service, memory_unsaved_positions
 from orca.events.event_bus import EventBus
@@ -19,28 +22,31 @@ from orca.runtime import runtime_holder, startup
 from tests.real_device_path import the_real_device_path
 from orca.driver_management.device_factory_protocol import IDeviceDriverProvider
 from orca.events.emitter import IEventSink
-from orca.runtime.package_import import PackageLoadError
+from orca.runtime.package_import import PackageFileError, PackageLoadError
 from orca.runtime.runtime_holder import AfterBuild, RuntimeBusyError, RuntimeHolder, RuntimeNotReadyError
 from orca.runtime.server_events import ServerEvents
-from orca.runtime.startup import (
-    BuildStep,
-    ConfiguredPlugins,
-    PackageSetupStoreFactory,
-    RuntimeSettings,
-    RuntimeStartTimeoutError,
-    StartedRuntime,
-)
+from orca.runtime.sinks import CollectorSink
+from orca.runtime.startup import PackageSetupStoreFactory, RuntimeStartTimeoutError, build_check_run_devices
+from orca.runtime.server_parts import BuildStep, ConfiguredPlugins, RuntimeBuilders, RuntimeSettings, StartedRuntime
 from orca.runtime.store_factory import IRuntimeStoreFactory
-from orca.sdk.build import SystemBuild
+from orca.runtime.system_build import SystemBuild
+from orca.sdk.package import build_system_from_package
 from orca.state.ops_store import IOpsHistoryStore
-from tests.daemon.fixture_package import SIMPLE_WORKFLOW, SLOW_WORKFLOW, write_package
+from tests.audit_capture import AuditCapture
+from tests.daemon.fixture_package import FIXTURE, SIMPLE_WORKFLOW, SLOW_WORKFLOW, write_package
 
 _PACKAGE = "deployment_package"
+
+_BUILDERS = RuntimeBuilders(
+    start_runtime=startup.start_runtime,
+    build_package=build_system_from_package,
+    build_check_run_devices=build_check_run_devices,
+)
 
 
 def _settings(start_timeout: float = 120.0, default_sim_speedup: float | None = None) -> RuntimeSettings:
     return RuntimeSettings(
-        default_sim_speedup=default_sim_speedup, start_timeout=start_timeout,
+        default_sim_speedup=DefaultSimSpeedup(default_sim_speedup), start_timeout=start_timeout,
         stall_check_interval=None, stall_required_stable_ticks=2,
     )
 
@@ -62,6 +68,7 @@ def _holder(
     plugins: ConfiguredPlugins | None = None,
     settings: RuntimeSettings | None = None,
     after_build: Sequence[AfterBuild] = (),
+    labware_events: ServerEvents | None = None,
 ) -> RuntimeHolder:
     return RuntimeHolder(
         package_dir=package_dir,
@@ -69,10 +76,11 @@ def _holder(
         activity=activity or MagicMock(),
         connections=connections or _connections(),
         sinks=sinks,
-        labware_events=ServerEvents(),
+        labware_events=labware_events or ServerEvents(),
         device_factory=the_real_device_path().device_factory,
         plugins=plugins or ConfiguredPlugins(),
         settings=settings or _settings(),
+        builders=_BUILDERS,
         check_run_stores=Mock(),
         after_build=after_build,
     )
@@ -99,14 +107,14 @@ async def _started(build_step: BuildStep, builds: list[SystemBuild]) -> StartedR
 def _stub_the_build(monkeypatch: pytest.MonkeyPatch, *, assignment: list[AssignedDevice] | None = None) -> AsyncMock:
     """start_runtime runs the holder's build step and hands back a stub runtime; the package import is stubbed."""
     monkeypatch.setattr(
-        runtime_holder, "build_system_from_package",
+        _BUILDERS, "build_package",
         AsyncMock(return_value=Mock(device_assignment=assignment or [])),
     )
     async def _start(build_step: BuildStep, **_kwargs) -> StartedRuntime:
         return await _started(build_step, [])
 
     start = AsyncMock(side_effect=_start)
-    monkeypatch.setattr(runtime_holder, "start_runtime", start)
+    monkeypatch.setattr(_BUILDERS, "start_runtime", start)
     return start
 
 
@@ -116,7 +124,7 @@ def _start_over_the_real_import(monkeypatch: pytest.MonkeyPatch) -> list[SystemB
     async def _start(build_step: BuildStep, **_kwargs) -> StartedRuntime:
         return await _started(build_step, builds)
 
-    monkeypatch.setattr(runtime_holder, "start_runtime", _start)
+    monkeypatch.setattr(_BUILDERS, "start_runtime", _start)
     return builds
 
 
@@ -171,7 +179,7 @@ async def test_a_start_that_times_out_is_the_last_build_error_and_no_runtime_is_
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     timeout = RuntimeStartTimeoutError("the package did not build and start within 0.05s")
-    monkeypatch.setattr(runtime_holder, "start_runtime", AsyncMock(side_effect=timeout))
+    monkeypatch.setattr(_BUILDERS, "start_runtime", AsyncMock(side_effect=timeout))
     holder = _holder(tmp_path)
 
     with pytest.raises(PackageLoadError, match="did not build and start"):
@@ -195,7 +203,7 @@ async def test_a_package_build_that_never_returns_fails_and_leaves_the_holder_fr
         await asyncio.sleep(30)
         raise AssertionError("unreachable")
 
-    monkeypatch.setattr(runtime_holder, "build_system_from_package", _never_returns)
+    monkeypatch.setattr(_BUILDERS, "build_package", _never_returns)
     holder = _holder(tmp_path, settings=_settings(start_timeout=0.05))
 
     with pytest.raises(PackageLoadError):
@@ -218,7 +226,7 @@ async def test_a_rebuild_whose_old_runtime_never_shuts_down_fails_under_the_same
         await asyncio.sleep(30)
 
     monkeypatch.setattr(holder.runtime, "shutdown", _stalls)
-    monkeypatch.setattr(runtime_holder, "start_runtime", startup.start_runtime)
+    monkeypatch.setattr(_BUILDERS, "start_runtime", startup.start_runtime)
 
     with pytest.raises(PackageLoadError, match="did not build and start"):
         await asyncio.wait_for(holder.rebuild(), timeout=5.0)
@@ -263,7 +271,7 @@ async def test_a_build_waits_for_every_client_it_sent_devices_to_before_its_afte
 async def test_a_failed_start_keeps_the_last_assignment(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(runtime_holder, "start_runtime", AsyncMock(side_effect=RuntimeError("no")))
+    monkeypatch.setattr(_BUILDERS, "start_runtime", AsyncMock(side_effect=RuntimeError("no")))
     connections = _connections()
 
     with pytest.raises(PackageLoadError):
@@ -380,7 +388,7 @@ async def test_a_check_run_builds_from_a_topology_file_edited_after_the_runtime_
 async def test_a_successful_build_clears_the_last_build_error(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(runtime_holder, "start_runtime", AsyncMock(side_effect=RuntimeError("no")))
+    monkeypatch.setattr(_BUILDERS, "start_runtime", AsyncMock(side_effect=RuntimeError("no")))
     holder = _holder(tmp_path)
     with pytest.raises(PackageLoadError):
         await holder.build()
@@ -423,5 +431,127 @@ async def test_only_a_rebuild_starts_the_runtime_as_a_reload(
     await holder.build()
     await holder.rebuild()
 
-    assert [call.kwargs["after_reload"] for call in start.call_args_list] == [False, True]
+    assert [call.kwargs["last_stop"] for call in start.call_args_list] == [LastStop.RESTART, LastStop.RELOAD]
     await holder.unload()
+
+
+async def test_a_crash_reaches_the_first_start_that_succeeds_and_no_later_one(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The heads are put in doubt by the start that brings the lab back, even after a build that failed first."""
+    start = _stub_the_build(monkeypatch)
+    succeed = start.side_effect
+
+    async def _first_fails(build_step: BuildStep, **kwargs) -> StartedRuntime:
+        if start.call_count == 1:
+            raise ValueError("bad topology")
+        return await succeed(build_step, **kwargs)
+
+    start.side_effect = _first_fails
+    monkeypatch.setattr(runtime_holder, "mark_interrupted_executions", AsyncMock(return_value=["exec-1"]))
+    holder = _holder(tmp_path)
+
+    await holder.mark_interrupted_runs()
+    with pytest.raises(PackageLoadError):
+        await holder.build()
+    await holder.build()
+    await holder.unload()
+    await holder.build()
+
+    assert [call.kwargs["last_stop"] for call in start.call_args_list] == [
+        LastStop.CRASH, LastStop.CRASH, LastStop.RESTART,
+    ]
+    await holder.unload()
+
+
+async def test_a_build_that_fails_in_a_workflow_names_that_workflow_file_first(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, package_imports_restored: None,
+) -> None:
+    workflows = {**SIMPLE_WORKFLOW, "starts_nowhere": f"{FIXTURE}:build_workflow_starting_at_a_missing_site"}
+    package_dir = write_package(tmp_path / _PACKAGE, workflows=workflows)
+    _start_over_the_real_import(monkeypatch)
+    holder = _holder(package_dir, setup=PackageSetupStoreFactory(package_dir, default_client="local"))
+
+    with pytest.raises(PackageLoadError) as refused:
+        await holder.build()
+
+    assert str(refused.value).startswith(
+        f"{_PACKAGE} failed to build: workflows/starts_nowhere.py: KeyError: No site named 'incubator_1' in the topology.",
+    )
+    failed = holder.last_build_error
+    assert isinstance(failed, PackageFileError) and failed.file == "workflows/starts_nowhere.py"
+    assert isinstance(failed.root, KeyError)
+
+
+async def _activity_with_a_plate_at_pad1() -> tuple[MagicMock, LabwareInstance]:
+    activity = MagicMock()
+    activity.labware = memory_labware_service()
+    plate = LabwareInstance("plate", "96_well")
+    await activity.labware.register(plate)
+    await activity.labware.update_location(plate.id, "pad1")
+    return activity, plate
+
+
+async def test_clear_all_with_no_runtime_built_clears_every_saved_position_and_keeps_the_rows(
+    tmp_path: Path, audit: AuditCapture,
+) -> None:
+    activity, plate = await _activity_with_a_plate_at_pad1()
+    holder = _holder(tmp_path, activity=activity)
+
+    cleared = await holder.clear_all_labware(reason="lab is down", confirm=True)
+
+    assert cleared == [plate.id]
+    assert await activity.labware.list_active_locations() == []
+    assert await activity.labware.get_by_id(plate.id) is not None
+    assert [(row.action_name, row.reason) for row in audit.rows()] == [("labware.clear_all", "lab is down")]
+
+
+async def test_clear_all_with_no_runtime_built_announces_each_cleared_position(tmp_path: Path) -> None:
+    activity, plate = await _activity_with_a_plate_at_pad1()
+    events = ServerEvents()
+    sink = CollectorSink()
+    events.add_sink(sink)
+    holder = _holder(tmp_path, activity=activity, labware_events=events)
+
+    await holder.clear_all_labware(confirm=True)
+
+    assert [(e.entity_type, e.entity_id, e.status) for e in sink.events] == [("LABWARE", plate.id, "CLEARED")]
+
+
+async def test_a_build_waits_for_a_clear_all_that_started_first(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    activity, _plate = await _activity_with_a_plate_at_pad1()
+    clearing, release = asyncio.Event(), asyncio.Event()
+    saved_positions = activity.labware.list_active_locations
+
+    async def _held_open() -> list[tuple[str, str]]:
+        clearing.set()
+        await release.wait()
+        return await saved_positions()
+
+    monkeypatch.setattr(activity.labware, "list_active_locations", _held_open)
+    start = _stub_the_build(monkeypatch)
+    holder = _holder(tmp_path, activity=activity)
+    clear = asyncio.create_task(holder.clear_all_labware(confirm=True))
+    await clearing.wait()
+
+    build = asyncio.create_task(holder.build())
+    await asyncio.sleep(0)
+    assert start.await_count == 0
+
+    release.set()
+    await asyncio.gather(clear, build)
+    assert start.await_count == 1
+
+
+async def test_clear_all_with_a_runtime_built_clears_through_the_runtime(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _stub_the_build(monkeypatch)
+    holder = _holder(tmp_path)
+    await holder.build()
+    holder.runtime.labware.clear_all_labware = AsyncMock(return_value=["plate"])
+
+    assert await holder.clear_all_labware(force=True, reason="r", confirm=True) == ["plate"]
+    holder.runtime.labware.clear_all_labware.assert_awaited_once_with(force=True, reason="r", confirm=True)

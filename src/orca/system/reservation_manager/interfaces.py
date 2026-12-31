@@ -177,6 +177,13 @@ class IThreadReservationCoordinator(ABC):
         raise NotImplementedError
 
     @abstractmethod
+    def stuck_with_no_yield(
+        self, peer_waits: Dict[str, List[Set[str]]], waiting: Set[str],
+    ) -> Dict[str, Set[str]]:
+        """Every thread in a deadlock no yield can break, with the stuck threads it waits for."""
+        raise NotImplementedError
+
+    @abstractmethod
     def release_snapshot(self, position_ids: Iterable[str]) -> Dict[str, int]:
         """Snapshot current release counts for a waiter's candidate locations.
 

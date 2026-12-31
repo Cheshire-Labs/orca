@@ -7,6 +7,7 @@ from orca.resource_models.labware import AnyLabwareTemplate, LabwareInstance, La
 from orca.resource_models.location import Location
 from orca.resource_models.resource_pool import ResourcePool
 from orca.config import ReservationConfig
+from orca.operator_error import ErrorCode, InvalidRequestError
 from orca.system.reservation_manager.errors import (
     AcquisitionYieldRequested,
     ActionReservationTimeoutError,
@@ -18,8 +19,14 @@ from orca.system.reservation_manager.location_reservation import LocationReserva
 from orca.system.system_map import IResourceLocator, SystemMap
 
 
-from typing import Dict, List, Protocol, Set, Union
+from typing import Callable, Dict, List, Protocol, Set, Union
 orca_logger = logging.getLogger("orca")
+
+
+class NoSlotForLabwareError(InvalidRequestError, ValueError):
+    """The action declares no free slot this labware fits."""
+
+    code = ErrorCode.VALIDATION_ERROR
 
 
 class DoubleAssignmentError(RuntimeError):
@@ -27,6 +34,12 @@ class DoubleAssignmentError(RuntimeError):
     to a different instance. Surfaces silent-overwrite corruption (F27) as a
     typed error instead of clobbering. Idempotent same-instance re-assignment
     is allowed (it is harmless)."""
+
+
+def _what_is_waited_for(request: LocationReservation) -> str:
+    in_the_way = ", ".join(sorted(labware.name for labware in request.plates_in_the_way()))
+    name = request.requested_location.name
+    return f"{name} (until {in_the_way} is out of the way or free to come)" if in_the_way else name
 
 
 class IActionReservationStatusSink(Protocol):
@@ -151,7 +164,6 @@ class LocationCollectionReservationRequest(IReservationCollection):
         self._granted.set()
         self._processed.set()
 
-
     def _sort_requests(self, reference_point: Location, system_map: SystemMap) -> List[LocationReservation]:
         return sorted(self._action_location_requests,
                       key=lambda x: system_map.get_distance(reference_point.position_id, x.requested_location.position_id))
@@ -206,7 +218,8 @@ class ResourcePoolResolver:
                              thread_reservation_manager: IThreadReservationCoordinator,
                              system_map: SystemMap,
                              requesting_labware: LabwareInstance | None = None,
-                             status_sink: IActionReservationStatusSink | None = None) -> LocationReservation:
+                             status_sink: IActionReservationStatusSink | None = None,
+                             entry_check: Callable[[Location], List[LabwareInstance]] | None = None) -> LocationReservation:
         """Resolve which location in the action's resource pool to reserve.
 
         ``requesting_labware`` lets the reservation layer tell own-labware
@@ -224,6 +237,9 @@ class ResourcePoolResolver:
         try:
             while True:
                 potential = self._get_potential_action_locations(system_map, requesting_labware)
+                if entry_check is not None:
+                    for candidate in potential:
+                        candidate.set_entry_check(entry_check)
                 request = LocationCollectionReservationRequest(
                     thread_id,
                     potential,
@@ -278,9 +294,7 @@ class ResourcePoolResolver:
                         )
 
                 if status_sink is not None:
-                    status_sink.notify_awaiting_reservation(
-                        [r.requested_location.name for r in potential],
-                    )
+                    status_sink.notify_awaiting_reservation([_what_is_waited_for(r) for r in potential])
 
                 request.clear()
                 if status_sink is None:
@@ -398,7 +412,7 @@ class AssignedLabwareManager:
                     break
 
         else:
-            raise ValueError(f"No available slot for input {input_labware}")
+            raise NoSlotForLabwareError(f"No available slot for input {input_labware}")
         self.assign_output(template_slot, input_labware)
 
     def assign_output(self, template_slot: LabwareTemplate, output_labware: LabwareInstance):
@@ -417,7 +431,7 @@ class AssignedLabwareManager:
                     self._expected_outputs[key] = output_labware
                     break
         else:
-            raise ValueError(f"No available slot for output {output_labware}")
+            raise NoSlotForLabwareError(f"No available slot for output {output_labware}")
 
     def __str__(self) -> str:
         return f"Input Manager: {self._expected_inputs}"

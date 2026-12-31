@@ -26,6 +26,8 @@ from unittest.mock import MagicMock
 
 import pytest
 
+from orca.modes.run_modes import WorkflowRunMode
+
 from orca.resource_models.labware import (
     LabwareInitialState,
     LabwareInstance,
@@ -123,7 +125,7 @@ async def test_a_restored_tip_rack_keeps_its_declared_empty_layout() -> None:
 
     restored = await _restored_with_its_record(template)
 
-    state = await restored.driver_well_state()
+    state = await restored.driver_well_state(WorkflowRunMode.SIM)
     assert state is not None and state.tips == {
         "A1": False, "A2": False, "B1": False, "B2": False,
     }
@@ -137,7 +139,7 @@ async def test_a_restored_tip_rack_keeps_its_declared_sparse_layout() -> None:
 
     restored = await _restored_with_its_record(template)
 
-    state = await restored.driver_well_state()
+    state = await restored.driver_well_state(WorkflowRunMode.SIM)
     assert state is not None and state.tips == {
         "A1": True, "A2": False, "B1": False, "B2": True,
     }
@@ -151,7 +153,7 @@ async def test_a_restored_trough_keeps_its_declared_fill_and_replenishment() -> 
 
     restored = await _restored_with_its_record(template)
 
-    state = await restored.driver_well_state()
+    state = await restored.driver_well_state(WorkflowRunMode.SIM)
     assert state is not None
     assert state.volumes == {"A1": 9000.0}
     assert state.replenished is True
@@ -203,7 +205,7 @@ async def test_identity_only_labware_does_not_wedge_the_driver_projection() -> N
     stranded = _persisted(await template.create_instance())
     bind_ledger(stranded, OpsHistory(store=memory_ops_store()))
 
-    assert await stranded.driver_well_state() is None
+    assert await stranded.driver_well_state(WorkflowRunMode.SIM) is None
 
 
 async def test_identity_only_labware_skips_its_initial_state_seed() -> None:

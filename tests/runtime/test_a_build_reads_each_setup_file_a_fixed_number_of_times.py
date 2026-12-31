@@ -14,7 +14,7 @@ from orca.resource_models.transporter import Transporter
 from orca.runtime import setup_files
 from orca.runtime.setup_file_stores import TeachpointFileStore
 from orca.runtime.setup_files import SetupFileError
-from orca.sdk.build import SystemBuild, Topology
+from orca.runtime.system_build import SystemBuild, Topology
 from orca.sdk.package import build_system
 from tests.setup_package import package_stores, write_teachpoints
 from tests.memory_activity import memory_ops_store

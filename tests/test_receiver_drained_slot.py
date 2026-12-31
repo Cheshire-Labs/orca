@@ -319,6 +319,8 @@ def _build_workflow_with_slot_and_active_receiver(
     # auto-spawn callback. Explicit False keeps this test on the default
     # create-fresh path it exercises.
     thread_template.start_reuse_existing = False
+    thread_template.start_locations = [MagicMock()]
+    thread_template.ends_back_to_start = False
 
     template = WorkflowTemplate(name="test_workflow")
     template.register_auto_spawn(thread_template, capacity=capacity)
@@ -424,7 +426,7 @@ class TestSpawnCallbackHonorsReceiverDrained:
         workflow, registry, thread_template, active, callback = (
             _build_workflow_with_slot_and_active_receiver(
                 labware,
-                capacity=CapacityPolicy(max_contributions=2,
+                capacity=CapacityPolicy(max_uses=2,
                                         overflow_action=OverflowAction.NEW),
             )
         )

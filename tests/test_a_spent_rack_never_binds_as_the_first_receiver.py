@@ -42,7 +42,7 @@ from orca.resource_models.plate_pad import PlatePad
 from orca.resource_models.transporter import Transporter
 from orca.modes.run_modes import WorkflowRunMode
 from orca.runtime.system_runtime import SystemRuntime
-from orca.sdk.build import Topology
+from orca.runtime.system_build import Topology
 from orca.sdk.labware import PlateTemplate, TipRackTemplate
 from orca.spawn import DISPENSE, LEAVE_IN_PLACE, REUSE_EXISTING
 from orca.workflow_models.action_context import ActionContext
@@ -135,7 +135,7 @@ async def _build(
         labware=working_plate,
         start=("stacker", DISPENSE),
         end="waste",
-        contributes_to=["tips"],
+        uses=["tips"],
     )
     async def plate_journey(ctx: ThreadContext):
         for _ in range(contributions):
@@ -162,7 +162,7 @@ async def _build(
         wf.thread(
             tips_journey,
             capacity=CapacityPolicy(
-                max_contributions=12, overflow_action=OverflowAction.NEW,
+                max_uses=12, overflow_action=OverflowAction.NEW,
             ),
         )
 

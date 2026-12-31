@@ -18,7 +18,7 @@ from tests.sdk_features.kit import (
     run_to_end,
 )
 
-pytestmark = [pytest.mark.asyncio, pytest.mark.timeout(120)]
+pytestmark = [pytest.mark.asyncio, pytest.mark.timeout(120), pytest.mark.slow]
 
 
 async def test_a_shake_reaches_only_the_shaker_the_action_names() -> None:

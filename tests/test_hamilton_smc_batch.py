@@ -19,7 +19,7 @@ import asyncio
 from tests.test_helpers import execution_outcome, named_for_template
 import pytest
 
-from tests.example_builds import HAMILTON_SMC_WORKFLOW as WORKFLOW_NAME, build_hamilton_smc
+from tests.example_builds import package_setup_stores, HAMILTON_SMC_WORKFLOW as WORKFLOW_NAME, build_hamilton_smc
 
 from orca.state.records import (
     AspirateDetails,
@@ -96,7 +96,7 @@ async def _run_join_existing_batch(
     n: int, timeout: float = 900.0
 ) -> tuple[list[OperationRecord], int]:
     build = await build_hamilton_smc()
-    runtime = await memory_runtime(build.system, event_bus=build.event_bus)
+    runtime = await memory_runtime(build.system, event_bus=build.event_bus, package_setup=package_setup_stores("examples.hamilton_smc"))
     template = build.system.get_workflow_template(WORKFLOW_NAME)
     await runtime.start()
 

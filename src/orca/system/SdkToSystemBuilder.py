@@ -11,7 +11,7 @@ from orca.resource_models.tracking_context import TrackingContext
 from orca.resource_models.labware_catalog_protocol import ILabwareCatalog
 from orca.state.ops_store import IOpsHistoryStore
 from orca.state.placement import PlacementLedger
-from orca.events.event_bus import SystemBoundEventBus
+from orca.system.bound_events import SystemBoundEventBus
 from orca.events.event_bus_interface import IEventBus
 from orca.config import OrcaConfig
 from orca.system.system_info import SystemInfo
@@ -19,10 +19,13 @@ from orca.workflow_models.labware_threads.thread_manager_interface import IThrea
 from orca.workflow_models.actions.move_handler import MoveHandler
 from orca.system.registries import LabwareRegistry, TemplateRegistry
 from orca.system.reservation_manager.reservation_manager import ThreadReservationCoordinator
+from orca.resource_models.jaw_widths import jaw_widths_of
 from orca.resource_models.resource_registry import ResourceRegistry
 from orca.system.system import System
+from orca.system.plate_routes import PlateRoutes
 from orca.system.system_map import SystemMap
-from orca.system.thread_manager import ThreadManager
+from orca.system.workflow_registration import LabwareTemplateConflictError
+from orca.workflow_models.labware_threads.thread_manager import ThreadManager
 from orca.workflow_models.actions.dynamic_resource_action import DynamicResourceActionResolver
 from orca.workflow_models.labware_threads.executing_labware_thread import ExecutingThreadFactory, ExecutingThreadRegistry
 from orca.workflow_models.labware_threads.residency import build_residency_check
@@ -117,6 +120,10 @@ class SdkToSystemBuilder:
             self._system_map,
             self._thread_reservation_coordinator.starvation_registry,
             self._config.reservation,
+            plate_routes=PlateRoutes(self._system_map),
+            # The location service is built below, so it is read when a move is planned.
+            orientation_of=lambda labware: self._labware_location_service.orientation_of(labware),
+            jaw_widths_of=lambda labware: jaw_widths_of(labware, self._resource_reg.movers),
         )
         tracking_context = TrackingContext(observer=DeclaredTrackingObserver(), ops_history=self._ops_history)
         self._tracking_context = tracking_context
@@ -216,14 +223,27 @@ class SdkToSystemBuilder:
                 )
 
         seen: dict[str, LabwareTemplate] = {}
+        declared_by: dict[str, str] = {}
         if explicit is not None:
             for lw in explicit:
-                seen[lw.name] = lw
+                listed = seen.setdefault(lw.name, lw)
+                if listed is not lw and listed.kind != lw.kind:
+                    raise LabwareTemplateConflictError(listed, "the labwares list", lw, "the labwares list")
+                declared_by[lw.name] = "the labwares list"
         for wf in workflows:
             for thread in wf.thread_templates:
                 lt = thread.labware_template
                 if lt.name not in seen:
                     seen[lt.name] = lt
+                    declared_by[lt.name] = f"workflow '{wf.name}'"
+                elif seen[lt.name] is not lt and seen[lt.name].kind != lt.kind:
+                    raise LabwareTemplateConflictError(seen[lt.name], declared_by[lt.name], lt, f"workflow '{wf.name}'")
+        for wf in workflows:
+            for thread in wf.bundled_threads:
+                lt = thread.labware_template
+                listed = seen.get(lt.name)
+                if listed is not None and listed is not lt and listed.kind != lt.kind:
+                    raise LabwareTemplateConflictError(listed, declared_by[lt.name], lt, f"workflow '{wf.name}'")
         return list(seen.values())
 
 
@@ -300,6 +320,7 @@ class SdkToSystemBuilder:
                 self._mounted_tips,
                 self._labware_service,
                 self._unsaved_positions,
+                self._move_hander,
                 )
         self._event_bus.bind_system(system)
 

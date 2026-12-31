@@ -18,7 +18,7 @@ runner = CliRunner()
 _ROW = TeachpointDTO(
     device_id="robot1", position_id="slot_x", coord_type="cartesian",
     coords={"x": 1.0, "y": 2.0, "z": 3.0, "yaw": 0.0, "pitch": 90.0, "roll": 180.0},
-    access_config_name=None, gateway=None, orientation="right", taught_with="costar_96",
+    access_config_name=None, gateway=None, orientation="right",
 )
 
 

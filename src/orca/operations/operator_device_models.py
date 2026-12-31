@@ -9,18 +9,20 @@ from cheshire_drivers.liquid_handler_models import (
     MixRequest as DriverMixRequest,
     PipettingPatch,
 )
+from cheshire_drivers.plate_side import PlateSide
 from cheshire_drivers.command_responses import EmptyCommandResponse
+from cheshire_drivers.driver_errors import InstrumentOutcome
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, model_validator
 from pydantic import ValidationError as PydanticValidationError
 from typing_extensions import Self
 
-from orca.operations.error_codes import ErrorCode
+from orca.operator_error import ErrorCode, ErrorEnvelope
 from orca.operations.protocol import OperationError
 from orca.operations.binding import RestBinding
 from orca.operations.route_tags import RouteTag
 from orca.operations.wire_models import TeachpointDTO
 from orca.devices.pipetting_parameters import resolve_wire_pipetting
-from orca.runtime.teachpoint_wire import POSITION_ID_DESCRIPTION
+from orca.runtime.teachpoint_wire import GRIPPER_AT_DESCRIPTION, SITE_DESCRIPTION, POSITION_ID_DESCRIPTION
 
 T = TypeVar("T", bound=BaseModel)
 
@@ -113,6 +115,8 @@ class SaveCurrentPositionRequest(DeviceRequest):
     access_config_name: str | None = Field(default=None)
     gateway: str | None = Field(default=None)
     orientation: Literal["left", "right"] | None = Field(default=None)
+    gripper_at: PlateSide | None = Field(default=None, description=GRIPPER_AT_DESCRIPTION)
+    site: str | None = Field(default=None, description=SITE_DESCRIPTION)
     reason: str | None = Field(default=None)
 
     @model_validator(mode="after")
@@ -251,8 +255,12 @@ class BatchCommandResultDTO(BaseModel):
     success: bool
     duration_ms: float
     result: JsonValue = None
-    error: str | None = None
-    error_type: str | None = None
+    error: ErrorEnvelope | None = Field(
+        default=None, description="The error this command answered with, as one command sent alone would get it.",
+    )
+    outcome: InstrumentOutcome | None = Field(
+        default=None, description="The engine's outcome for this failure, as its COMMAND.FAILED event carries it. Read `error.code` first.",
+    )
 
 
 class BatchFailureExtras(BaseModel):
@@ -260,9 +268,10 @@ class BatchFailureExtras(BaseModel):
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
-    failed_at_index: int | None
+    failed_at_index: int | None = Field(description="The first command that failed.")
     results: list[BatchCommandResultDTO]
     total_duration_ms: float
+    stopped_before_end: bool = Field(description="True when commands after the failure were never sent.")
 
 
 class BatchExecuteResponse(BaseModel):

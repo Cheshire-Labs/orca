@@ -65,7 +65,7 @@ def _stub_thread(template_name: str, group_id: str | None,
     return cast(ExecutingLabwareThread, stub)
 
 
-def _dummy_thread(name: str, contributes_to: list[str]) -> ThreadTemplate:
+def _dummy_thread(name: str, uses: list[str]) -> ThreadTemplate:
     async def _fn(ctx: ThreadContext) -> AsyncGenerator[IMethodTemplate, None]:
         if False:
             yield  # pragma: no cover - never runs; satisfies async-generator typing
@@ -75,7 +75,7 @@ def _dummy_thread(name: str, contributes_to: list[str]) -> ThreadTemplate:
         start=f"{name}_pad",
         end=f"{name}_pad",
         func=_fn,
-        contributes_to=contributes_to,
+        uses=uses,
     )
 
 

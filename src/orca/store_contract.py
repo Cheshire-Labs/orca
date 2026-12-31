@@ -13,6 +13,8 @@ from collections.abc import Awaitable, Callable
 from datetime import datetime, timedelta, timezone
 from typing import TypeVar
 
+from cheshire_drivers.plate_side import PlateOrientation, PlateSide
+
 from orca.events.execution_context import WorkflowExecutionContext
 from orca.events.runtime_event import RuntimeEvent
 from orca.modes.device_modes import DeviceMode, IDeviceModes
@@ -125,6 +127,23 @@ async def a_moved_labware_is_found_at_its_position(store: ILabwareStore) -> None
     _expect(await store.list_active_locations(), [(plate.id, "pad_2")], "active locations")
 
 
+async def a_saved_position_keeps_its_orientation(store: ILabwareStore) -> None:
+    plate = LabwareInstance(template_name="plate_96", labware_type="plate")
+    await store.register(plate)
+    _expect(await store.get_orientation(plate.id), PlateOrientation(), "orientation before any move")
+    _expect(await store.get_orientation("never-registered"), PlateOrientation(), "orientation of unknown labware")
+
+    await store.update_location(plate.id, "pad_1", PlateOrientation(turned=True))
+    _expect(await store.get_orientation(plate.id), PlateOrientation(turned=True), "orientation saved with the position")
+
+    held = PlateOrientation.in_a_gripper(PlateSide.ROW_LAST)
+    await store.update_location(plate.id, "arm_gripper", held)
+    _expect(await store.get_orientation(plate.id), held, "orientation saved with the next position")
+
+    await store.update_location(plate.id, "pad_2")
+    _expect(await store.get_orientation(plate.id), PlateOrientation(), "a position saved with no orientation is the reference way")
+
+
 async def the_latest_registered_labware_wins_a_shared_position(store: ILabwareStore) -> None:
     older = LabwareInstance(template_name="plate_96", labware_type="plate")
     newer = LabwareInstance(template_name="plate_96", labware_type="plate")
@@ -195,11 +214,27 @@ async def the_history_lists_each_move_with_its_utc_time(store: ILabwareStore) ->
     _expect(await store.get_location_history("never-registered"), [], "history of an unknown labware")
 
 
+async def a_labware_a_run_took_stays_used_when_saved_again(store: ILabwareStore) -> None:
+    plate = LabwareInstance(template_name="plate_96", labware_type="plate")
+    await store.register(plate)
+    await store.mark_used_by(plate.id, "exec-1")
+    await store.register(LabwareInstance(template_name="plate_96", labware_type="plate", instance_id=plate.id))
+
+    found = await store.get_by_id(plate.id)
+    _expect(None if found is None else found.used_by_execution_id, "exec-1", "the run that took it, after a re-save")
+    fresh = LabwareInstance(template_name="plate_96", labware_type="plate")
+    await store.register(fresh)
+    found_fresh = await store.get_by_id(fresh.id)
+    _expect(None if found_fresh is None else found_fresh.used_by_execution_id, None, "a labware no run took")
+
+
 LABWARE_STORE_CHECKS: tuple[StoreCheck[ILabwareStore], ...] = (
     a_registered_labware_is_found_by_id_and_barcode,
     registering_again_updates_the_labware,
+    a_labware_a_run_took_stays_used_when_saved_again,
     a_second_labware_cannot_take_a_held_barcode,
     a_moved_labware_is_found_at_its_position,
+    a_saved_position_keeps_its_orientation,
     the_latest_registered_labware_wins_a_shared_position,
     a_move_of_unknown_labware_is_refused,
     a_cleared_labware_keeps_its_row_and_history,

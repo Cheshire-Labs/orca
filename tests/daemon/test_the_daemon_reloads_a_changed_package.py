@@ -12,7 +12,7 @@ from tests.daemon.fixture_package import BROKEN, SIMPLE_WORKFLOW, SLOW_WORKFLOW,
 
 pytestmark = pytest.mark.positions_bound_by_the_build
 
-_UNKNOWN_TEACHPOINT = f"{BROKEN}:build_topology_with_an_unknown_teachpoint"
+_PAD_NAMED_LIKE_A_GRIPPER = f"{BROKEN}:build_topology_with_a_pad_named_like_the_arms_gripper"
 
 
 async def _workflow_names(client: AsyncClient) -> list[str]:
@@ -64,13 +64,13 @@ async def test_a_reload_is_refused_while_a_run_is_active(empty_client: AsyncClie
 async def test_a_reload_of_a_broken_package_leaves_no_runtime_and_says_why(empty_client: AsyncClient) -> None:
     write_package(workflows=SIMPLE_WORKFLOW)
     assert (await empty_client.post("/api/runtime/mount-package", json={})).status_code == 200
-    write_package(topology=_UNKNOWN_TEACHPOINT, workflows={})
+    write_package(topology=_PAD_NAMED_LIKE_A_GRIPPER, workflows={})
 
     resp = await empty_client.post("/api/runtime/reload", json={})
 
     assert resp.status_code == 400, resp.text
     assert resp.json()["detail"]["code"] == "rebuild_failed"
-    assert "'nowhere'" in resp.json()["detail"]["message"]
+    assert "'robot1/gripper'" in resp.json()["detail"]["message"]
     listed = await empty_client.get("/api/workflows")
     assert listed.status_code == 503
     assert listed.json()["detail"]["code"] == "runtime_not_ready"
@@ -92,5 +92,9 @@ async def test_after_a_reload_of_a_topology_with_a_syntax_error_the_blocker_name
     [blocker] = status["blockers"]
     assert blocker["kind"] == "RUNTIME_NOT_BUILT"
     assert "SyntaxError" in blocker["headline"]
+    build_error = status["last_build_error"]
+    assert build_error["type"] == "SyntaxError"
+    assert build_error["message"].startswith("topology.py: ")
+    assert "SyntaxError" not in build_error["message"]
     assert blocker["detail"] == status["last_build_error"]["hint"]
     assert [step["cli"] for remedy in blocker["remedies"] for step in remedy["steps"]] == ["orca topology mount"]

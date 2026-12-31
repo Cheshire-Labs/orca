@@ -10,7 +10,7 @@ from collections.abc import AsyncGenerator
 
 import orca.orca as orca
 from orca.resource_models.resource_pool import ResourcePool
-from orca.sdk.build import Topology
+from orca.runtime.system_build import Topology
 from orca.workflow_models.action_context import ActionContext
 from orca.workflow_models.action_template import ActionTemplate
 from orca.workflow_models.method_context import MethodContext
@@ -122,3 +122,27 @@ def build_workflow_waiting_for_an_event(topology: Topology) -> WorkflowTemplate:
         wf.start(waiting_plate)
 
     return waits_for_an_event
+
+
+def build_workflow_starting_at_a_missing_site(topology: Topology) -> WorkflowTemplate:
+    """A thread that starts at a site the topology does not have."""
+    plate = create_test_plate_template("plate_96_nowhere")
+    shaker_pool = topology.pool("shaker1")
+
+    @orca.action(device=shaker_pool, inputs=[plate])
+    async def shake_nowhere(ctx: ActionContext) -> None:
+        await ctx.device().shake(duration=1, speed=500)
+
+    @orca.method
+    async def shake_nowhere_method(ctx: MethodContext) -> AsyncGenerator[ActionTemplate, None]:
+        yield shake_nowhere
+
+    @orca.thread(labware=plate, start="incubator_1", end="incubator_1")
+    async def journey_from_nowhere(ctx: ThreadContext) -> AsyncGenerator[MethodTemplate, None]:
+        yield shake_nowhere_method
+
+    @orca.workflow(name="starts_nowhere")
+    def starts_nowhere(wf: WorkflowContext) -> None:
+        wf.start(journey_from_nowhere)
+
+    return starts_nowhere

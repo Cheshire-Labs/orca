@@ -3,13 +3,17 @@
 from cheshire_drivers.move_parameters import MoveParameterPatch
 from cheshire_drivers.teachpoints import AccessConfig, CartesianCoordinates, Teachpoint
 
+from orca.resource_models.grip_height import TEACHING_PLATE
 from orca.resource_models.move_parameters import resolve_move_parameters
+
+
+# Gripped where the teaching plate is, so the worked-out grip height is zero.
+_GRIPPED_LIKE_THE_TEACHING_PLATE = MoveParameterPatch(resource_height=14.2, grip_distance_from_top=7.1)
 
 
 def _teachpoint(
     clearance: float = 20.0,
     by_labware: dict[str, MoveParameterPatch] | None = None,
-    taught_with: str | None = None,
 ) -> Teachpoint:
     return Teachpoint(
         position_id="hotel_3",
@@ -22,7 +26,6 @@ def _teachpoint(
             vertical_clearance=clearance,
             horizontal_clearance=100.0,
         ),
-        taught_with=taught_with,
         by_labware=by_labware,
     )
 
@@ -34,7 +37,7 @@ class TestTheNarrowestLayerWins:
         resolved = resolve_move_parameters(
             MoveParameterPatch(),
             _teachpoint(by_labware={"deep_well": MoveParameterPatch(clearance=45.0)}),
-            None,
+            _GRIPPED_LIKE_THE_TEACHING_PLATE,
             "deep_well",
         )
 
@@ -49,7 +52,7 @@ class TestTheNarrowestLayerWins:
                 clearance=30.0,
                 by_labware={"deep_well": MoveParameterPatch(clearance=45.0)},
             ),
-            None,
+            _GRIPPED_LIKE_THE_TEACHING_PLATE,
             "deep_well",
         )
 
@@ -79,7 +82,7 @@ class TestItAppliesToTheRightLabwareOnly:
                 by_labware={"deep_well": MoveParameterPatch(clearance=45.0)},
             ),
             None,
-            "costar_96",
+            TEACHING_PLATE.labware_type,
         )
 
         assert resolved.parameters.clearance == 30.0
@@ -98,39 +101,17 @@ class TestItAppliesToTheRightLabwareOnly:
         assert resolved.parameters.clearance == 30.0
 
     def test_a_nest_with_no_overrides_resolves_as_before(self) -> None:
-        with_none = resolve_move_parameters(
-            MoveParameterPatch(), _teachpoint(), None, "costar_96",
-        )
-        without_labware = resolve_move_parameters(MoveParameterPatch(), _teachpoint())
+        with_none = resolve_move_parameters(MoveParameterPatch(), _teachpoint(), _GRIPPED_LIKE_THE_TEACHING_PLATE, "deep_well")
+        without_labware = resolve_move_parameters(MoveParameterPatch(), _teachpoint(), _GRIPPED_LIKE_THE_TEACHING_PLATE)
 
         assert with_none.parameters == without_labware.parameters
-        assert with_none.sources == without_labware.sources
+        assert with_none.sources == {**without_labware.sources, "z_offset": "teaching_plate"}
 
 
-class TestWhatTaughtWithDoesAndDoesNot:
-    def test_it_rides_on_the_teachpoint_without_changing_any_number(self) -> None:
-        """Recording what a position was taught on gives `z_offset` something to
-        be relative to. It must not itself move the arm: whether a taller
-        labware grips higher depends on where the jaws close, which no catalog
-        number answers."""
-        taught = resolve_move_parameters(
-            MoveParameterPatch(), _teachpoint(taught_with="costar_96"), None, "deep_well",
-        )
-        untaught = resolve_move_parameters(
-            MoveParameterPatch(), _teachpoint(), None, "deep_well",
-        )
-
-        assert taught.parameters == untaught.parameters
-
-    def test_it_survives_the_wire(self) -> None:
-        """The operator surfaces and the driver payload both carry it, so a
-        position keeps knowing what it was taught on across a round trip."""
-        teachpoint = _teachpoint(
-            taught_with="costar_96",
-            by_labware={"deep_well": MoveParameterPatch(clearance=45.0)},
-        )
+class TestTheOverridesSurviveTheWire:
+    def test_a_round_trip_keeps_them(self) -> None:
+        teachpoint = _teachpoint(by_labware={"deep_well": MoveParameterPatch(clearance=45.0)})
 
         restored = Teachpoint.from_dict(teachpoint.to_dict())
 
-        assert restored.taught_with == "costar_96"
         assert restored.by_labware["deep_well"] == MoveParameterPatch(clearance=45.0)

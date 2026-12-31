@@ -11,6 +11,7 @@ gripper was still lifting out of.
 """
 
 import asyncio
+from cheshire_drivers.plate_side import PlateSide
 from typing import List, Optional
 from unittest.mock import Mock
 
@@ -34,6 +35,9 @@ from tests.test_helpers import (
 )
 from orca.resource_models.labware_location_service import PlacementState
 from cheshire_drivers.teachpoints import Teachpoint
+from orca.workflow_models.actions.move_action import ThreadMoveStatusPublisher
+from tests.test_helpers import thread_move_owner
+from orca.resource_models.arm_paths import ReachPath
 
 pytestmark = pytest.mark.asyncio
 
@@ -80,10 +84,10 @@ class _CarriesInOneCall(TransporterBase):
     async def get_teachpoints(self) -> list[Teachpoint]:
         return []
 
-    async def _do_pick(self, location: Location) -> None:
+    async def _do_pick(self, location: Location, through: PlateSide | None, path: ReachPath) -> None:
         return
 
-    async def _do_place(self, location: Location) -> None:
+    async def _do_place(self, location: Location, through: PlateSide | None, path: ReachPath) -> None:
         self.placing.set()
         await self.may_finish.wait()
         if self.fail_with is not None:
@@ -103,10 +107,10 @@ class _LiftsThePlateOut(TransporterBase):
     async def get_teachpoints(self) -> list[Teachpoint]:
         return []
 
-    async def _do_pick(self, location: Location) -> None:
+    async def _do_pick(self, location: Location, through: PlateSide | None, path: ReachPath) -> None:
         return
 
-    async def _do_place(self, location: Location) -> None:
+    async def _do_place(self, location: Location, through: PlateSide | None, path: ReachPath) -> None:
         return
 
 
@@ -141,7 +145,8 @@ class _Bench:
             template_name="plate_journey",
         )
         executable = move.executable(
-            Mock(), context, service, make_command_pipeline(service), self.handler,
+            ThreadMoveStatusPublisher(Mock(), context), thread_move_owner(context),
+            service, make_command_pipeline(service), self.handler,
         )
         return asyncio.create_task(executable.execute())
 

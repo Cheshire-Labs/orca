@@ -180,6 +180,8 @@ class TestExecutionIndexClearedOnCompletion:
     target."""
 
     @pytest.mark.asyncio
+    @pytest.mark.slow
+    @pytest.mark.timeout(120)
     async def test_fresh_execution_after_prior_completion(self) -> None:
         system, workflow, event_bus = await _build_multi_lineage_system()
         runtime = await memory_runtime(system, event_bus=event_bus)

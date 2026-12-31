@@ -12,7 +12,7 @@ from orca.operations.wire_models import (
     DeviceRegistryListResponse,
     EngineDeviceStateDTO,
 )
-from orca.gateway.operator_commands import fault_summary
+from orca.runtime.operator.commands import fault_summary
 from orca.operations.binding import RestBinding
 from orca.operations.device_commands import device_not_found
 from orca.modes.run_modes import WorkflowRunMode

@@ -18,7 +18,7 @@ from httpx import AsyncClient
 from pydantic import JsonValue
 
 from orca.cli.device import app as device_cli
-from orca.gateway.controller.exceptions import (
+from orca.device_commands.exceptions import (
     CommandTimeoutError,
     DeviceOfflineError,
 )
@@ -158,7 +158,7 @@ async def test_device_registry_show_unknown_device_404s(
 def _sent_through_the_runner() -> AbstractContextManager[AsyncMock]:
     """The runner's send stage, stood in for below its audit row: (device, command, params) per call."""
     return patch(
-        "orca.gateway.operator_commands.OperatorDeviceCommands._send",
+        "orca.runtime.operator.commands.OperatorDeviceCommands._send",
         new=AsyncMock(return_value=(None, 0.0)),
     )
 
@@ -224,7 +224,7 @@ def _connected_card(name: str = "flex_remote"):
     """A device bridge advertising one vendor command. For flex_remote, a device topology never declared."""
     from datetime import datetime
 
-    from orca.gateway.registry.snapshot import DeviceSnapshot
+    from orca.device_commands.snapshot import DeviceSnapshot
 
     return DeviceSnapshot(
         type="FlexLiquidHandlerDriver", name=name,
@@ -249,7 +249,7 @@ async def test_device_command_offline_is_a_batch_error_naming_it_not_500(client:
     """The operator path raises DeviceError subclasses. A device bridge that dropped its socket
     must reach the operator named, never as an unexplained 500."""
     with _connected(), patch(
-        "orca.gateway.operator_commands.OperatorDeviceCommands.run_named",
+        "orca.runtime.operator.commands.OperatorDeviceCommands.run_named",
         new=AsyncMock(side_effect=DeviceOfflineError("device bridge went away")),
     ):
         resp = await client.post("/api/devices/flex_remote/commands", json=_one("gripper.ungrip"))
@@ -257,23 +257,24 @@ async def test_device_command_offline_is_a_batch_error_naming_it_not_500(client:
     assert resp.status_code == 502, resp.text
     detail = resp.json()["detail"]
     assert detail["code"] == "batch_error"
+    assert detail["message"] == "batch failed at command 0 (gripper.ungrip): device bridge went away"
     [result] = detail["extras"]["results"]
-    assert result["error_type"] == "DeviceOfflineError"
-    assert "device bridge went away" in result["error"]
+    assert result["error"]["code"] == "device_offline"
+    assert "device bridge went away" in result["error"]["message"]
 
 
 async def test_device_command_timeout_is_named_apart_from_a_refusal(client: AsyncClient) -> None:
     """Same channel, different failure: a command that never came back has its
     own error type, and the operator needs to tell it apart from a refusal."""
     with _connected(), patch(
-        "orca.gateway.operator_commands.OperatorDeviceCommands.run_named",
+        "orca.runtime.operator.commands.OperatorDeviceCommands.run_named",
         new=AsyncMock(side_effect=CommandTimeoutError("no answer in 30s")),
     ):
         resp = await client.post("/api/devices/flex_remote/commands", json=_one("gripper.ungrip"))
 
     assert resp.status_code == 502, resp.text
     [result] = resp.json()["detail"]["extras"]["results"]
-    assert result["error_type"] == "CommandTimeoutError"
+    assert result["error"]["code"] == "timeout"
 
 
 async def test_device_execute_reaches_a_device_only_the_agent_knows(
@@ -295,6 +296,19 @@ async def test_a_device_command_body_with_an_unknown_field_is_refused(client: As
         )
 
     assert resp.status_code == 422
+
+
+async def test_a_batch_holding_a_deck_write_is_refused_before_any_command_is_sent(client: AsyncClient) -> None:
+    """A refusal that needs no device answers the whole request, so the batch never stops half-done on it."""
+    with _connected("shaker1"), _sent_through_the_runner() as sent:
+        resp = await client.post("/api/devices/shaker1/commands", json={"commands": [
+            {"command": "home", "params": {}}, {"command": "add_deck_labware", "params": {}},
+        ]})
+    assert resp.status_code == 422, resp.text
+    detail = resp.json()["detail"]
+    assert detail["code"] == "validation_error"
+    assert "add_deck_labware" in detail["message"]
+    sent.assert_not_awaited()
 
 
 @pytest.mark.parametrize("command", ["initialize", "connect", "disconnect", "shaker.initialize"])

@@ -13,13 +13,16 @@ from cheshire_drivers.teachpoints import (
     Teachpoint,
 )
 
+from orca.resource_models.location import Location
+from orca.resource_models.plate_pad import PlatePad
 from orca.resource_models.transporter import Transporter
+from orca.sdk.system import ResourceRegistry, SystemMap
 from orca.runtime.danger import ConfirmationRequired
 from orca.runtime.facades.teachpoints import TeachpointFacade
 from tests.setup_package import teachpoint_file, with_teachpoints
 
 
-def _teachpoint(taught_with: str | None = None) -> Teachpoint:
+def _teachpoint() -> Teachpoint:
     return Teachpoint(
         position_id="hotel_3",
         coordinates=CartesianCoordinates(
@@ -33,15 +36,15 @@ def _teachpoint(taught_with: str | None = None) -> Teachpoint:
             vertical_clearance=20.0,
             horizontal_clearance=100.0,
         ),
-        taught_with=taught_with,
     )
 
 
 class _System:
     """Minimal ISystem stand-in: the facade only reaches for a transporter."""
 
-    def __init__(self, transporter: Transporter) -> None:
+    def __init__(self, transporter: Transporter, system_map: SystemMap) -> None:
         self._transporter = transporter
+        self._system_map = system_map
 
     def get_transporter(self, name: str) -> Transporter:
         if name != self._transporter.name:
@@ -52,13 +55,21 @@ class _System:
     def transporters(self) -> list[Transporter]:
         return [self._transporter]
 
+    @property
+    def system_map(self) -> SystemMap:
+        return self._system_map
+
 
 @pytest.fixture
-def facade() -> TeachpointFacade:
+async def facade() -> TeachpointFacade:
     transporter = with_teachpoints(Transporter(
         name="pf400",
     ), teachpoint_file([_teachpoint()]))
-    return TeachpointFacade(_System(transporter))
+    registry = ResourceRegistry()
+    registry.add_resource(transporter)
+    system_map = SystemMap(registry)
+    await system_map.add_location(Location("hotel_3", PlatePad("hotel_3")))
+    return TeachpointFacade(_System(transporter, system_map))
 
 
 class TestPerLabwareOverrides:
@@ -185,28 +196,6 @@ class TestPerLabwareOverrides:
             )
 
 
-class TestTaughtWith:
-    @pytest.mark.asyncio
-    async def test_naming_what_a_position_was_taught_with(
-        self, facade: TeachpointFacade,
-    ) -> None:
-        updated = await facade.set_taught_with(
-            "pf400", "hotel_3", "costar_96", confirm=True,
-        )
-
-        assert updated.taught_with == "costar_96"
-
-    @pytest.mark.asyncio
-    async def test_it_can_be_unsaid(self, facade: TeachpointFacade) -> None:
-        """A position re-jogged with nothing recorded must be able to say so,
-        rather than keep pointing at labware nobody taught it with."""
-        await facade.set_taught_with("pf400", "hotel_3", "costar_96", confirm=True)
-
-        updated = await facade.set_taught_with("pf400", "hotel_3", None, confirm=True)
-
-        assert updated.taught_with is None
-
-
 class TestTheConfirmationGate:
     @pytest.mark.asyncio
     async def test_an_unconfirmed_override_is_refused(
@@ -236,10 +225,3 @@ class TestTheConfirmationGate:
     ) -> None:
         with pytest.raises(ConfirmationRequired):
             await facade.clear_labware_override("pf400", "hotel_3", "deep_well")
-
-    @pytest.mark.asyncio
-    async def test_an_unconfirmed_taught_with_is_refused(
-        self, facade: TeachpointFacade,
-    ) -> None:
-        with pytest.raises(ConfirmationRequired):
-            await facade.set_taught_with("pf400", "hotel_3", "costar_96")

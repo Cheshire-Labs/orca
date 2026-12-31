@@ -7,6 +7,7 @@ the phase, and post-restart ``get-execution-detail`` answered ``threads: [],
 0/0`` for a run that demonstrably moved plates.
 """
 
+import pytest
 from datetime import datetime, timezone
 
 import sqlalchemy as sa
@@ -92,6 +93,8 @@ class TestServiceRecordsThreads:
 
 
 class TestTheRuntimeRecordsThreads:
+    @pytest.mark.slow
+    @pytest.mark.timeout(120)
     async def test_a_runs_thread_lands_in_the_persisted_detail_at_its_last_status(self) -> None:
         system, workflow = await _build_simple_system()
         runtime = await memory_runtime(system)

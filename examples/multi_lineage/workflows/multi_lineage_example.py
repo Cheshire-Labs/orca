@@ -67,7 +67,7 @@ def build_workflow(topology: Topology) -> WorkflowTemplate:
         labware=sample,
         start="start_pad",
         end="waste",
-        contributes_to=["reservoir"],
+        uses=["reservoir"],
     )
     async def sample_thread(ctx: ThreadContext):
         yield sample_method

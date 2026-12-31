@@ -11,6 +11,8 @@ class StoredMotion:
     source_position_id: str | None
     target_position_id: str
     carried: str
+    orientation: str | None = None
+    """Which way round the labware is at the target once the command completes, as one word. None: the command keeps it."""
 
 
 @dataclass(frozen=True)

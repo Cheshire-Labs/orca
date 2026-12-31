@@ -3,33 +3,12 @@
 import asyncio
 import logging
 import uuid
-from typing import Protocol
 
 from cheshire_drivers.gateway_protocol import AssignedDevice, DeviceAssignment, MessageEnvelope
 
 from orca.gateway.websocket.manager import IClientChannel
 
 logger = logging.getLogger(__name__)
-
-
-class IDeviceAssignments(Protocol):
-    """The devices each orca-client must run, sent on connect and after each build."""
-
-    def for_client(self, client_id: str) -> DeviceAssignment | None: ...
-
-    async def publish(self, devices: list[AssignedDevice]) -> None: ...
-
-    async def send_to(self, client_id: str) -> None: ...
-
-    def is_latest(self, assignment_id: str) -> bool: ...
-
-    def record_build(self, client_id: str, assignment_id: str, *, applied: bool) -> None: ...
-
-    def changed_since_last_build(self, client_id: str) -> set[str]: ...
-
-    async def wait_for_build(self, client_id: str, timeout: float) -> bool: ...
-
-    async def wait_for_every_sent_build(self, timeout: float) -> list[str]: ...
 
 
 class DeviceAssignments:

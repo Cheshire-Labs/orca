@@ -84,7 +84,7 @@ class TestSelectStrategy:
         slot = LabwareSlot(
             slot_key="any_slot",
             labware_template_name="any_slot",
-            policy=CapacityPolicy(max_contributions=2,
+            policy=CapacityPolicy(max_uses=2,
                                   overflow_action=OverflowAction.REJECT),
         )
         strategy = select_strategy(slot)
@@ -94,7 +94,7 @@ class TestSelectStrategy:
         slot = LabwareSlot(
             slot_key="any_slot",
             labware_template_name="any_slot",
-            policy=CapacityPolicy(max_contributions=2,
+            policy=CapacityPolicy(max_uses=2,
                                   overflow_action=OverflowAction.NEW),
         )
         strategy = select_strategy(slot)
@@ -110,7 +110,7 @@ class TestSelectStrategy:
         slot = LabwareSlot(
             slot_key="any_slot",
             labware_template_name="any_slot",
-            policy=CapacityPolicy(max_contributions=2,
+            policy=CapacityPolicy(max_uses=2,
                                   overflow_action=OverflowAction.REJECT),
             overflow_strategy=custom,
         )
@@ -135,7 +135,7 @@ class TestLabwareSlotHasRoom:
         slot = LabwareSlot(
             slot_key="any_slot",
             labware_template_name="any_slot",
-            policy=CapacityPolicy(max_contributions=4),
+            policy=CapacityPolicy(max_uses=4),
         )
         slot.contributions_to_active = 3
         assert slot.has_room() is True
@@ -144,7 +144,7 @@ class TestLabwareSlotHasRoom:
         slot = LabwareSlot(
             slot_key="any_slot",
             labware_template_name="any_slot",
-            policy=CapacityPolicy(max_contributions=4),
+            policy=CapacityPolicy(max_uses=4),
         )
         slot.contributions_to_active = 4
         assert slot.has_room() is False
@@ -190,7 +190,7 @@ class TestRejectStrategy:
         slot = LabwareSlot(
             slot_key="plate_y",
             labware_template_name="plate_y",
-            policy=CapacityPolicy(max_contributions=3,
+            policy=CapacityPolicy(max_uses=3,
                                   overflow_action=OverflowAction.REJECT),
         )
         method = _make_method("m1")
@@ -207,7 +207,7 @@ class TestRejectStrategy:
         slot = LabwareSlot(
             slot_key="plate_y",
             labware_template_name="plate_y",
-            policy=CapacityPolicy(max_contributions=1,
+            policy=CapacityPolicy(max_uses=1,
                                   overflow_action=OverflowAction.REJECT),
         )
         method = _make_method("m1")

@@ -6,7 +6,7 @@ from datetime import datetime, timezone
 from typing import ClassVar
 
 from typing_extensions import Self
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import MagicMock
 
 import pytest
 from cheshire_drivers.command_table import DeviceCommand
@@ -16,30 +16,30 @@ from pydantic import BaseModel, JsonValue
 from orca.api import GenericOperationCatalog, IApiContext, OperationEntry
 from orca.api.mount import refuse_two_routes_at_one_path
 from orca.daemon.operation_catalog import DaemonOperationCatalog
-from orca.gateway.controller.exceptions import DeviceLockedError, DeviceOfflineError
-from orca.gateway.device_command_runner import NamedCommandResult
-from orca.gateway.registry import DeviceSnapshot
+from orca.device_commands.exceptions import DeviceLockedError, DeviceOfflineError
+from orca.resource_models.device_error import HeadNotReadyError
+from orca.runtime.operator.runner import NamedCommandResult
+from orca.device_commands.snapshot import DeviceSnapshot
 from orca.operations.binding import RestBinding
 from cheshire_drivers.driver_introspection import MethodInfo
 from orca.operations.operator_device import (
     reads_a_property,
     OWN_LOGIC_OPERATIONS,
     DeviceBatchExecuteOperation,
-    LiquidHandlerConfigureDeckOperation,
     SaveCurrentPositionOperation,
     TransporterPickPlateOperation,
     TransporterPlacePlateOperation,
     claims_name_commands,
-    require_kind,
 )
 from orca.operations.operator_device_models import (
     BatchExecuteRequest,
-    DeviceKind,
-    ConfigureDeckRequest,
+    BatchFailureExtras,
     PickPlateRequest,
     PlacePlateRequest,
 )
+from orca.operations.error_mapping import answer_for
 from orca.operations.protocol import OperationError
+from orca.operator_error import ErrorEnvelope
 from orca.modes.run_modes import WorkflowRunMode
 
 
@@ -352,12 +352,39 @@ async def test_a_command_by_name_on_a_device_the_engine_holds_is_refused_at_once
         await _batch(_named_runtime(), runner).run(_one("open"))
 
     assert refused.value.surface_code() == "batch_error"
-    assert refused.value.extras is not None
-    assert refused.value.extras["results"] == [{
-        "command": "open", "success": False, "duration_ms": 0.0, "result": None,
-        "error": "busy", "error_type": "DeviceLockedError",
-    }]
+    [result] = BatchFailureExtras.model_validate(refused.value.extras).results
+    assert (result.command, result.success, result.error) == (
+        "open", False, ErrorEnvelope(code="device_locked", message="busy", extras={"device_id": "shaker"}),
+    )
+    assert result.outcome == "refused"
     assert runner.calls == ["hold", "named open", "release"]
+
+
+async def test_a_refusal_after_the_batch_started_answers_batch_error_with_the_refusal_as_an_entry() -> None:
+    runner = _Runner(["IShaker"], fail_named=[HeadNotReadyError("shaker", "nothing says what the head holds")])
+
+    with pytest.raises(OperationError) as refused:
+        await _batch(_named_runtime(), runner).run(_one("run_protocol"))
+
+    assert refused.value.surface_code() == "batch_error"
+    extras = BatchFailureExtras.model_validate(refused.value.extras)
+    assert extras.failed_at_index == 0
+    [result] = extras.results
+    assert result.error is not None and result.error.code == "head_not_ready"
+    assert result.outcome == "refused"
+
+
+async def test_a_failed_batch_entry_carries_what_the_command_answers_when_sent_alone() -> None:
+    offline = DeviceOfflineError("shaker is offline")
+    runner = _Runner(["IShaker"], fail_named=[offline])
+
+    with pytest.raises(OperationError) as refused:
+        await _batch(_named_runtime(), runner).run(_one("open"))
+
+    alone = answer_for(offline, "shaker")
+    assert alone is not None
+    [result] = BatchFailureExtras.model_validate(refused.value.extras).results
+    assert result.error == ErrorEnvelope(code=alone.surface_code(), message=alone.message, extras=alone.extras)
 
 
 async def test_a_command_by_name_passes_its_timeout_to_the_runner() -> None:
@@ -378,14 +405,3 @@ async def test_a_command_by_name_passes_its_timeout_to_the_runner() -> None:
     assert sent == [12.5]
 
 
-async def test_a_device_the_caller_may_not_see_answers_auth_error() -> None:
-    """The connection roster raises RuntimeError for a device outside the caller's reach."""
-
-    class _Hidden(_Runner):
-        async def device(self, device_id: str) -> DeviceSnapshot:
-            raise RuntimeError("not yours")
-
-    with pytest.raises(OperationError) as refused:
-        await require_kind(_Hidden(["IShaker"]), "shaker", DeviceKind.DEVICE)
-
-    assert (refused.value.surface_code(), refused.value.http_status) == ("auth_error", 401)

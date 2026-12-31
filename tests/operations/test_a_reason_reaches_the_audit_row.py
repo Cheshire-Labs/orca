@@ -17,8 +17,8 @@ from pydantic import BaseModel, JsonValue, ValidationError
 from cheshire_drivers.move_parameters import MoveParameterPatch
 from cheshire_drivers.command_table import DeviceCommand
 
-from orca.gateway.device_command_runner import NamedCommandResult
-from orca.gateway.registry import DeviceSnapshot
+from orca.runtime.operator.runner import NamedCommandResult
+from orca.device_commands.snapshot import DeviceSnapshot
 from orca.operations import device, execution, labware, thread
 from orca.operations.device_models import (
     ConnectDeviceRequest,

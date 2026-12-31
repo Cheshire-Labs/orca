@@ -8,7 +8,7 @@ from typing import List, Optional
 import typer
 
 from orca.cli import output
-from orca.cli.app import parse_vars
+from orca.cli.shared import parse_vars
 from orca.cli.backend import get_client
 from orca.variables.deployment_profile import DeploymentProfile
 

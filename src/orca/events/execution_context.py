@@ -1,5 +1,6 @@
 from typing import Optional, Union
 
+from cheshire_drivers.plate_side import PlateSide
 from pydantic import BaseModel, ConfigDict, Field, JsonValue
 
 
@@ -184,6 +185,24 @@ class LabwareRecordContext(BaseModel):
 
     labware_id: str
     position_id: Optional[str] = None
+    turned: Optional[bool] = None
+    """Whether the labware sits half a turn from its site's reference way, for a move; None otherwise."""
+    held_by: Optional[PlateSide] = None
+    """The side a gripper holds the labware by, for a move into a gripper; None otherwise."""
+
+
+class OperatorMoveContext(BaseModel):
+    """Context for OPERATOR_MOVE.<action_id>.<status>: one hop of an operator's routed move."""
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    move_id: str
+    action_id: str
+    action_status: str
+    labware_id: str
+    labware_name: str
+    source: str
+    target: str
+    mover: str
 
 
 class DeviceConnectionContext(BaseModel):
@@ -223,5 +242,6 @@ EventContext = Union[
     DeviceCommandContext,
     LabwareRecordContext,
     DeviceConnectionContext,
+    OperatorMoveContext,
     HostedEventContext,
 ]

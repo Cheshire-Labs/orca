@@ -4,7 +4,7 @@ import pytest
 
 from orca.modes.run_modes import WorkflowRunMode
 from orca.runtime.errors import SimSpeedupNotApplicableError
-from orca.modes.sim_pacing import SimPacer, pacer_for_run_mode
+from orca.modes.sim_pacing import DefaultSimSpeedup, SimPacer, pacer_for_run_mode
 from orca.runtime.system_runtime import SystemRuntime
 from tests.memory_activity import memory_runtime
 from tests.no_devices import NullGatewayRegistry
@@ -17,7 +17,7 @@ async def _runtime(workflow: str) -> SystemRuntime:
         system,
         gateway_registry=NullGatewayRegistry(),
         connection_source=_live_connection_source(),
-        default_sim_speedup=10.0,
+        default_sim_speedup=DefaultSimSpeedup(10.0),
     )
     await runtime.start()
     return runtime

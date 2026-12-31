@@ -19,6 +19,8 @@ from dataclasses import dataclass, field
 from enum import Enum
 from typing import Callable, List
 
+from cheshire_drivers.plate_side import PlateOrientation
+
 from orca.resource_models.labware import LabwareInstance
 from orca.resource_models.location import Location
 from orca.resource_models.labware_directory import LabwarePlacements
@@ -56,6 +58,10 @@ class _Entry:
     retired: bool = False
     """A lifecycle end is reported once. The ledger cannot answer this on its
     own because the slot is vacated before the thread ends."""
+
+
+class LabwareNotTrackedError(KeyError):
+    """The record holds no position for this labware: it ended, or a forced clear removed it."""
 
 
 class ILabwareLocationService(ABC):
@@ -109,6 +115,17 @@ class ILabwareLocationService(ABC):
         Marks the labware PRESENT: this is the arrival, whoever caused it.
         True when the position changed, so a save is not repeated for a no-op.
         """
+        ...
+
+    @abstractmethod
+    def orientation_of(self, labware: LabwareInstance) -> PlateOrientation:
+        """Which way round the labware is where it is: turned or not at a site, the side held in a gripper.
+        The reference way for a labware nothing has placed."""
+        ...
+
+    @abstractmethod
+    def turn(self, labware: LabwareInstance, orientation: PlateOrientation) -> bool:
+        """Record which way round the labware is where it is. True when that changed it."""
         ...
 
     @abstractmethod
@@ -284,10 +301,20 @@ class InMemoryLabwareLocationService(ILabwareLocationService):
         entry.history.add_location(location, time.time())
         return changed
 
+    def orientation_of(self, labware: LabwareInstance) -> PlateOrientation:
+        held = self._ledger.placement_of(labware.ref)
+        return PlateOrientation() if held is None else held.orientation
+
+    def turn(self, labware: LabwareInstance, orientation: PlateOrientation) -> bool:
+        if self.orientation_of(labware) == orientation:
+            return False
+        self._ledger.turned(labware.ref, orientation)
+        return True
+
     def get(self, labware: LabwareInstance) -> Location:
         entry = self._entries.get(labware.id)
         if entry is None:
-            raise KeyError(f"No position tracked for labware '{labware.name}' (id={labware.id})")
+            raise LabwareNotTrackedError(f"No position tracked for labware '{labware.name}' (id={labware.id})")
         return entry.location
 
     def placement(self, labware: LabwareInstance) -> PlacementState:

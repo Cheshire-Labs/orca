@@ -6,13 +6,16 @@ from typing import Callable, List, Mapping, Protocol, Sequence
 
 from pydantic import BaseModel, ConfigDict
 
+from cheshire_drivers.plate_side import PlateSide
 from cheshire_drivers.liquid_handler_models import DeckLayoutConfig
 from cheshire_drivers.move_parameters import MoveParameterField, MoveParameterPatch
 from cheshire_drivers.teachpoints import AccessConfig, Teachpoint
 
-from orca.gateway.device_fault import DeviceFault
+from orca.device_commands.device_fault import DeviceFault
 from orca.state.records import TrackingRecord
 from orca.runtime.execution import StopOutcome
+from orca.runtime.routed_move import RoutedMoveResult
+from orca.runtime.start_plan_lines import StartPlan
 from orca.runtime.execution_record import ExecutionRecord
 from orca.runtime.incident_store import (
     IncidentCategory,
@@ -26,7 +29,8 @@ from orca.runtime.move_parameter_models import (
 )
 from orca.workflow_models.submission import BatchMode
 from orca.resource_models.resource_registry import IResourceRegistry
-from orca.system.system_interface import DeckComparison, ISystem
+from orca.system.deck_reconcile import DeckComparison
+from orca.system.system_interface import ISystem
 from orca.state.mounted import MountedTips
 from orca.state.contents import ContentsResolution
 from orca.runtime.status_models import (
@@ -339,9 +343,19 @@ class ILabwareFacade(ABC):
     @abstractmethod
     async def edit_location(
         self, labware_id: str, location: str, *,
+        turned: bool | None = None,
+        held_by: PlateSide | None = None,
         reason: str | None = None,
         confirm: bool = False,
     ) -> None: ...
+
+    @abstractmethod
+    async def move(
+        self, labware_id: str, location: str, *,
+        turned: bool | None = None,
+        reason: str | None = None,
+        confirm: bool = False,
+    ) -> RoutedMoveResult: ...
 
     @abstractmethod
     async def edit_barcode(
@@ -366,6 +380,8 @@ class ILabwareFacade(ABC):
     @abstractmethod
     async def reset_location(
         self, labware_id: str, location: str, *,
+        turned: bool | None = None,
+        held_by: PlateSide | None = None,
         reason: str | None = None,
         confirm: bool = False,
     ) -> None: ...
@@ -376,6 +392,8 @@ class ILabwareFacade(ABC):
         labware_type: str | None = None,
         barcode: str | None = None,
         location: str | None = None,
+        turned: bool | None = None,
+        held_by: PlateSide | None = None,
         reason: str | None = None,
         confirm: bool = False,
     ) -> LabwareSnapshot:
@@ -509,6 +527,8 @@ class ILabwareFacade(ABC):
     async def release_mover_hold(
         self, mover_name: str, to_location: str | None = None, *,
         force: bool = False,
+        turned: bool | None = None,
+        held_by: PlateSide | None = None,
         reason: str | None = None,
         confirm: bool = False,
     ) -> MoverHoldRelease:
@@ -1244,6 +1264,11 @@ class ITeachpointFacade(ABC):
     async def list_all(self) -> List[tuple[str, Teachpoint]]: ...
 
     @abstractmethod
+    async def waypoints(self, device_id: str, adding: Sequence[Teachpoint] = ()) -> frozenset[str]:
+        """The names of the device's teachpoints, with ``adding`` saved over them, that reach no site."""
+        ...
+
+    @abstractmethod
     async def add(
         self, device_id: str, teachpoint: Teachpoint,
         *, reason: str | None = None, confirm: bool = False,
@@ -1260,12 +1285,6 @@ class ITeachpointFacade(ABC):
         self, device_id: str, position_id: str,
         *, reason: str | None = None, confirm: bool = False,
     ) -> bool: ...
-
-    @abstractmethod
-    async def set_taught_with(
-        self, device_id: str, position_id: str, labware_type: str | None,
-        *, reason: str | None = None, confirm: bool = False,
-    ) -> Teachpoint: ...
 
     @abstractmethod
     async def apply_labware_override(
@@ -1313,6 +1332,19 @@ class ISubmissionFacade(ABC):
         sim_speedup: float | None = None,
         confirm: bool = False,
     ) -> SubmissionSnapshot: ...
+
+    @abstractmethod
+    async def plan(
+        self, *,
+        workflow_name: str,
+        groups: tuple[LabwareGroup, ...] = (),
+        variables: dict[str, OptionValue] | None = None,
+        batch_mode: BatchMode = BatchMode.STANDALONE,
+        deployment_profile: str | None = None,
+        mode: WorkflowRunMode | None = None,
+        sim_speedup: float | None = None,
+    ) -> StartPlan:
+        """Where a submission's plates would start and whether they fit, read without starting anything."""
 
     @abstractmethod
     def list_submissions(

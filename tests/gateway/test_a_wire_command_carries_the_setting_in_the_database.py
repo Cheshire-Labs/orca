@@ -9,7 +9,7 @@ from pydantic import JsonValue
 
 from orca.devices.shaker import Shaker
 from orca.gateway.controller.controller import DeviceController
-from orca.gateway.mode_resolution import ResourceLookup, system_mode_resolver
+from orca.device_commands.mode_resolution import ResourceLookup, system_mode_resolver
 from orca.gateway.remote_device_factory import RemoteDeviceFactory
 from orca.resource_models.resources import IResource
 from orca.runtime.db import create_sqlite_engine

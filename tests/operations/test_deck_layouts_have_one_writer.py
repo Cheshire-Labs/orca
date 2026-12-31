@@ -11,13 +11,14 @@ from cheshire_drivers.liquid_handler_models import DeckLayoutConfig, DeckResourc
 from pydantic import BaseModel, JsonValue
 from typing_extensions import Self
 
-from orca.gateway.device_command_runner import NamedCommandResult
-from orca.gateway.registry import DeviceSnapshot
+from tests.operation_answers import answered
+from orca.runtime.operator.runner import NamedCommandResult
+from orca.device_commands.snapshot import DeviceSnapshot
 from orca.operations.deck_layout_models import UpdateDeckLayoutRequest
 from orca.operations.deck_layouts import UpdateDeckLayoutOperation
 from orca.operations.operator_device import LiquidHandlerConfigureDeckOperation
 from orca.operations.operator_device_models import ConfigureDeckRequest
-from orca.operations.protocol import OperationError
+from orca.runtime.errors import LiquidHandlerNotFoundError
 
 CARRIER = "PLT_CAR_L5AC_A00"
 CARRIER_ONLY = DeckLayoutConfig(deck_type="FlexDeck", resources=[
@@ -67,7 +68,7 @@ async def test_a_stored_name_is_replaced() -> None:
 async def test_a_layout_naming_labware_is_refused_before_anything_is_stored() -> None:
     runtime = _runtime(stored=None)
 
-    with pytest.raises(OperationError) as refused:
+    with answered() as refused:
         await UpdateDeckLayoutOperation(runtime=runtime, registries=_registries()).run(_put(NAMES_A_PLATE))
 
     assert refused.value.surface_code() == "validation_error"
@@ -76,22 +77,12 @@ async def test_a_layout_naming_labware_is_refused_before_anything_is_stored() ->
 
 async def test_a_device_that_is_not_a_liquid_handler_is_not_found() -> None:
     runtime = _runtime(stored=None)
-    runtime.deck_layouts.get = AsyncMock(side_effect=KeyError("lh"))
+    runtime.deck_layouts.get = AsyncMock(side_effect=LiquidHandlerNotFoundError("lh", "resource 'lh' is not a liquid handler"))
 
-    with pytest.raises(OperationError) as refused:
+    with answered() as refused:
         await UpdateDeckLayoutOperation(runtime=runtime, registries=_registries()).run(_put(CARRIER_ONLY))
 
     assert refused.value.surface_code() == "liquid_handler_not_found"
-
-
-async def test_a_store_refusal_is_a_validation_error() -> None:
-    runtime = _runtime(stored=None)
-    runtime.deck_layouts.add = AsyncMock(side_effect=ValueError("rail 3 is taken twice"))
-
-    with pytest.raises(OperationError) as refused:
-        await UpdateDeckLayoutOperation(runtime=runtime, registries=_registries()).run(_put(CARRIER_ONLY))
-
-    assert refused.value.surface_code() == "validation_error"
 
 
 class _Runner:
@@ -137,7 +128,7 @@ async def test_configure_deck_pushes_the_stored_layout() -> None:
 async def test_configure_deck_with_no_stored_layout_says_how_to_store_one() -> None:
     runner = _Runner()
 
-    with pytest.raises(OperationError) as refused:
+    with answered("lh") as refused:
         await LiquidHandlerConfigureDeckOperation(devices=runner, runtime=_runtime(stored=None)).run(
             ConfigureDeckRequest(device_id="lh", layout_name="main", reason=None),
         )

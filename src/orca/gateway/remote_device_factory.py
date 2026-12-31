@@ -13,7 +13,7 @@ topology after a rebuild, and drivers ask it on every dispatch.
 
 from typing import Callable, Optional, Protocol
 
-from orca.gateway.controller.controller import IDeviceController
+from orca.device_commands.gateway_interfaces import IDeviceController
 from orca.gateway.remote_drivers import (
     ModeResolver,
     RemoteAnyCommandDriver,

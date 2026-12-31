@@ -1,7 +1,11 @@
 from typing import List, Optional
 
+from pydantic import JsonValue
 
-class ReuseThreadCannotBeEntryError(RuntimeError):
+from orca.operator_error import ErrorCode, InvalidRequestError, RefusedError
+
+
+class ReuseThreadCannotBeEntryError(RefusedError, RuntimeError):
     """Raised at build time when a `start_reuse_existing` thread is registered
     via `wf.start()` instead of `wf.thread()`.
 
@@ -13,14 +17,28 @@ class ReuseThreadCannotBeEntryError(RuntimeError):
     which guarantees exactly one receiver per slot.
     """
 
+    code = ErrorCode.REUSE_THREAD_CANNOT_BE_ENTRY
+
     def __init__(self, thread_name: str) -> None:
         self.thread_name = thread_name
         super().__init__(
             f"Thread '{thread_name}' has start_reuse_existing=True and cannot "
             f"be registered as a workflow entry via wf.start(). Use wf.thread() "
             f"so the auto-spawn slot machinery guarantees a single receiver "
-            f"binds the persistent labware."
+            f"binds the persistent labware.", thread_name=self.thread_name
         )
+
+
+class RecoveryRefusedError(InvalidRequestError, ValueError):
+    """A recovery decision the thread cannot take: it is not paused, or the decision does not fit its pause."""
+
+    code = ErrorCode.VALIDATION_ERROR
+
+
+class ThreadNotResumableError(RefusedError, ValueError):
+    """A resume the thread's state refuses: it is not paused, or an error paused it and it needs a recovery decision."""
+
+    code = ErrorCode.CONFLICT
 
 
 class ImmovableThreadCannotBeEntryError(RuntimeError):
@@ -83,7 +101,7 @@ class SpawnDidNotPlaceError(RuntimeError):
         )
 
 
-class SpawnIncompatibleError(RuntimeError):
+class SpawnIncompatibleError(RefusedError, RuntimeError):
     """Raised when labware of the wrong template is offered at a location a
     thread is depending on.
 
@@ -104,6 +122,8 @@ class SpawnIncompatibleError(RuntimeError):
     on `DeviceBusyError` would hide the cause.
     """
 
+    code = ErrorCode.SPAWN_INCOMPATIBLE
+
     def __init__(
         self,
         location: str,
@@ -118,6 +138,12 @@ class SpawnIncompatibleError(RuntimeError):
             f"'{expected_template}', but got '{actual_template}'. Put the "
             f"expected template there, or fix the workflow."
         )
+
+    def extras(self) -> dict[str, JsonValue]:
+        return {
+            "location": self.location, "expected_template": self.expected_template,
+            "actual_template": self.actual_template,
+        }
 
 
 class TransitLabwareMissingDeckSiteError(RuntimeError):
@@ -220,3 +246,19 @@ class AutoSpawnFailedError(RuntimeError):
 
 class CoLabwareLostError(RuntimeError):
     """An action's other labware will never arrive, so the waiting thread pauses."""
+
+
+class BackToStartNeedsASpotPerReceiverError(ValueError):
+    """A receiver that ends BACK_TO_START and overflows to a new one has one start for both.
+
+    The new receiver is placed on the start while the full one is still out, so each waits for the other's spot.
+    """
+
+    def __init__(self, thread_name: str, start: str) -> None:
+        self.thread_name = thread_name
+        self.start = start
+        super().__init__(
+            f"Thread '{thread_name}' ends BACK_TO_START and its capacity starts a new receiver when one is full, "
+            f"but it has one start, '{start}'. The new receiver would take that spot while the full one still "
+            f"needs it back. Give it a start list, start=['{start}', ...], or an end list instead of BACK_TO_START."
+        )

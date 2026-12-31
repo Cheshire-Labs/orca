@@ -1,12 +1,18 @@
 """A tube or vial does not go on a liquid handler deck: no deck carrier Orca models holds one."""
 
+from cheshire_drivers.driver_errors import InstrumentOutcome
+
+from orca.operator_error import ErrorCode, InvalidRequestError
 from orca.resource_models.device_deck_site import DeviceDeckSite
 from orca.resource_models.labware import LabwareInstance, LabwareTemplate, TubeInstance, TubeTemplate
 from orca.resource_models.location import Location
 
 
-class TubeOnADeckError(ValueError):
+class TubeOnADeckError(InvalidRequestError, ValueError):
     """A tube or vial was sent to a site on a liquid handler deck."""
+
+    code = ErrorCode.VALIDATION_ERROR
+    outcome = InstrumentOutcome.REJECTED
 
     def __init__(self, labware_name: str, labware_type: str, position_id: str) -> None:
         self.labware_name = labware_name

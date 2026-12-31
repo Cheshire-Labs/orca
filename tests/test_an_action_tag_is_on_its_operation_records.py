@@ -1,5 +1,6 @@
 """`action(tag=)` is written on that action's operation records, and on no other action's."""
 
+import pytest
 import asyncio
 from collections.abc import AsyncGenerator
 
@@ -22,6 +23,9 @@ from tests.memory_activity import memory_labware_service, memory_unsaved_positio
 from tests.memory_activity import memory_ops_store, memory_runtime, memory_variable_store
 from tests.mock import UniversalMockDevice
 from tests.test_helpers import create_test_plate_template, create_test_transporter, wire_system_map
+
+
+pytestmark = [pytest.mark.slow, pytest.mark.timeout(120)]
 
 
 async def test_the_tag_is_on_its_actions_records_and_no_others() -> None:

@@ -10,6 +10,7 @@ like a hosted deployment's DbLabwareStore; the identity-map default made the sea
 
 import time
 
+from orca.modes.run_modes import WorkflowRunMode
 from orca.resource_models.labware import LabwareInstance
 from orca.state.projections import sparse_volumes
 from orca.state.ops_history import OpsHistory
@@ -108,7 +109,7 @@ class TestVolumesSurviveRestart:
         try:
             instance = next(i for i in system_b.labwares if i.id == labware_id)
             template = system_b.get_labware_template("plate_96")
-            state = await instance.driver_well_state()
+            state = await instance.driver_well_state(WorkflowRunMode.SIM)
             assert state is not None
             assert state.volumes == {"A1": 120.0}
         finally:
@@ -168,7 +169,7 @@ class TestSuccessorDoesNotInheritNamesakeVolumes:
         try:
             instance = next(i for i in system_b.labwares if i.id == successor.id)
             template = system_b.get_labware_template("plate_96")
-            state = await instance.driver_well_state()
+            state = await instance.driver_well_state(WorkflowRunMode.SIM)
             seeded = {} if state is None or state.volumes is None else state.volumes
             assert seeded.get("A1") != 120.0
         finally:
@@ -197,7 +198,7 @@ class TestPipettedHistorySeeds:
             bind_ledger(instance, history)
 
             template = system.get_labware_template("plate_96")
-            state = await instance.driver_well_state()
+            state = await instance.driver_well_state(WorkflowRunMode.SIM)
             assert state is not None
             assert state.volumes == {"A1": 60.0, "A2": 100.0}
         finally:

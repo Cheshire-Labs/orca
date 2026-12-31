@@ -10,7 +10,7 @@ from dataclasses import dataclass
 from typing import Literal
 
 from orca.state.provenance import Provenance
-from orca.state.records import GAPS_THAT_LOST_WORK, ObservationGapCause
+from orca.state.records import ObservationGapCause, any_lost_work
 
 SettleNoun = Literal["tip-state", "well-volumes", "mounted-tips"]
 """What the verb is about. The half of a settle verb the subject decides."""
@@ -75,7 +75,7 @@ def settle_verb(
     if (
         provenance is Provenance.UNKNOWN
         or not can_be_agreed_with
-        or gaps & GAPS_THAT_LOST_WORK
+        or any_lost_work(gaps)
     ):
         return set_verb(noun)
     return f"confirm-{noun}"

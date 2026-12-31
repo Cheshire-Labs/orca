@@ -23,7 +23,7 @@ from orca.devices.devices import LiquidHandler, Storage
 from orca.resource_models.plate_pad import PlatePad
 from orca.resource_models.transporter import Transporter
 from orca.modes.run_modes import WorkflowRunMode
-from orca.sdk.build import SystemBuild, Topology
+from orca.runtime.system_build import SystemBuild, Topology
 from orca.sdk.labware import TipRackTemplate
 from orca.sdk.workflow import MethodTemplate
 from orca.spawn import DISPENSE

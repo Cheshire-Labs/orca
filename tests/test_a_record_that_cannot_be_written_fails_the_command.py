@@ -10,10 +10,10 @@ from unittest.mock import AsyncMock, Mock
 
 import pytest
 
-from orca.gateway.controller.command_pipeline import (
+from orca.device_commands.pipeline import (
     DeviceCommandPipeline, ICommandEffect, NoAnswer, PartialChannelFailureError,
 )
-from orca.gateway.controller.exceptions import CommandExecutionError, CommandNotSavedError
+from orca.device_commands.exceptions import CommandExecutionError, CommandNotSavedError
 from orca.resource_models.command_effects import (
     Carried, CommandStatement, DeckRecordEffect, LabwareMotion, LabwarePositionEffect,
 )

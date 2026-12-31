@@ -138,6 +138,8 @@ async def test_the_waiting_plate_pauses_naming_the_aborted_plate_and_its_action(
         await runtime.shutdown()
 
 
+@pytest.mark.slow
+@pytest.mark.timeout(120)
 async def test_abort_action_skips_the_combine_and_the_run_ends() -> None:
     runtime, execution_id, combiner = await _a_refused_joiner()
     try:

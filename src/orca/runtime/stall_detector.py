@@ -109,6 +109,10 @@ def is_stall_candidate_wait(status: LabwareThreadStatus) -> bool:
     return status in _STALL_CANDIDATE_WAITS
 
 
+def is_internally_blocked(status: LabwareThreadStatus) -> bool:
+    return status in _INTERNALLY_BLOCKED
+
+
 def is_live(status: LabwareThreadStatus) -> bool:
     return not status.is_terminal()
 
@@ -171,9 +175,9 @@ def _is_candidate(snapshot: ThreadStallSnapshot) -> bool:
 
 @dataclass(frozen=True)
 class StallReport:
-    """A declared stall: the wedged threads and a per-thread wait diagnostic."""
+    """A declared stall or deadlock: the wedged threads and one line per thread saying what it waits for."""
     thread_ids: tuple[str, ...]
-    waits: tuple[str, ...]  # one "id [status] waiting on X" line per thread
+    waits: tuple[str, ...]
 
     @property
     def detail(self) -> str:

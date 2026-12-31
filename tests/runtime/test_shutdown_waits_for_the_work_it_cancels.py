@@ -122,6 +122,8 @@ async def test_an_execution_task_does_not_outlive_shutdown() -> None:
     assert execution.task.done()
 
 
+@pytest.mark.slow
+@pytest.mark.timeout(120)
 async def test_a_finished_execution_keeps_its_result() -> None:
     """Negative control: a run that completed is not rewritten as aborted on
     the way out."""

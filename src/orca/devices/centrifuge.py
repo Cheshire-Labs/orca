@@ -14,11 +14,12 @@ class Centrifuge(Device[ICentrifugeDriver], ICentrifuge):
     def __init__(
         self,
         name: str,
+        allows_turned: bool = False,
     ) -> None:
         driver = resolve_driver(
             self.KIND, name, ICentrifugeDriver,
         )
-        super().__init__(name, driver)
+        super().__init__(name, driver, allows_turned=allows_turned)
 
     async def centrifuge(self, g: int, duration: int) -> None:
         await self.driver.centrifuge(CentrifugeRequest(g=float(g), duration=float(duration)))

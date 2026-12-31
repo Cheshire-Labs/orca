@@ -85,7 +85,7 @@ def test_topology_get_view() -> None:
     client = _client(
         "GET", "/api/topology",
         {"devices": [{"name": "shk1", "declared_kind": "Shaker", "declared_interfaces": ["IShaker"],
-                      "mounting_locations": [], "declared_interfaces_are_class_defaults": False}],
+                      "mounting_locations": [], "declared_interfaces_are_class_defaults": False, "allows_turned": False}],
          "transporters": [], "resource_pools": [], "locations": [],
          "labware_templates": []},
     )

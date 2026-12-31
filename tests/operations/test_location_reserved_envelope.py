@@ -8,8 +8,8 @@ it, and none of those is a choice without knowing which claim it is.
 
 from unittest.mock import AsyncMock, MagicMock
 
-import pytest
 
+from tests.operation_answers import answered
 from orca.operations.protocol import OperationError
 from orca.operations.labware import (
     EditLabwareLocationOperation,
@@ -35,7 +35,7 @@ async def _edit(error: LocationReservedError) -> OperationError:
     operation = EditLabwareLocationOperation(
         runtime=_runtime_refusing("edit_location", error),
     )
-    with pytest.raises(OperationError) as exc_info:
+    with answered() as exc_info:
         await operation.run(EditLabwareLocationRequest(
             labware_id="lw1", location="shaker1/slot", reason="operator moved it",
         ))
@@ -58,6 +58,7 @@ async def test_the_refusal_carries_the_claim_to_the_wire() -> None:
         "inbound_labware": None,
         "inbound_from": None,
         "awaiting_operator": False,
+        "operator_move": False,
     }
 
 
@@ -76,6 +77,7 @@ async def test_a_hold_no_thread_owns_still_refuses_and_says_so() -> None:
         "inbound_labware": None,
         "inbound_from": None,
         "awaiting_operator": False,
+        "operator_move": False,
     }
     assert "no thread" in raised.message
     assert "rsv-2" in raised.message, "name the claim, since nothing else is"
@@ -91,7 +93,7 @@ async def test_the_sibling_verb_refuses_through_the_same_envelope() -> None:
         ),
     )
 
-    with pytest.raises(OperationError) as exc_info:
+    with answered() as exc_info:
         await operation.run(ResetLabwareLocationRequest(
             labware_id="lw1", location="pad2", reason="operator moved it",
         ))
@@ -111,7 +113,7 @@ async def test_register_refuses_through_the_same_envelope() -> None:
         ),
     )
 
-    with pytest.raises(OperationError) as exc_info:
+    with answered() as exc_info:
         await operation.run(RegisterLabwareRequest(
             template_name="plate_96", location="pad2",
         ))

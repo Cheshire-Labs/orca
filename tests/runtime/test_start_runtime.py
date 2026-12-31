@@ -4,6 +4,8 @@ import asyncio
 
 import pytest
 
+from orca.runtime.runtime_state import LastStop
+from orca.modes.sim_pacing import DefaultSimSpeedup
 from orca.resource_models.labware_placement import IUnsavedPositions
 from orca.resource_models.labware_service_interface import ILabwareService
 from orca.events.event_bus_interface import IEventBus
@@ -12,17 +14,12 @@ from orca.plugins.base import OrcaPlugin
 from orca.runtime import startup
 from orca.events.emitter import IEventSink
 from orca.runtime.server_events import ServerEvents
-from orca.runtime.startup import (
-    START_TIMEOUT_SECONDS,
-    BuildStep,
-    RuntimeSettings,
-    RuntimeStartTimeoutError,
-    start_runtime,
-)
+from orca.runtime.startup import START_TIMEOUT_SECONDS, RuntimeStartTimeoutError, start_runtime
+from orca.runtime.server_parts import BuildStep, RuntimeSettings
 from orca.runtime.store_factory import default_package_root
 from orca.runtime.startup import PackageSetupStoreFactory
 from orca.runtime.system_runtime import SystemRuntime
-from orca.sdk.build import SystemBuild
+from orca.runtime.system_build import SystemBuild
 from tests.memory_activity import memory_activity_services, memory_connections, memory_ops_store
 from tests.example_builds import build_smc
 from cheshire_drivers.device_setup import BUILTIN_CLIENT
@@ -42,7 +39,7 @@ async def _build() -> SystemBuild:
 
 def _settings(timeout: float = START_TIMEOUT_SECONDS) -> RuntimeSettings:
     return RuntimeSettings(
-        default_sim_speedup=None, start_timeout=timeout,
+        default_sim_speedup=DefaultSimSpeedup(None), start_timeout=timeout,
         stall_check_interval=None, stall_required_stable_ticks=2,
     )
 
@@ -87,9 +84,9 @@ async def test_every_sink_is_registered_before_the_runtime_starts(monkeypatch: p
         calls.append("register_sink")
         real_register(self, sink)
 
-    async def _start_and_note(self: SystemRuntime, *, after_reload: bool = False) -> None:
+    async def _start_and_note(self: SystemRuntime, *, last_stop: LastStop = LastStop.RESTART) -> None:
         calls.append("start")
-        await real_start(self, after_reload=after_reload)
+        await real_start(self, last_stop=last_stop)
 
     monkeypatch.setattr(SystemRuntime, "register_sink", _register)
     monkeypatch.setattr(SystemRuntime, "start", _start_and_note)
@@ -114,7 +111,7 @@ async def test_every_sink_is_registered_before_the_runtime_starts(monkeypatch: p
 async def test_a_start_that_never_returns_times_out_and_shuts_the_runtime_down(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    async def _never(self: SystemRuntime, *, after_reload: bool = False) -> None:
+    async def _never(self: SystemRuntime, *, last_stop: LastStop = LastStop.RESTART) -> None:
         await asyncio.sleep(30)
 
     monkeypatch.setattr(SystemRuntime, "start", _never)
@@ -152,7 +149,7 @@ async def test_a_package_build_that_never_returns_times_out_under_the_same_limit
 async def test_a_start_that_fails_shuts_the_runtime_down_and_raises_the_start_error(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    async def _fails(self: SystemRuntime, *, after_reload: bool = False) -> None:
+    async def _fails(self: SystemRuntime, *, last_stop: LastStop = LastStop.RESTART) -> None:
         raise ValueError("bad topology")
 
     monkeypatch.setattr(SystemRuntime, "start", _fails)
@@ -214,16 +211,16 @@ async def test_every_plugin_is_registered_on_the_started_runtime() -> None:
     assert registered is plugin
 
 
-@pytest.mark.parametrize("after_reload", [False, True])
-async def test_start_runtime_tells_the_runtime_whether_it_is_a_reload(
-    monkeypatch: pytest.MonkeyPatch, after_reload: bool,
+@pytest.mark.parametrize("last_stop", list(LastStop))
+async def test_start_runtime_tells_the_runtime_how_the_last_one_stopped(
+    monkeypatch: pytest.MonkeyPatch, last_stop: LastStop,
 ) -> None:
-    seen: list[bool] = []
+    seen: list[LastStop] = []
     real_start = SystemRuntime.start
 
-    async def _start_and_note(self: SystemRuntime, *, after_reload: bool = False) -> None:
-        seen.append(after_reload)
-        await real_start(self, after_reload=after_reload)
+    async def _start_and_note(self: SystemRuntime, *, last_stop: LastStop = LastStop.RESTART) -> None:
+        seen.append(last_stop)
+        await real_start(self, last_stop=last_stop)
 
     monkeypatch.setattr(SystemRuntime, "start", _start_and_note)
     build = await _build()
@@ -237,8 +234,8 @@ async def test_start_runtime_tells_the_runtime_whether_it_is_a_reload(
         labware_events=ServerEvents(),
         plugins=[],
         settings=_settings(),
-        after_reload=after_reload,
+        last_stop=last_stop,
     )
     await started.runtime.shutdown(confirm=True)
 
-    assert seen == [after_reload]
+    assert seen == [last_stop]

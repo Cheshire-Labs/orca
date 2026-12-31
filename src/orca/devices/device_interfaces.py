@@ -12,6 +12,7 @@ from cheshire_drivers.liquid_handler_models import (
 from cheshire_drivers.pipetting import MixParams, PipettingProfile
 from cheshire_drivers.thermocycler_models import Protocol
 
+from orca.devices.liquid_handler_interpreter import LiquidHandlerInterpreter
 from orca.resource_models.tracking_interpreter import IOperationInterpreter
 
 
@@ -207,7 +208,6 @@ class ILiquidHandler(ITrackedDevice, ABC):
 
     @classmethod
     def operation_interpreter(cls) -> IOperationInterpreter:
-        from orca.plugins.liquid_handler_interpreter import LiquidHandlerInterpreter
         return LiquidHandlerInterpreter()
 
     @abstractmethod
@@ -325,7 +325,7 @@ class IPlateSource(ABC):
     ready to be picked, more are queued behind it."
 
     Used by the pre-submit start_location check
-    (``_validate_start_locations``) to skip occupancy refusal for plate-
+    (``SubmissionAdmission.validate_start_locations``) to skip occupancy refusal for plate-
     source-backed start_locations, and by DispenseSpawn to
     physically advance the queue before fabricating the orca-side
     ``LabwareInstance`` for a thread starting at this resource.

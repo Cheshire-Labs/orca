@@ -17,11 +17,10 @@ from typing import Protocol
 import typer
 
 from orca.cli import output, resolve
-from orca.cli.app import STATE
+from orca.cli.shared import STATE
 from orca.cli.backend import get_client
 from orca.cli.control_plane import IControlPlaneClient
-from orca.operations.execution_models import GetExecutionDetailResponse
-from orca.operations.wire_models import ThreadSnapshotResponse
+from orca.operations.execution_models import ExecutionRecordModel
 from orca.operations.thread_models import InsertWhere, MethodSnapshotModel
 from orca.workflow_models.status_enums import RecoveryDecision
 
@@ -74,20 +73,6 @@ def _current_action_line(current: MethodSnapshotModel | None) -> str:
     return f"{action.command}: {_one_line(action.description)}"
 
 
-def error_paused_threads(
-    detail: GetExecutionDetailResponse,
-) -> list[ThreadSnapshotResponse]:
-    """Threads in `detail` paused by an action error (not a manual pause).
-
-    A default-PAUSE action failure parks the thread and leaves the
-    execution non-terminal, so it never shows up as a failed/aborted
-    status. The signal is per-thread: ``pause_reason == "error"``.
-    Shared by the detail render and the ``run --wait`` poll so both
-    surface the same condition.
-    """
-    return [t for t in detail.threads if t.pause_reason == "error"]
-
-
 app = typer.Typer(help="Query and manage workflow executions.", no_args_is_help=True)
 thread_app = typer.Typer(
     help="Per-thread instance operations inside an execution.",
@@ -115,6 +100,13 @@ def _paused_cell(record: _Pausable) -> str:
     return f"paused ({who}), abort armed" if record.abort_armed else f"paused ({who})"
 
 
+def _list_paused_cell(record: ExecutionRecordModel) -> str:
+    """A thread stopped on an error leaves the run unpaused, so the list says it alongside the latch."""
+    count = record.error_paused_thread_count
+    stopped = f"{count} thread{'s' if count != 1 else ''} stopped on an error" if count else ""
+    return ", ".join(cell for cell in (_paused_cell(record), stopped) if cell)
+
+
 @app.command("list")
 def list_executions() -> None:
     """List all executions known to the loaded system."""
@@ -127,7 +119,7 @@ def list_executions() -> None:
         "Executions",
         ["id", "workflow", "status", "paused", "error"],
         [
-            [r.id[:8], r.workflow_name, r.status, _paused_cell(r), r.error or ""]
+            [r.id[:8], r.workflow_name, r.status, _list_paused_cell(r), r.error or ""]
             for r in records
         ],
     )
@@ -159,7 +151,7 @@ def detail(
         ("threads_active", str(detail_dto.active_thread_count)),
         ("threads_completed", str(detail_dto.completed_thread_count)),
     ])
-    for t in error_paused_threads(detail_dto):
+    for t in detail_dto.error_paused_threads():
         output.emit_kv(
             f"thread {t.id[:8]} ({t.name}) PAUSED (error)",
             [
@@ -192,8 +184,9 @@ def sim_speedup_command(
         help="How many times faster than real time, 0.1 to 1000: 1 is real time, 100 a hundred times faster.",
     ),
 ) -> None:
-    """Set a sim run's speed-up. Applies at once, to the step in progress too.
+    """Set a sim run's speed-up. Applies from the next instrument command.
 
+    The command in progress keeps its pace.
     A LIVE run is paced by its hardware and a check run never waits, so both refuse.
     """
     client = get_client()
