@@ -84,6 +84,11 @@ jobs:
           python -m pip install --upgrade pip
           pip install -e ".[dev]"
 
+      - name: Run the SMC assays with their engine output
+        # Workers swallow -s, and the assay log is read end to end.
+        run: pytest -v -s --tb=short -m slow --override-ini="addopts=" tests/test_hamilton_smc_assay.py tests/test_opentrons_flex_smc_assay.py
+
       - name: Run slow tests
+        if: ${{ !cancelled() }}
         # No -x: the first failure must not hide the ones behind it.
-        run: pytest -v -s --tb=short -m slow --override-ini="addopts="
+        run: pytest -v --tb=short -n 4 --max-worker-restart=0 -m slow --override-ini="addopts=" --ignore=tests/test_hamilton_smc_assay.py --ignore=tests/test_opentrons_flex_smc_assay.py
